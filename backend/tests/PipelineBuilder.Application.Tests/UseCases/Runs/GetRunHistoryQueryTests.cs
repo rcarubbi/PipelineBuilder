@@ -63,11 +63,14 @@ public sealed class GetRunHistoryQueryTests
     public async Task Handle_When_PipelineSelected_Then_FiltersHistory()
     {
         var id = Guid.NewGuid();
+        _queries.Setup(q => q.GetPipelineName(id, _ct)).ReturnsAsync("Customer export");
         _queries.Setup(q => q.GetRuns(0, 26, id, _ct)).ReturnsAsync([]);
         _queries.Setup(q => q.CountRuns(id, _ct)).ReturnsAsync(0);
 
-        await _sut.Handle(new(1, id), _ct);
+        var result = await _sut.Handle(new(1, id), _ct);
 
+        result.Value.PipelineName.ShouldBe("Customer export");
+        _queries.Verify(q => q.GetPipelineName(id, _ct), Times.Once);
         _queries.Verify(q => q.GetRuns(0, 26, id, _ct), Times.Once);
         _queries.Verify(q => q.CountRuns(id, _ct), Times.Once);
     }

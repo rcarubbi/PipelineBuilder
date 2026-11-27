@@ -245,21 +245,24 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
   return <>
     <PageHeader page="Designer" />
     <main>
-      <Card className="toolbar" aria-label="Pipeline actions">
-        <IconLink icon="list" label="Back to pipelines" href="/" />
-        <label>Pipeline name<Input value={name} onChange={e => { setName(e.target.value); setChangeNumber(n => n + 1); }} /></label>
-        <label>Environment<Select value={environment} onChange={e => setEnvironment(e.target.value)}>{availableEnvironments.map(env => <option key={env}>{env}</option>)}</Select></label>
-        <div className="actions">
-          <IconButton icon="check" label="Validate" disabled={busy || !definition} onClick={() => void perform(async () => { const result = await api.validate(compileWorkspace(editor.current!.workspace())); setAnalysis(result); setMessage(result.issues.length ? 'Fix the highlighted validation issues.' : 'Pipeline is valid.'); })} />
-          <IconButton icon="save" label="Save" disabled={busy || !definition} onClick={() => void perform(async () => { await save(); })} />
-          <IconButton icon="export" label="Export pipeline as JSON" disabled={busy || revision === 0} onClick={() => void perform(exportSaved)} />
-          <IconButton icon="play" label="Save & run" className="primary" disabled={busy || active || !definition} onClick={() => void perform(async () => {
+      <div className="screen-heading"><h2>Designer</h2><p>Connect an input, optional map or filter steps, and one output.</p></div>
+      <Card className="designer-toolbar" aria-label="Pipeline actions">
+        <div className="designer-identity">
+          <IconLink icon="list" label="Back to pipelines" href="/" />
+          <label>Pipeline name<Input value={name} onChange={e => { setName(e.target.value); setChangeNumber(n => n + 1); }} /></label>
+          <label>Environment<Select value={environment} onChange={e => setEnvironment(e.target.value)}>{availableEnvironments.map(env => <option key={env}>{env}</option>)}</Select></label>
+          <span className="revision-state"><span className={`state-dot${dirty ? ' is-draft' : ''}`} />Revision {revision} · {dirty ? 'unsaved changes' : 'saved'}</span>
+        </div>
+        <div className="designer-actions" aria-label="Pipeline actions">
+          <button className="action-button" disabled={busy || !definition} onClick={() => void perform(async () => { const result = await api.validate(compileWorkspace(editor.current!.workspace())); setAnalysis(result); setMessage(result.issues.length ? 'Fix the highlighted validation issues.' : 'Pipeline is valid.'); })}><Icon name="check" />Validate</button>
+          <button className="action-button" disabled={busy || !definition} onClick={() => void perform(async () => { await save(); })}><Icon name="save" />Save</button>
+          <button className="action-button" aria-label="Export pipeline as JSON" disabled={busy || revision === 0} onClick={() => void perform(exportSaved)}><Icon name="export" />Export JSON</button>
+          <button className="action-button primary" disabled={busy || active || !definition} onClick={() => void perform(async () => {
             const saved = await save();
             const started = await api.run(saved.id, saved.revision, environment);
             setRun(started); setMessage(''); setRunNotice(started.id);
-          })} />
+          })}><Icon name="play" />Save &amp; run</button>
         </div>
-        <span className="muted">Revision {revision} · {dirty ? 'unsaved changes' : 'saved'}</span>
       </Card>
       {(error || designError || message || runNotice) && <Toaster>
         {error && <Toast key={`error:${error}`} variant="destructive">{error}</Toast>}

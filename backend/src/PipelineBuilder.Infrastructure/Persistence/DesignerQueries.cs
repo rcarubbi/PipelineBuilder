@@ -20,11 +20,25 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
     public Task<int> CountPipelines(CancellationToken ct) => db.Pipelines.CountAsync(p => !p.IsDeleted, ct);
     public async Task<RunRecord?> GetRun(Guid id, CancellationToken ct) => (await db.Runs.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct))?.MapTo();
 
-    public Task<RunRecord[]> GetRuns(int skip, int take, Guid? pipelineId, CancellationToken ct) => db.Runs.AsNoTracking()
-        .Where(r => !pipelineId.HasValue || r.PipelineId == pipelineId.Value)
-        .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Skip(skip).Take(take)
-        .Select(r => new RunRecord(r.Id, r.PipelineId, r.Revision, r.Environment, r.Status, r.CreatedAt,
-            r.StartedAt, r.FinishedAt, r.RowsRead, r.RowsWritten, r.Error, r.BlockId, r.Trigger)).ToArrayAsync(ct);
+    public Task<string?> GetPipelineName(Guid id, CancellationToken ct) => db.Database.SqlQuery<string>($"""
+        SELECT "Document" ->> 'name' AS "Value"
+        FROM "Pipelines" WHERE "Id" = {id}
+        """).SingleOrDefaultAsync(ct);
+
+    public async Task<RunRecord[]> GetRuns(int skip, int take, Guid? pipelineId, CancellationToken ct)
+    {
+        var rows = await db.Database.SqlQuery<RunHistoryRow>($"""
+            SELECT r."Id", r."PipelineId", r."Revision", r."Environment", r."Status", r."CreatedAt",
+                r."StartedAt", r."FinishedAt", r."RowsRead", r."RowsWritten", r."Error", r."BlockId", r."Trigger",
+                p."Document" ->> 'name' AS "PipelineName"
+            FROM "Runs" r JOIN "Pipelines" p ON p."Id" = r."PipelineId"
+            WHERE r."PipelineId" = COALESCE({pipelineId}, r."PipelineId")
+            ORDER BY r."CreatedAt" DESC, r."Id" DESC
+            OFFSET {skip} LIMIT {take}
+            """).ToArrayAsync(ct);
+        return rows.Select(run => new RunRecord(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status, run.CreatedAt,
+            run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger, run.PipelineName)).ToArray();
+    }
 
     public Task<int> CountRuns(Guid? pipelineId, CancellationToken ct) => db.Runs.AsNoTracking()
         .CountAsync(r => !pipelineId.HasValue || r.PipelineId == pipelineId.Value, ct);
@@ -37,4 +51,7 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
         """).SingleAsync(ct);
 
     private sealed record PipelineSummaryRow(Guid Id, string Name, int Revision, string[] Environments);
+    private sealed record RunHistoryRow(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
+        DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId,
+        string Trigger, string? PipelineName);
 }

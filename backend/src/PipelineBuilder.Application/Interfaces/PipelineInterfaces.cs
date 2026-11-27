@@ -24,6 +24,7 @@ public interface IDesignerQueries
     Task<PipelineSummaryRecord[]> GetPipelines(int skip, int take, CancellationToken ct);
     Task<int> CountPipelines(CancellationToken ct);
     Task<RunRecord?> GetRun(Guid id, CancellationToken ct);
+    Task<string?> GetPipelineName(Guid id, CancellationToken ct);
     Task<RunRecord[]> GetRuns(int skip, int take, Guid? pipelineId, CancellationToken ct);
     Task<int> CountRuns(Guid? pipelineId, CancellationToken ct);
     Task<bool> HasActiveRun(Guid pipelineId, string environment, CancellationToken ct);

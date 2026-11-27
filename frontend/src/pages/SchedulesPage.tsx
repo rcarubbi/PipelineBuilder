@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { IconButton, IconLink } from '../components/Icon';
+import { Icon, IconButton } from '../components/Icon';
 import { PageHeader } from '../components/PageHeader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Loading } from '../components/Loading';
@@ -11,6 +11,7 @@ import { Badge } from '../components/ui/badge';
 import { Toast, Toaster } from '../components/Toast';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { SwitchField } from '../components/ui/switch-field';
+import { formatDateTime } from '../lib/date';
 import type { Schedule, ScheduledPipeline } from '../pipeline/types';
 import {
   defaultSettings, describe, formatTime, fromCron, maxDayOfMonth, minuteIntervals, toCron, validateSettings, weekdays,
@@ -21,7 +22,7 @@ interface Draft { id: string; revision: number; alias: string; isEnabled: boolea
 const newDraft = (): Draft => ({ id: crypto.randomUUID(), revision: 0, alias: '', isEnabled: true, advanced: false, settings: defaultSettings, cron: toCron(defaultSettings) });
 const frequencies: [Frequency, string][] = [['minutes', 'Every few minutes'], ['hourly', 'Hourly'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly']];
 const previewDelayMs = 300;
-const formatRun = (run: string) => new Date(run).toLocaleString();
+const formatRun = formatDateTime;
 
 export function SchedulesPage() {
   const [schedules, setSchedules] = useState<Schedule[] | null>(null);
@@ -102,10 +103,10 @@ export function SchedulesPage() {
   return <>
     <PageHeader page="Schedules" />
     <main>
-      <Card className="toolbar" aria-label="Schedule actions">
-        <IconLink icon="list" label="Back to pipelines" href="/" />
+      <div className="screen-heading"><h2>Schedules</h2><p>Set when attached pipelines run. Times are UTC.</p></div>
+      <Card className="page-toolbar" aria-label="Schedule actions">
         <IconButton icon="refresh" label="Refresh schedules" loading={loading} disabled={loading || busy} onClick={() => setRefresh(n => n + 1)} />
-        <p className="muted">Schedules run in UTC. Attach pipelines from the pipeline list. Runs missed while the server is offline are skipped.</p>
+        <p className="muted">Runs missed while the server is offline are skipped.</p>
       </Card>
       {(message || error) && <Toaster>
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
@@ -160,15 +161,15 @@ export function SchedulesPage() {
             </>}
           </div>
           <div className="actions">
-            <IconButton icon="save" label={editing ? 'Save schedule' : 'Create schedule'} className="primary"
-              disabled={busy || !draft.alias.trim() || !!preview.error || !cronExpression} onClick={() => void save()} />
+            <button className="action-button primary" disabled={busy || !draft.alias.trim() || !!preview.error || !cronExpression}
+              onClick={() => void save()}><Icon name="save" />{editing ? 'Save schedule' : 'Create schedule'}</button>
             {editing && <IconButton icon="cancel" label="Cancel editing" disabled={busy} onClick={() => setDraft(newDraft())} />}
           </div>
         </Card>
         <section aria-label="Schedules">
           {loading && <Loading label="Loading schedules…" />}
           {schedules?.length === 0 && <p>No schedules yet. Create one with the editor.</p>}
-          {!!schedules?.length && <div className="history-table"><Table>
+          {!!schedules?.length && <div className="history-table schedules-table"><Table>
             <TableCaption>Schedules</TableCaption>
             <TableHeader><TableRow><TableHead scope="col">Alias</TableHead><TableHead scope="col">When</TableHead><TableHead scope="col">Next runs</TableHead><TableHead scope="col">Pipelines</TableHead><TableHead scope="col">Actions</TableHead></TableRow></TableHeader>
             <TableBody>{schedules.map(schedule => <TableRow key={schedule.id}>

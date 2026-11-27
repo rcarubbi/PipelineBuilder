@@ -191,7 +191,7 @@ it('does not replace a failed load with an editable new pipeline', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Pipeline not found.');
   expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Back to pipelines' })).toHaveAttribute('href', '/');
-  expect(within(screen.getByRole('banner')).getByText('Designer')).toBeInTheDocument();
+  expect(within(screen.getByRole('banner')).getByText('Designer', { selector: '.page-subtitle' })).toBeInTheDocument();
 });
 
 it('creates a new draft without loading a saved pipeline or showing old header content', async () => {
@@ -200,8 +200,9 @@ it('creates a new draft without loading a saved pipeline or showing old header c
   expect(api.load).not.toHaveBeenCalled();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByText('Designer')).toBeInTheDocument();
-  expect(header.queryByRole('link')).not.toBeInTheDocument();
+  expect(header.getByText('Designer', { selector: '.page-subtitle' })).toBeInTheDocument();
+  expect(header.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
+  expect(header.getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '?page=schedules');
   expect(screen.queryByText('CSV in. Typed transformations. Parquet out.')).not.toBeInTheDocument();
   expect(screen.queryByText('POC · server files · fail-fast')).not.toBeInTheDocument();
 });

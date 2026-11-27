@@ -79,6 +79,7 @@ public sealed class DesignerQueriesTests
         firstPage[1].Error.ShouldBe("Record 2 has an invalid age.");
         firstPage[1].BlockId.ShouldBe("csv");
         firstPage[1].FinishedAt.ShouldNotBeNull();
+        firstPage.Select(run => run.PipelineName).ShouldAllBe(name => name == "History test");
         secondPage.Single().Id.ShouldBe(ids[0]);
         secondPage[0].RowsRead.ShouldBe(3);
         secondPage[0].RowsWritten.ShouldBe(2);
@@ -87,6 +88,10 @@ public sealed class DesignerQueriesTests
         await _db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"Runs\" SET \"CreatedAt\" = {createdAt}", _ct);
         var tiedRuns = await _sut.GetRuns(0, 3, null, _ct);
         tiedRuns.Select(r => r.Id.ToString()).ShouldBe(ids.Select(id => id.ToString()).OrderByDescending(id => id, StringComparer.Ordinal).ToArray());
+
+        await _db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"Pipelines\" SET \"IsDeleted\" = TRUE WHERE \"Id\" = {pipelineId}", _ct);
+        (await _sut.GetPipelineName(pipelineId, _ct)).ShouldBe("History test");
+        (await _sut.GetRuns(0, 1, null, _ct)).Single().PipelineName.ShouldBe("History test");
     }
 
     [TestMethod]

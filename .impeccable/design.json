@@ -1,0 +1,250 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-27T12:51:31.842Z",
+  "title": "Design System: Pipeline Builder",
+  "extensions": {
+    "colorMeta": {
+      "ink-teal": {
+        "role": "neutral",
+        "displayName": "Ink Teal",
+        "canonical": "#18363A",
+        "tonalRamp": ["#080c0d", "#182426", "#2b3e41", "#405b5e", "#5c7b7f", "#859ea1", "#b9c7c9", "#ebeff0"]
+      },
+      "map-paper": {
+        "role": "neutral",
+        "displayName": "Map Paper",
+        "canonical": "#F1F4EE",
+        "tonalRamp": ["#0b0b0a", "#212220", "#393b38", "#545652", "#737570", "#979995", "#c3c4c2", "#eeeeee"]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Warm Surface",
+        "canonical": "#FAFBF7",
+        "tonalRamp": ["#0b0b0b", "#212220", "#3a3b39", "#555653", "#747571", "#989996", "#c4c4c2", "#eeeeee"]
+      },
+      "paper-white": {
+        "role": "neutral",
+        "displayName": "Paper White",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#0c0c0c", "#222222", "#3b3b3b", "#565656", "#757575", "#999999", "#c5c5c5", "#f0f0f0"]
+      },
+      "route-teal": {
+        "role": "primary",
+        "displayName": "Route Teal",
+        "canonical": "#087E83",
+        "tonalRamp": ["#030d0e", "#022729", "#064346", "#0c6165", "#178489", "#60a6a9", "#a6cdce", "#e7f1f1"]
+      },
+      "route-teal-deep": {
+        "role": "primary",
+        "displayName": "Deep Route Teal",
+        "canonical": "#075F64",
+        "tonalRamp": ["#020b0c", "#021f20", "#053638", "#084f52", "#0c6a6e", "#4a9295", "#98c1c2", "#e5f0f0"]
+      },
+      "ochre": {
+        "role": "secondary",
+        "displayName": "Ochre",
+        "canonical": "#D2A83E",
+        "tonalRamp": ["#100a01", "#2b2003", "#4a3807", "#6a510f", "#8f6f1a", "#b49449", "#d5c299", "#f3eee3"]
+      },
+      "coral": {
+        "role": "tertiary",
+        "displayName": "Route Coral",
+        "canonical": "#D75B43",
+        "tonalRamp": ["#170604", "#3e1108", "#691b0d", "#952b17", "#c0462f", "#db7965", "#efb4a6", "#fbeae6"]
+      },
+      "muted-text": {
+        "role": "neutral",
+        "displayName": "Muted Text",
+        "canonical": "#526A66",
+        "tonalRamp": ["#090c0b", "#1b2422", "#2f3e3c", "#455a57", "#627a76", "#8a9d9a", "#bbc7c5", "#ecefef"]
+      },
+      "failure-text": {
+        "role": "tertiary",
+        "displayName": "Failure Text",
+        "canonical": "#8C3428",
+        "tonalRamp": ["#140706", "#381611", "#5f261e", "#88392e", "#b15547", "#cc8275", "#e6b8af", "#f8ebe9"]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Muted Border",
+        "canonical": "#BDCBC2",
+        "tonalRamp": ["#0b0d0c", "#1f2521", "#353f39", "#4e5c53", "#6c7c71", "#95a399", "#c2cac4", "#f0f2f0"]
+      },
+      "success-text": {
+        "role": "secondary",
+        "displayName": "Success Text",
+        "canonical": "#145B4C",
+        "tonalRamp": ["#030907", "#061c16", "#0a3026", "#104637", "#1b5c4b", "#5c867a", "#a1bab3", "#e7eeec"]
+      },
+      "success-surface": {
+        "role": "neutral",
+        "displayName": "Success Surface",
+        "canonical": "#E8F2EA",
+        "tonalRamp": ["#0b0c0b", "#212321", "#393b39", "#545754", "#737673", "#979a97", "#c3c5c3", "#eeeeee"]
+      },
+      "failure-surface": {
+        "role": "neutral",
+        "displayName": "Failure Surface",
+        "canonical": "#F8E9E4",
+        "tonalRamp": ["#0c0b0b", "#222120", "#3b3a39", "#565453", "#757372", "#999796", "#c5c3c2", "#f0efee"]
+      },
+      "pending-text": {
+        "role": "neutral",
+        "displayName": "Pending Text",
+        "canonical": "#415B5C",
+        "tonalRamp": ["#080b0b", "#182222", "#2b3b3b", "#405657", "#5d7475", "#85999a", "#b9c5c5", "#ebeeee"]
+      },
+      "pending-surface": {
+        "role": "neutral",
+        "displayName": "Pending Surface",
+        "canonical": "#EDF2EE",
+        "tonalRamp": ["#0b0c0b", "#212221", "#393a39", "#545654", "#737573", "#979997", "#c3c4c3", "#eeeeee"]
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "Atkinson Hyperlegible",
+        "purpose": "Body copy and operational details; tabular numerals align values."
+      },
+      "headline": {
+        "displayName": "Page heading",
+        "purpose": "The Pipeline Builder wordmark in the navigation rail."
+      },
+      "title": {
+        "displayName": "Screen title",
+        "purpose": "The visible title for each application screen."
+      },
+      "label": {
+        "displayName": "Interface label",
+        "purpose": "Form labels."
+      },
+      "table-label": {
+        "displayName": "Table label",
+        "purpose": "Compact table headings."
+      }
+    },
+    "shadows": [
+      {
+        "name": "toolbar-panel",
+        "value": "0 2px 8px #18363a0b",
+        "purpose": "Subtle separation for toolbars and panels; panels also use the softer #18363a0a variant."
+      },
+      {
+        "name": "toast",
+        "value": "0 5px 18px #18363a1f",
+        "purpose": "Soft elevation for transient notices."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-hover",
+        "value": "150ms ease",
+        "purpose": "Button and navigation hover color transitions."
+      },
+      {
+        "name": "state-change",
+        "value": "180ms",
+        "purpose": "Schedule, variable, and disclosure transitions."
+      },
+      {
+        "name": "layout-disclosure",
+        "value": "320ms cubic-bezier(.2, .8, .2, 1)",
+        "purpose": "Designer panel and schedule disclosure movement."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce",
+        "purpose": "Disables or removes motion and transitions for users requesting reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "rail-collapse",
+        "value": "1000px"
+      },
+      {
+        "name": "mobile-cards",
+        "value": "680px"
+      },
+      {
+        "name": "pagination-wrap",
+        "value": "520px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The clear, route-teal action used to create or run work.",
+      "html": "<button class=\"ds-button ds-button-primary\">New pipeline</button>",
+      "css": ".ds-button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; padding: 9px 14px; border: 1px solid transparent; border-radius: 5px; font: 700 1rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease; } .ds-button-primary { border-color: #087E83; background: #087E83; color: #FFFFFF; } .ds-button-primary:hover { border-color: #075F64; background: #075F64; } .ds-button:focus-visible { outline: 3px solid #D2A83E; outline-offset: 3px; } .ds-button:disabled { opacity: 1; border-color: #A9BBB0; background: #DCE8E1; color: #405D57; cursor: not-allowed; }"
+    },
+    {
+      "name": "Secondary Action",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "A familiar outlined utility action on the warm surface.",
+      "html": "<button class=\"ds-button ds-button-secondary\">Import JSON</button>",
+      "css": ".ds-button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; padding: 9px 14px; border: 1px solid #A8BBB1; border-radius: 5px; background: #FAFBF7; color: #18363A; font: 700 1rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; cursor: pointer; transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease; } .ds-button:hover { border-color: #728E86; background: #E7EEE6; } .ds-button:focus-visible { outline: 3px solid #D2A83E; outline-offset: 3px; } .ds-button:disabled { opacity: 1; border-color: #BDCBC2; background: #E7EEE6; color: #405D57; cursor: not-allowed; }"
+    },
+    {
+      "name": "Input and Select",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "A labeled text field or native select with matching, restrained styling.",
+      "html": "<label class=\"ds-field\">Environment<select class=\"ds-control\"><option>development</option></select></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 4px; margin: 0; color: #314F50; font: 600 0.9rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; } .ds-control { width: 100%; min-width: 0; padding: 0.5rem 0.65rem; border: 1px solid #9EAEA5; border-radius: 4px; background: #FFFFFF; color: #18363A; font: 400 1rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; box-shadow: none; } .ds-control:focus, .ds-control:focus-visible { outline: 3px solid #087E8340; border-color: #087E83; } .ds-control:disabled { opacity: 1; border-color: #BDCBC2; background: #E7EEE6; color: #405D57; }"
+    },
+    {
+      "name": "Application Navigation",
+      "kind": "nav",
+      "refersTo": "navigation-active",
+      "description": "The desktop rail and familiar three-link mobile navigation.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Main navigation\"><a class=\"ds-nav-link ds-is-active\" aria-current=\"page\" href=\"#pipelines\"><span class=\"ds-stop\" aria-hidden=\"true\"></span>Pipelines</a><a class=\"ds-nav-link\" href=\"#schedules\"><span class=\"ds-stop\" aria-hidden=\"true\"></span>Schedules</a><a class=\"ds-nav-link\" href=\"#history\"><span class=\"ds-stop\" aria-hidden=\"true\"></span>Run history</a></nav>",
+      "css": ".ds-nav { position: relative; display: grid; gap: 6px; width: 228px; padding: 12px; background: #18363A; color: #F1F4EE; font: 600 1rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; } .ds-nav::before { position: absolute; top: 35px; bottom: 35px; left: 31px; width: 2px; background: #557779; content: \"\"; } .ds-nav-link { position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 9px 12px; border-radius: 5px; color: #E2ECE6; text-decoration: none; transition: background-color 150ms ease, color 150ms ease; } .ds-nav-link:hover { background: #29484B; color: #FFFFFF; } .ds-nav-link:focus-visible { outline: 3px solid #D2A83E; outline-offset: 3px; } .ds-nav-link.ds-is-active { background: #D2A83E; color: #18363A; } .ds-stop { width: 14px; height: 14px; flex: none; border: 2px solid currentColor; border-radius: 50%; background: #18363A; } .ds-is-active .ds-stop { border-color: #18363A; background: #18363A; box-shadow: inset 0 0 0 3px #D2A83E; } @media (max-width: 1000px) { .ds-nav { position: sticky; top: 0; width: 100%; padding: 14px 20px 10px; border-bottom: 1px solid #345557; } .ds-nav::before { display: none; } .ds-nav-link { justify-content: center; min-height: 42px; padding: 7px; } .ds-stop { width: 10px; height: 10px; } } @media (prefers-reduced-motion: reduce) { .ds-nav-link { transition: none; } }"
+    },
+    {
+      "name": "Pipeline Route Marker",
+      "kind": "custom",
+      "description": "A three-stop line showing the pipeline's source, transfer, and terminal.",
+      "html": "<div class=\"ds-route\" aria-hidden=\"true\"><span class=\"ds-route-stop\"></span><span class=\"ds-route-segment\"></span><span class=\"ds-route-stop ds-transfer\"></span><span class=\"ds-route-segment\"></span><span class=\"ds-route-stop ds-terminal\"></span></div>",
+      "css": ".ds-route { display: flex; align-items: center; width: 42px; } .ds-route-stop { width: 9px; height: 9px; flex: none; border: 2px solid #087E83; border-radius: 50%; background: #FAFBF7; } .ds-route-stop.ds-transfer { width: 12px; height: 12px; border-color: #D2A83E; } .ds-route-stop.ds-terminal { border-color: #D75B43; } .ds-route-segment { height: 2px; flex: 1; background: #087E83; }"
+    },
+    {
+      "name": "Run Result",
+      "kind": "custom",
+      "description": "A status result with route progress, a text badge, and supporting detail.",
+      "html": "<section class=\"ds-result ds-result-ok\"><div class=\"ds-progress ds-progress-success\" aria-hidden=\"true\"><span></span><i></i><span></span><i></i><span></span></div><span class=\"ds-badge\">OK</span><p>Read 3 records · written 2 · filtered 1.</p></section>",
+      "css": ".ds-result { min-width: 240px; padding: 12px 14px; border: 1px solid #BDCBC2; border-radius: 5px; color: #415B5C; background: #EDF2EE; font: 400 1rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; } .ds-result p { margin: 8px 0 0; } .ds-result-ok { border-color: #8DB9A4; color: #145B4C; background: #E8F2EA; } .ds-result-failure { border-color: #D69C8E; color: #8C3428; background: #F8E9E4; } .ds-progress { display: flex; align-items: center; width: min(100%, 210px); margin-bottom: 10px; } .ds-progress span { width: 9px; height: 9px; flex: none; border: 2px solid #91AAA0; border-radius: 50%; background: #FAFBF7; } .ds-progress i { height: 2px; flex: 1; min-width: 10px; background: #91AAA0; } .ds-progress-success span, .ds-progress-success i, .ds-progress-failure span:first-child, .ds-progress-failure i:first-of-type, .ds-progress-running span:first-child, .ds-progress-running span:nth-of-type(2), .ds-progress-running i:first-of-type { border-color: #087E83; background: #087E83; } .ds-progress-failure span:last-child, .ds-progress-failure i:last-of-type { border-color: #D75B43; background: #D75B43; } .ds-badge { display: inline-flex; align-items: center; padding: 2px 10px; border: 1px solid transparent; border-radius: 999px; background: hsl(141 22% 89%); color: hsl(191 41% 16%); font: 600 0.75rem/1rem \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; transition: color 150ms ease, background-color 150ms ease; } @media (prefers-reduced-motion: reduce) { .ds-result, .ds-progress, .ds-badge { transition: none; } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Connected, legible work",
+    "overview": "Route Atlas borrows from public-transit diagrams for its connected lines, stops, transfer mark, warm map paper, deep teal ink, ochre highlight, and coral terminal. The signature move is a restrained route line with stops: it marks pipeline stages, the active navigation point, and run progress. These marks clarify relationships and state rather than decorate empty space.\n\nThe surrounding interface stays familiar: a compact application navigation, standard buttons and fields, and scannable tables. Atkinson Hyperlegible carries the labels and operational details; soft surfaces, clear contrast, visible focus, and reduced-motion support keep the route cues secondary to the work.",
+    "keyCharacteristics": [
+      "Route lines and stops used as wayfinding and progress cues.",
+      "Warm paper, deep teal ink, teal routes, ochre selection, and coral for terminal or failure states.",
+      "Familiar controls with restrained surfaces, limited shadows, and responsive layouts."
+    ],
+    "rules": [
+      {
+        "name": "The Route Is the Signature Rule",
+        "body": "Route lines and stops mark pipeline stages, the active navigation point, and run progress; they clarify relationships and state rather than decorate empty space.",
+        "section": "overview"
+      }
+    ],
+    "dos": [
+      "Do use Route Teal for primary actions and route segments.",
+      "Do use ochre for the active destination and transfer stop.",
+      "Do keep labels and standard controls familiar, with visible keyboard focus and reduced-motion behavior.",
+      "Do preserve the desktop rail and mobile top-navigation/card adaptations at their observed breakpoints."
+    ],
+    "donts": [
+      "Don't use route lines as general-purpose decoration; keep them tied to navigation, pipeline stages, or run progress.",
+      "Don't use coral as a general accent; reserve it for terminal markers and failure states.",
+      "Don't replace familiar navigation or controls with transit-specific interaction patterns."
+    ]
+  }
+}

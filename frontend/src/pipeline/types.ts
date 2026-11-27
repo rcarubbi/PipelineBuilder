@@ -41,12 +41,12 @@ export interface Analysis {
   schemas: { blockId: string; input: Column[]; output: Column[] }[];
 }
 export interface Run {
-  id: string; pipelineId: string; revision: number; environment: string;
+  id: string; pipelineId: string; pipelineName?: string | null; revision: number; environment: string;
   status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Interrupted';
   rowsRead: number; rowsWritten: number; error: string | null; blockId: string | null;
   createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string;
 }
-export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number }
+export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
 export interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }
 export interface Schedule {
   id: string; alias: string; cronExpression: string; isEnabled: boolean; revision: number;

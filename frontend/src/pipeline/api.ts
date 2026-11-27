@@ -1,17 +1,28 @@
 import type { Analysis, Column, Definition, PipelineDocument, PipelineList, Run, RunHistory, SavedPipeline, Schedule } from './types';
 
 async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const response = await fetch(`/api/v1/${path}`, {
-    method,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const result = await response.json();
+  let response: Response;
+  try {
+    response = await fetch(`/api/v1/${path}`, {
+      method,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Cannot reach the server. Check that it is running and try again.');
+  }
+  let result: unknown;
+  try { result = await response.json(); }
+  catch {
+    const message = response.ok ? 'The server returned an unreadable response.' : `The server could not complete this request (${response.status}).`;
+    throw new Error(`${message} Try again.`);
+  }
   if (!response.ok) {
-    const messages = Array.isArray(result.errors)
-      ? result.errors.map((e: { message: string }) => e.message).join('\n')
-      : Object.values(result.errors ?? {}).flat().join('\n');
-    throw new Error(messages || result.title || `Request failed (${response.status}).`);
+    const details = result && typeof result === 'object' ? result as { errors?: unknown; title?: string } : {};
+    const messages = Array.isArray(details.errors)
+      ? details.errors.map((e: { message?: string }) => e.message).filter(Boolean).join('\n')
+      : details.errors && typeof details.errors === 'object' ? Object.values(details.errors).flat().join('\n') : '';
+    throw new Error(messages || details.title || `Request failed (${response.status}).`);
   }
   return result as T;
 }

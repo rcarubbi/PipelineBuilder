@@ -6,7 +6,7 @@ using PipelineBuilder.Application.Interfaces;
 namespace PipelineBuilder.Application.UseCases.Runs;
 
 public sealed record GetRunHistoryInput(int Page, Guid? PipelineId = null, int PageSize = GetRunHistoryQuery.DefaultPageSize) : IInput;
-public sealed record GetRunHistoryOutput(RunRecord[] Runs, int Page, bool HasMore, int TotalCount);
+public sealed record GetRunHistoryOutput(RunRecord[] Runs, int Page, bool HasMore, int TotalCount, string? PipelineName = null);
 public sealed class GetRunHistoryQuery(IDesignerQueries queries) : IUseCase<GetRunHistoryInput, GetRunHistoryOutput>
 {
     public const int DefaultPageSize = 25;
@@ -16,7 +16,8 @@ public sealed class GetRunHistoryQuery(IDesignerQueries queries) : IUseCase<GetR
     {
         var runs = await queries.GetRuns((input.Page - 1) * input.PageSize, input.PageSize + 1, input.PipelineId, ct);
         var total = await queries.CountRuns(input.PipelineId, ct);
-        return new GetRunHistoryOutput(runs.Take(input.PageSize).ToArray(), input.Page, runs.Length > input.PageSize, total);
+        var pipelineName = input.PipelineId is { } pipelineId ? await queries.GetPipelineName(pipelineId, ct) : null;
+        return new GetRunHistoryOutput(runs.Take(input.PageSize).ToArray(), input.Page, runs.Length > input.PageSize, total, pipelineName);
     }
 }
 public sealed class GetRunHistoryValidator : AbstractValidator<GetRunHistoryInput>

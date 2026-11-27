@@ -70,7 +70,8 @@ public sealed record DocumentRecord(string Name, DefinitionRecord Definition, Js
 public sealed record SavedPipelineRecord(Guid Id, int Revision, DocumentRecord Document);
 public sealed record PipelineSummaryRecord(Guid Id, string Name, int Revision, string[] Environments);
 public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
-    DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId, string Trigger = RunTriggers.Manual);
+    DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId,
+    string Trigger = RunTriggers.Manual, string? PipelineName = null);
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables, string EngineVersion, string Trigger = RunTriggers.Manual);
 public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten);
 

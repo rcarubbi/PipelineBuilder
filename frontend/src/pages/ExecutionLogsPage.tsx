@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../pipeline/api';
-import { IconButton, IconLink } from '../components/Icon';
+import { IconButton } from '../components/Icon';
 import { PageHeader } from '../components/PageHeader';
 import { Loading } from '../components/Loading';
 import { Alert } from '../components/ui/alert';
@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Card } from '../components/ui/card';
 import { Toast, Toaster } from '../components/Toast';
 import { Pagination } from '../components/Pagination';
+import { formatDateTime } from '../lib/date';
 import type { Run, RunHistory } from '../pipeline/types';
 
 const maxPageSize = 100;
@@ -16,8 +17,13 @@ const maxPageSize = 100;
 function RunResult({ run }: { run: Run }) {
   const succeeded = run.status === 'Succeeded';
   const failed = run.status === 'Failed' || run.status === 'Interrupted';
+  const cancelled = run.status === 'Cancelled';
   const label = succeeded ? 'OK' : run.status === 'Failed' ? 'Failure' : run.status;
+  const progress = run.status === 'Queued' ? 1 : run.status === 'Running' ? 2 : 3;
   return <Alert variant={failed ? 'destructive' : 'default'} className={`run-result ${succeeded ? 'run-ok' : failed ? 'run-failure' : 'run-pending'}`}>
+    <div className={`run-route route-progress-${progress}${failed ? ' has-failed' : ''}${cancelled ? ' is-cancelled' : ''}`} aria-hidden="true">
+      <i className="run-stop" /><i className="run-segment" /><i className="run-stop" /><i className="run-segment" /><i className="run-stop" />
+    </div>
     <Badge variant={succeeded ? 'secondary' : failed ? 'destructive' : 'outline'}>{label}</Badge>
     {succeeded ? <p>Read {run.rowsRead} records · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten}.</p>
       : failed ? <p>{run.error || 'No failure reason was recorded.'}</p>
@@ -77,34 +83,39 @@ export function ExecutionLogsPage() {
   }, [history, page, pageSize, viewport]);
 
   return <>
-    <PageHeader page="Execution logs" pipelineId={pipelineId} />
-    <main>
-      <Card className="toolbar" aria-label="History actions">
-        <IconLink icon="list" label="Back to pipelines" href="/" />
+      <PageHeader page="Execution logs" />
+      <main>
+      <div className="screen-heading">
+        <h2>Run history</h2>
+        <p>{pipelineId ? <>Showing runs for <strong>{history?.pipelineName ?? 'pipeline'}</strong> (ID: <code>{pipelineId}</code>).</>
+          : 'Review queued, running, completed, and failed pipeline runs.'}</p>
+      </div>
+      <Card className="page-toolbar" aria-label="History actions">
         <IconButton icon="refresh" label="Refresh history" loading={loading} disabled={loading} onClick={() => setRefresh(n => n + 1)} />
         <p className="muted">Results are saved on the server. Refresh to see updates to queued or running executions.</p>
       </Card>
       {loading && <Loading label="Loading execution history…" />}
       {error && <Toaster><Toast key={`error:${error}`} variant="destructive">{error}</Toast></Toaster>}
       {history && <>
-        {history.runs.length === 0 ? <p role="status">No executions on this page.</p> : <div ref={table} className="history-table">
+        {history.runs.length === 0 ? <p role="status" className="empty-state">No executions on this page.</p> : <div ref={table} className="history-table runs-table">
           <Table aria-label="Execution logs">
             <TableHeader><TableRow><TableHead scope="col">Run</TableHead><TableHead scope="col">Time</TableHead><TableHead scope="col">Result</TableHead></TableRow></TableHeader>
             <TableBody>{history.runs.map(run => <TableRow key={run.id}>
-              <TableCell><p>Revision {run.revision} · {run.environment}</p><p>Trigger: {run.trigger ?? 'Manual'}</p><p className="muted">Run: <code>{run.id}</code></p></TableCell>
-              <TableCell><p>Created: <time dateTime={run.createdAt}>{new Date(run.createdAt).toLocaleString()}</time></p>
-                {run.startedAt && <p>Started: <time dateTime={run.startedAt}>{new Date(run.startedAt).toLocaleString()}</time></p>}
-                {run.finishedAt && <p>Finished: <time dateTime={run.finishedAt}>{new Date(run.finishedAt).toLocaleString()}</time></p>}
+              <TableCell>{!pipelineId && <p><strong>{run.pipelineName ?? 'Pipeline'}</strong> <span className="muted">(<code>{run.pipelineId}</code>)</span></p>}
+                <p>Revision {run.revision} · {run.environment}</p><p>Trigger: {run.trigger ?? 'Manual'}</p><p className="muted">Run: <code>{run.id}</code></p></TableCell>
+              <TableCell><p>Created: <time dateTime={run.createdAt}>{formatDateTime(run.createdAt)}</time></p>
+                {run.startedAt && <p>Started: <time dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time></p>}
+                {run.finishedAt && <p>Finished: <time dateTime={run.finishedAt}>{formatDateTime(run.finishedAt)}</time></p>}
               </TableCell>
               <TableCell><RunResult run={run} /></TableCell>
             </TableRow>)}</TableBody>
           </Table>
         </div>}
       </>}
-      <div ref={pagination}>
-        <Pagination page={page} pageSize={pageSize} totalCount={history?.totalCount ?? 0}
+      {history && <div ref={pagination}>
+        <Pagination page={page} pageSize={pageSize} totalCount={history.totalCount}
           disabled={loading || !!error} onPageChange={setPage} />
-      </div>
+      </div>}
     </main>
   </>;
 }

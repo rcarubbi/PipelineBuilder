@@ -7,7 +7,7 @@ import { ExecutionLogsPage } from './ExecutionLogsPage';
 vi.mock('../pipeline/api', () => ({ api: { history: vi.fn() } }));
 
 const run: Run = {
-  id: 'run-1', pipelineId: 'pipeline-1', revision: 3, environment: 'test', status: 'Succeeded',
+  id: 'run-1', pipelineId: 'pipeline-1', pipelineName: 'Customers', revision: 3, environment: 'test', status: 'Succeeded',
   rowsRead: 10, rowsWritten: 7, error: null, blockId: null,
   createdAt: '2026-11-12T12:00:00Z', startedAt: '2026-11-12T12:00:01Z', finishedAt: '2026-11-12T12:00:02Z', trigger: 'Scheduled: nightly',
 };
@@ -36,9 +36,11 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(await screen.findByText('OK')).toBeInTheDocument();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByText('Execution logs')).toBeInTheDocument();
+  expect(header.getByText('Execution logs', { selector: '.page-subtitle' })).toBeInTheDocument();
   expect(screen.getByText('OK').closest('.run-result')).toHaveClass('run-ok');
   expect(screen.getByText('Read 10 records · written 7 · filtered 3.')).toBeInTheDocument();
+  expect(screen.getAllByText('Customers')).toHaveLength(3);
+  expect(screen.getAllByText('pipeline-1')).toHaveLength(3);
   expect(screen.getByText('Failure').closest('.run-result')).toHaveClass('run-failure');
   expect(screen.getByText('Record 4 has an invalid age.')).toBeInTheDocument();
   expect(screen.getByText('csv')).toBeInTheDocument();
@@ -120,15 +122,17 @@ it('shows request errors and lets the user retry', async () => {
 
 it('requests only the selected pipeline history', async () => {
   history.replaceState(null, '', '?page=logs&pipeline=pipeline-1');
-  vi.mocked(api.history).mockResolvedValue({ page: 1, hasMore: false, totalCount: 1, runs: [run] });
+  vi.mocked(api.history).mockResolvedValue({ page: 1, hasMore: false, totalCount: 1, pipelineName: 'Customers', runs: [run] });
   render(<ExecutionLogsPage />);
 
   await screen.findByText('OK');
 
   expect(api.history).toHaveBeenCalledWith(1, 'pipeline-1', 100);
-  expect(screen.getByRole('link', { name: 'Back to pipelines' })).toHaveAttribute('href', '/');
   const header = within(screen.getByRole('banner'));
-  expect(header.getByText(/Pipeline ID:/)).toHaveTextContent('pipeline-1');
+  expect(header.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('heading', { name: 'Run history', level: 2 })).toBeInTheDocument();
+  expect(screen.getByText(/Showing runs for/)).toHaveTextContent('Customers');
+  expect(screen.getByText(/Showing runs for/)).toHaveTextContent('pipeline-1');
   const table = within(screen.getByRole('table', { name: 'Execution logs' }));
   expect(table.queryByText('pipeline-1')).not.toBeInTheDocument();
   expect(screen.queryByText(/Pipeline executions — page/)).not.toBeInTheDocument();

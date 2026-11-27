@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../pipeline/api';
 import type { Schedule } from '../pipeline/types';
+import { formatDateTime } from '../lib/date';
 import { SchedulesPage } from './SchedulesPage';
 
 vi.mock('../pipeline/api', () => ({ api: { schedules: vi.fn(), saveSchedule: vi.fn(), deleteSchedule: vi.fn(), previewSchedule: vi.fn(), detachSchedule: vi.fn() } }));
@@ -35,13 +36,13 @@ it('lists schedules with plain-language timing, cron, next runs and attached pip
   render(<SchedulesPage />);
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByText('Schedules')).toBeInTheDocument();
+  expect(header.getByRole('link', { name: 'Schedules' })).toHaveAttribute('aria-current', 'page');
 
   const table = within(await screen.findByRole('table', { name: 'Schedules' }));
   expect(table.getByText('weekday-morning')).toBeInTheDocument();
   expect(table.getByText('Every weekday at 08:30 UTC')).toBeInTheDocument();
   expect(table.getByText('30 8 * * 1,2,3,4,5')).toBeInTheDocument();
-  expect(table.getByText(new Date(nextRun).toLocaleString())).toBeInTheDocument();
+  expect(table.getByText(formatDateTime(nextRun))).toBeInTheDocument();
   expect(table.getByText('Customers')).toBeInTheDocument();
   expect(table.getByRole('button', { name: 'Delete weekday-morning' })).toBeDisabled();
 });

@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../pipeline/api';
+import { formatDateTime } from '../lib/date';
 import { PipelinesPage } from './PipelinesPage';
 
 vi.mock('../pipeline/api', () => ({ api: { pipelines: vi.fn(), run: vi.fn(), deletePipeline: vi.fn(), load: vi.fn(), importPipeline: vi.fn(), schedules: vi.fn(), attachSchedule: vi.fn(), detachSchedule: vi.fn() } }));
@@ -34,17 +35,18 @@ it('lists pipelines with accessible icon actions and navigation hints', async ()
   expect(await screen.findByText('Customers')).toBeInTheDocument();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByText('Pipelines')).toBeInTheDocument();
+  expect(header.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
   expect(screen.getByRole('link', { name: 'Create new pipeline' })).toHaveAttribute('href', '?page=designer');
   expect(screen.getByRole('link', { name: 'Open Customers in designer' })).toHaveAttribute('href', '?page=designer&pipeline=pipeline-1');
   expect(screen.getByRole('link', { name: 'View logs for Customers' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
   expect(screen.getByRole('table', { name: 'Saved pipelines' })).toBeInTheDocument();
+  expect(screen.getByText('Customers').closest('.pipeline-name')).toHaveTextContent(/Input\s*·\s*Transform\s*·\s*Output/);
   expect(screen.queryByText(/Saved pipelines — page/)).not.toBeInTheDocument();
   const run = screen.getByRole('button', { name: 'Run Customers' });
   expect(run).toHaveAttribute('title', 'Run Customers');
-  expect(run.textContent).toBe('');
+  expect(run).toHaveTextContent('Run');
   expect(run.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
-  expect(within(screen.getByRole('banner')).queryByRole('link')).not.toBeInTheDocument();
+  expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '?page=schedules');
 });
 
 it('runs the saved revision in the environment selected by the user', async () => {
@@ -166,7 +168,7 @@ it('adds the same pipeline to one schedule in several environments and shows the
   render(<PipelinesPage />);
   await screen.findByText('Customers');
   expect(screen.getByText('Manual only')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Manage schedules' })).toHaveAttribute('href', '?page=schedules');
+  expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '?page=schedules');
 
   await user.click(screen.getByRole('button', { name: 'Schedule Customers' }));
   const form = within(screen.getByRole('group', { name: 'Add Customers to a schedule' }));
@@ -185,7 +187,7 @@ it('adds the same pipeline to one schedule in several environments and shows the
   expect(api.attachSchedule).toHaveBeenCalledWith('weekday-morning', 'pipeline-1', 'test');
   expect(await screen.findByText('Customers runs on schedule weekday-morning in: development, test.')).toBeInTheDocument();
   expect(await screen.findByText('(development, test)')).toBeInTheDocument();
-  expect(screen.getByText(new Date(nextRun).toLocaleString())).toBeInTheDocument();
+  expect(screen.getByText(formatDateTime(nextRun))).toBeInTheDocument();
   expect(screen.queryByRole('group', { name: 'Add Customers to a schedule' })).not.toBeInTheDocument();
 });
 

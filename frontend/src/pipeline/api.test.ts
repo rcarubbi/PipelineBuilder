@@ -8,6 +8,16 @@ it('turns backend ProblemDetails into readable errors', async () => {
   await expect(api.load('pipeline')).rejects.toThrow('Unknown column age.');
 });
 
+it('turns non-JSON server failures into a recoverable message', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Bad gateway', { status: 502 })));
+  await expect(api.schedules()).rejects.toThrow('The server could not complete this request (502). Try again.');
+});
+
+it('turns network failures into a recoverable message', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  await expect(api.schedules()).rejects.toThrow('Cannot reach the server. Check that it is running and try again.');
+});
+
 it('starts a run from an explicit saved revision and environment', async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 'run', status: 'Queued' }), { status: 202 }));
   vi.stubGlobal('fetch', fetchMock);
