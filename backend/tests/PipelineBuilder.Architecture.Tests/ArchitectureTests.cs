@@ -1,9 +1,22 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using NetArchTest.Rules;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Presentation.Controllers;
+using PipelineBuilder.Presentation;
 using Shouldly;
 
 namespace PipelineBuilder.Architecture.Tests;
@@ -28,5 +41,104 @@ public sealed class ArchitectureTests
 
         handlers.ShouldNotBeEmpty();
         handlers.ShouldAllBe(t => t.Name.EndsWith("Command", StringComparison.Ordinal) || t.Name.EndsWith("Query", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task AuthorizationPolicies_WhenCheckingRoleMatrix_ThenGrantOnlyExpectedCapabilities()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddPresentation(new ConfigurationBuilder().Build(), new TestEnvironment());
+        await using var provider = services.BuildServiceProvider();
+        var authorization = provider.GetRequiredService<IAuthorizationService>();
+
+        async Task<bool> Allowed(string role, string policy)
+        {
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.Name, "test-user"), new Claim(ClaimTypes.Role, role)], "test"));
+            return (await authorization.AuthorizeAsync(principal, policy)).Succeeded;
+        }
+
+        (await Allowed(PipelineRoles.Viewer, "PipelineRead")).ShouldBeTrue();
+        (await Allowed(PipelineRoles.Viewer, "PipelineOperator")).ShouldBeFalse();
+        (await Allowed(PipelineRoles.Viewer, "PipelineAdmin")).ShouldBeFalse();
+        (await Allowed(PipelineRoles.Operator, "PipelineRead")).ShouldBeTrue();
+        (await Allowed(PipelineRoles.Operator, "PipelineOperator")).ShouldBeTrue();
+        (await Allowed(PipelineRoles.Operator, "PipelineAdmin")).ShouldBeFalse();
+        (await Allowed(PipelineRoles.Admin, "PipelineRead")).ShouldBeTrue();
+        (await Allowed(PipelineRoles.Admin, "PipelineOperator")).ShouldBeTrue();
+        (await Allowed(PipelineRoles.Admin, "PipelineAdmin")).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void ApiActions_WhenCheckingAuthorizationMetadata_ThenUseLeastPrivilegePolicies()
+    {
+        static string? Policy(Type controller, string action)
+        {
+            var method = controller.GetMethod(action)!;
+            return method.GetCustomAttributes(typeof(AuthorizeAttribute), true)
+                .Cast<AuthorizeAttribute>().FirstOrDefault()?.Policy ??
+                controller.GetCustomAttributes(typeof(AuthorizeAttribute), true)
+                    .Cast<AuthorizeAttribute>().FirstOrDefault()?.Policy;
+        }
+
+        Policy(typeof(PipelinesController), nameof(PipelinesController.List)).ShouldBe("PipelineRead");
+        Policy(typeof(PipelinesController), nameof(PipelinesController.Save)).ShouldBe("PipelineOperator");
+        Policy(typeof(PipelinesController), nameof(PipelinesController.Delete)).ShouldBe("PipelineAdmin");
+        Policy(typeof(RunsController), nameof(RunsController.Get)).ShouldBe("PipelineRead");
+        Policy(typeof(RunsController), nameof(RunsController.Start)).ShouldBe("PipelineOperator");
+        Policy(typeof(SchedulesController), nameof(SchedulesController.List)).ShouldBe("PipelineRead");
+        Policy(typeof(SchedulesController), nameof(SchedulesController.Save)).ShouldBe("PipelineAdmin");
+        Policy(typeof(AccountsController), nameof(AccountsController.List)).ShouldBe("PipelineAdmin");
+
+        typeof(AuthenticationController).GetMethod(nameof(AuthenticationController.ChangePassword))!
+            .GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>()
+            .Any(attribute => attribute.Policy is null).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void Cookies_WhenDevelopmentUsesHttp_ThenNamesAreBrowserAcceptedAndSecurePolicyFollowsRequest()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddPresentation(new ConfigurationBuilder().Build(), new TestEnvironment("Development"));
+        using var provider = services.BuildServiceProvider();
+
+        var antiforgery = provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+        var session = provider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.ApplicationScheme);
+
+        antiforgery.Cookie.Name.ShouldBe("PipelineBuilder-CSRF-Dev");
+        antiforgery.Cookie.SecurePolicy.ShouldBe(CookieSecurePolicy.SameAsRequest);
+        session.Cookie.Name.ShouldBe("PipelineBuilder-Dev");
+        session.Cookie.SecurePolicy.ShouldBe(CookieSecurePolicy.SameAsRequest);
+    }
+
+    [TestMethod]
+    public void Cookies_WhenProduction_ThenUseHostPrefixAndAlwaysSecure()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddPresentation(new ConfigurationBuilder().Build(), new TestEnvironment());
+        using var provider = services.BuildServiceProvider();
+
+        var antiforgery = provider.GetRequiredService<IOptions<AntiforgeryOptions>>().Value;
+        var session = provider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.ApplicationScheme);
+
+        antiforgery.Cookie.Name.ShouldBe("__Host-PipelineBuilder-CSRF");
+        antiforgery.Cookie.SecurePolicy.ShouldBe(CookieSecurePolicy.Always);
+        session.Cookie.Name.ShouldBe("__Host-PipelineBuilder");
+        session.Cookie.SecurePolicy.ShouldBe(CookieSecurePolicy.Always);
+    }
+
+    private sealed class TestEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public TestEnvironment(string environmentName = "Production") => EnvironmentName = environmentName;
+        public string EnvironmentName { get; set; }
+        public string ApplicationName { get; set; } = "PipelineBuilder";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } =
+            new Microsoft.Extensions.FileProviders.NullFileProvider();
     }
 }

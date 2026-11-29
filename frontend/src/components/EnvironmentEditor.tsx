@@ -4,6 +4,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
 import { SwitchField } from './ui/switch-field';
+import { ToastFeedback } from './Toast';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 
 export type Environments = Record<string, Record<string, string>>;
@@ -89,6 +90,7 @@ export function EnvironmentEditor({ json, onChange }: Props) {
   }
 
   const invalid = !!(formError || jsonError);
+  const validationError = notice || jsonError || formError || '';
   const count = advanced ? null : rows.length;
   // Invalid environments block saving, so keep the panel open while there is something to fix.
   return <details className="environment-panel" open={open || invalid} onToggle={e => setOpen(e.currentTarget.open)}>
@@ -97,14 +99,13 @@ export function EnvironmentEditor({ json, onChange }: Props) {
       <SwitchField label="Edit as JSON (advanced)" checked={advanced} disabled={!advanced && !!formError} onCheckedChange={switchMode} />
     </div>
     <p className="muted">Use an environment variable value block named <code>CURRENT_ENVIRONMENT</code> for the selected environment name. It overrides any configured variable with that name. In legacy file paths, use <code>{'${CURRENT_ENVIRONMENT}'}</code>. Relative paths start inside the configured server input/output directories.</p>
-    {notice && <p role="alert" className="field-error">{notice}</p>}
+    <ToastFeedback error={validationError} />
     {advanced ? <>
       <label>Variables by environment (JSON)<Textarea rows={9} spellCheck={false} value={json} onChange={e => {
         let error: string | null = null;
         try { parseEnvironments(e.target.value); } catch (ex) { error = (ex as Error).message; }
         onChange(e.target.value, error);
       }} /></label>
-      {jsonError && <p role="alert" className="field-error">{jsonError}</p>}
     </> : <>
       {rows.map(environment => {
         const label = environment.name.trim() || 'unnamed environment';
@@ -130,7 +131,6 @@ export function EnvironmentEditor({ json, onChange }: Props) {
             onClick={() => updateEnvironment(environment.id, current => ({ ...current, variables: [...current.variables, { id: rowId(), name: '', value: '' }] }))} />
         </fieldset>;
       })}
-      {formError && <p role="alert" className="field-error">{formError}</p>}
       <IconButton icon="add" label="Add environment" onClick={addEnvironment} />
     </>}
     <ConfirmDialog open={!!deleting} title={`Remove environment ${deleting?.name}?`} description="Its variables will also be removed." confirmLabel="Remove environment" onCancel={() => setDeleting(null)} onConfirm={() => { if (!deleting) return; update(rows.filter(row => row.id !== deleting.id)); setDeleting(null); }} />

@@ -1,6 +1,6 @@
 # Pipeline Builder
 
-A local POC for building linear data pipelines with React and Blockly, then running immutable JSON definition snapshots in .NET.
+A self-hosted tool for building linear data pipelines with React and Blockly, then running immutable JSON definition snapshots in .NET.
 
 ```text
 frontend/    React + TypeScript + Vite; Vitest tests
@@ -11,29 +11,27 @@ data/output/ Completed Parquet files (ignored by Git)
 
 ## Run locally
 
-Requires .NET 10 SDK, Node 24, and Docker with its daemon running. Excel support uses the MIT-licensed ExcelReader.NET library. From this directory:
+Requires Docker with its daemon running. Compose builds and starts the frontend, API, PostgreSQL, and local Papercut SMTP inbox. Excel support uses the MIT-licensed ExcelReader.NET library. From this directory:
 
 ```powershell
-docker compose up -d --wait
-$env:ConnectionStrings__Pipelines = 'Host=localhost;Port=5432;Database=pipelines;Username=pipelines;Password=local-development-only'
-dotnet run --project backend/src/PipelineBuilder.Presentation
+docker compose up -d --build --wait
+# First installation only: prompts for email and a hidden password, then exits.
+docker compose run --rm backend --create-admin
 ```
 
-In another terminal:
-
-```powershell
-cd frontend
-npm ci
-npm run dev -- --host localhost
-```
-
-- Pipeline list (default): <http://localhost:5173>
+- Home: <http://localhost:5173>
+- Pipelines: <http://localhost:5173/?page=pipelines>
 - New pipeline designer: <http://localhost:5173/?page=designer>
-- API / Swagger: <http://localhost:5050/swagger>
+- API / Swagger: <http://localhost:5173/swagger/> (also <http://localhost:5050/swagger>)
 - Liveness: <http://localhost:5050/health/live>
 - Readiness (PostgreSQL and worker): <http://localhost:5050/health/ready>
 - TickerQ dashboard (Development only): <http://localhost:5050/tickerq-dashboard>
 - Execution history: <http://localhost:5173/?page=logs>
+- Local email inbox (account activation and password reset): <http://localhost:8080>
+
+To stop containers without deleting PostgreSQL or data-protection keys, run `docker compose down`. To run the backend and frontend directly for source hot reload, stop their containers first with `docker compose stop backend frontend`, then use the .NET 10 SDK and Node 24.
+
+The application uses local accounts and role-based authorization by default in every environment. The first administrator is created with the one-time `--create-admin` command above; later accounts are managed from **Accounts** by an administrator. New accounts receive an activation link by email and cannot sign in until the link is confirmed. Activation and password-reset emails are stored in a PostgreSQL outbox and sent asynchronously with exponential retries, so temporary SMTP outages do not lose queued mail. Delivery is at-least-once: an SMTP acceptance followed by a process failure before the sent marker can result in a duplicate. Existing accounts remain active after upgrade. All signed-in users can change their password from the account menu; the current password is required. Forgotten-password links use expiring, single-use ASP.NET Core Identity tokens and SMTP. The local Compose stack provides Papercut SMTP at <http://localhost:8080> (SMTP `localhost:2525`); set `Email:SmtpHost`, `Email:SmtpPort`, `Email:From`, and `Email:FrontendUrl` for other deployments. SMTP TLS defaults on outside Development; override `Email:EnableSsl` only when provider requires it. Optional `Email:Username` and `Email:Password` must come from a secret manager. The operator reset command remains available as a fallback. There is no public registration or default password. Optional JWT authentication can be enabled with `Authentication:Mode=Jwt`, `Authentication:Authority`, `Authentication:Audience`, and `Authentication:RoleClaimType`. Development Swagger accepts local account email and password through its **Authorize** dialog; JWT mode uses Bearer tokens. In local-cookie browser mode, the frontend handles CSRF automatically. Development on loopback may use HTTP; deployments outside Development require HTTPS and always set the session and CSRF cookies `Secure`.
 
 The connection string is local development configuration, not a production credential. Alternatively configure `ConnectionStrings:Pipelines` with `dotnet user-secrets` in the Presentation project. Do not commit credentials.
 
@@ -60,6 +58,7 @@ Paths are relative to the configured backend input/output roots, not the browser
 ## Contracts and behavior
 
 - Versioned controller API: `/api/v1/pipelines` (including `POST /api/v1/pipelines/import`), `/api/v1/schemas/discover`, `/api/v1/runs`, `/api/v1/schedules`.
+- Authorization is enforced by the API: viewers can list pipelines, schedules and run history; operators can read pipeline definitions, validate, edit, discover schemas, execute and cancel; administrators can also delete pipelines, manage schedules and accounts. JSON exports include environment values and are therefore operator-only.
 - Pipeline JSON imports are limited to 1 MiB and validate the Blockly workspace against the executable definition. A mismatched workspace is rejected; definition-only JSON is rebuilt into Blockly blocks. Imports always create a new pipeline.
 - Schedules: `GET /api/v1/schedules`, `PUT/DELETE /api/v1/schedules/{id}` (optimistic revision), `POST /api/v1/schedules/preview`, and `PUT/DELETE /api/v1/schedules/by-alias/{alias}/pipelines/{pipelineId}/environments/{environment}` (one association per pipeline and environment; adding an existing one is a no-op). Cron expressions are validated server-side with the same five-field parser TickerQ uses; the UI's checks are for convenience only.
 - Each enabled schedule with at least one pipeline is registered as one TickerQ cron ticker (visible in the TickerQ dashboard). Editing, disabling, attaching or detaching updates that registration. PostgreSQL is the source of truth: TickerQ storage is in-memory, so registrations are rebuilt at startup and runs missed while the server was offline are not replayed.
@@ -110,15 +109,20 @@ The dashboard has no authentication and is intentionally not registered in Produ
 
 The legacy dashboard has its own numeric-enum JSON contract, isolated from the pipeline API's strict JSON settings. Its old transitive JSON/cryptography dependencies are pinned to patched releases rather than suppressing NuGet security checks.
 
-## POC limits
+## Current limits
 
-- Local/trusted network only: no authentication or authorization. Do not expose this service publicly.
+See [OPERATIONS.md](OPERATIONS.md) for single-instance deployment guidance and a PostgreSQL backup/restore verification procedure.
+
+- Local accounts use ASP.NET Core Identity with roles `pipeline.viewer`, `pipeline.operator`, and `pipeline.admin`; passwords require 12 characters with mixed case, a digit, and a symbol. Login lockout begins after five failed attempts. The browser session uses a secure, HTTP-only, same-site cookie. Deploy behind HTTPS.
+- Optional `Authentication:Mode=Jwt` validates externally issued JWTs; it does not provide an OIDC browser login. Configure the issuer, audience, role claim, and exact `Cors:AllowedOrigins` through deployment configuration.
+- `Check environment` verifies that the selected environment resolves the pipeline definition. It does not test input availability or connect to external services; those are checked during execution.
 - One API/worker instance. Add leases before running multiple instances; startup interruption handling assumes one worker.
-- Startup uses EF Core `EnsureCreated` plus idempotent additive upgrades (`IsDeleted`, run `Trigger`, schedule tables) for existing POC databases, preserving their records. Adopt EF migrations before further deployed schema changes.
+- Startup applies versioned EF Core migrations. The initial baseline is additive/idempotent for existing POC databases; rollback is intentionally unsupported to prevent accidental deletion of user data.
 - A scheduler registration is updated before its database transaction commits. If that commit then fails, the stale registration only fires a no-op because each trigger re-reads the persisted schedule; it is corrected on the next schedule change or restart.
 - Saved pipeline definitions must be valid; incomplete drafts remain in the editor until fixed. Only the current saved revision can be started; existing runs retain their own snapshots.
 - Discovery suggests a schema, not a guarantee about later records. Review it before execution.
-- No branching, uploads, scheduled pipelines, plugins, calculated mapping fields, partitioning, append/overwrite, secret vault, or production telemetry/export configuration yet.
+- No branching, uploads, plugins, calculated mapping fields, partitioning, append/overwrite, secret vault, or production telemetry/export configuration yet.
+- Production readiness is not yet achieved: MFA, multi-instance worker leases, recovery/retry policy, backup/restore drill, telemetry/alerting, deployment pipeline, tenant isolation, and security review remain open.
 - TickerQ is pinned to dual-licensed MIT/Apache 2.0 version 2.5.3, which fixes the older in-memory scheduler's unsupported child-job lookup. Review licensing and compatibility before upgrading to current commercial/source-available releases.
 
 Stop development servers with Ctrl+C in their terminals. `docker compose down` stops PostgreSQL without deleting its persisted volume.

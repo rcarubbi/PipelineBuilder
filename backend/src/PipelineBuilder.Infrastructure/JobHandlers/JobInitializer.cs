@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.UseCases.Schedules;
 using PipelineBuilder.Infrastructure.Persistence;
 using TickerQ.Utilities.Interfaces.Managers;
@@ -17,6 +19,10 @@ public sealed class JobInitializer(IServiceScopeFactory scopeFactory) : IHostedS
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PipelineDbContext>();
         await db.Initialize(ct);
+        var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
+        foreach (var role in PipelineRoles.All)
+            if (!await roles.RoleExistsAsync(role) && !(await roles.CreateAsync(new IdentityRole<Guid>(role))).Succeeded)
+                throw new InvalidOperationException($"Could not initialize required role '{role}'.");
         // shortcut: one API/worker instance; use leases before deploying multiple workers.
         await db.Runs.Where(r => r.Status == "Running").ExecuteUpdateAsync(set => set
             .SetProperty(r => r.Status, "Interrupted").SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)

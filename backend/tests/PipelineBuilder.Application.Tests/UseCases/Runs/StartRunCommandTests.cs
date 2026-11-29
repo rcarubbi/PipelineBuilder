@@ -39,6 +39,18 @@ public sealed class StartRunCommandTests
     }
 
     [TestMethod]
+    public async Task Handle_When_TriggeredByIsProvided_Then_StoresActorOnQueuedSnapshot()
+    {
+        const string actor = "operator@example.test";
+
+        var result = await _sut.Handle(new(_pipeline.Id, 2, "test", actor), _ct);
+
+        result.IsError.ShouldBeFalse();
+        _repository.Verify(r => r.Enqueue(_pipeline.Id, 2,
+            It.Is<RunSnapshotRecord>(snapshot => snapshot.TriggeredBy == actor), _ct), Times.Once);
+    }
+
+    [TestMethod]
     public async Task Handle_When_VariableMissing_Then_DoesNotQueueRun()
     {
         _pipeline.Document.Environments["test"].Remove("INPUT");

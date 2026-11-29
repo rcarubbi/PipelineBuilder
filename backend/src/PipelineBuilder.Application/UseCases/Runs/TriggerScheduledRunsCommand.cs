@@ -29,7 +29,13 @@ public sealed partial class TriggerScheduledRunsCommand(IScheduleQueries schedul
                 continue;
             }
             var snapshot = RunSnapshotFactory.Create(pipeline, link.Environment, trigger);
+            if (!snapshot.IsError) snapshot = snapshot.Value with { TriggeredBy = "Scheduler" };
             var run = snapshot.IsError ? snapshot.Errors : await repository.Enqueue(pipeline.Id, pipeline.Revision, snapshot.Value, ct);
+            if (run.IsError && run.FirstError.Code == "Run.AlreadyActive")
+            {
+                skipped++;
+                continue;
+            }
             if (!run.IsError) { queued++; continue; }
             await repository.RecordRejected(pipeline.Id, pipeline.Revision, link.Environment, trigger, string.Join(" ", run.Errors.Select(e => e.Description)), ct);
             rejected++;

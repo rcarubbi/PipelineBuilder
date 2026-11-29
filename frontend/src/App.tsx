@@ -106,9 +106,25 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
     return result;
   }
 
+  function currentDocument() {
+    const workspace = editor.current!.workspace();
+    return {
+      name,
+      definition: compileWorkspace(workspace),
+      workspace: Blockly.serialization.workspaces.save(workspace),
+      environments: compileEnvironments(workspace),
+    };
+  }
+
+  async function validateEnvironment() {
+    await api.validateEnvironment(currentDocument(), environment);
+    setMessage(`Configuration is valid for “${environment}”. Input availability is checked when the run starts.`);
+  }
+
   async function exportSaved() {
     if (dirty) throw new Error('Save changes before exporting.');
     const saved = await api.load(id);
+    if (!window.confirm('This JSON export includes environment variable values and may contain secrets. Only share it with trusted people. Continue?')) return;
     const { downloadPipeline } = await import('./pipeline/exchange');
     setMessage(`Exported ${downloadPipeline(saved)}.`);
   }
@@ -237,7 +253,7 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
 
   if (loading || pipelineId && !initialWorkspace) return <>
     <PageHeader page="Designer" />
-    <main><IconLink icon="list" label="Back to pipelines" href="/" />
+    <main><IconLink icon="list" label="Back to pipelines" href="/?page=pipelines" />
       {loading ? <Loading label="Loading pipeline…" /> : <Toaster><Toast key={`load-error:${error}`} variant="destructive">{error}</Toast></Toaster>}
     </main>
   </>;
@@ -248,17 +264,19 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
       <div className="screen-heading"><h2>Designer</h2><p>Connect an input, optional map or filter steps, and one output.</p></div>
       <Card className="designer-toolbar" aria-label="Pipeline actions">
         <div className="designer-identity">
-          <IconLink icon="list" label="Back to pipelines" href="/" />
+          <IconLink icon="list" label="Back to pipelines" href="/?page=pipelines" />
           <label>Pipeline name<Input value={name} onChange={e => { setName(e.target.value); setChangeNumber(n => n + 1); }} /></label>
           <label>Environment<Select value={environment} onChange={e => setEnvironment(e.target.value)}>{availableEnvironments.map(env => <option key={env}>{env}</option>)}</Select></label>
           <span className="revision-state"><span className={`state-dot${dirty ? ' is-draft' : ''}`} />Revision {revision} · {dirty ? 'unsaved changes' : 'saved'}</span>
         </div>
         <div className="designer-actions" aria-label="Pipeline actions">
           <button className="action-button" disabled={busy || !definition} onClick={() => void perform(async () => { const result = await api.validate(compileWorkspace(editor.current!.workspace())); setAnalysis(result); setMessage(result.issues.length ? 'Fix the highlighted validation issues.' : 'Pipeline is valid.'); })}><Icon name="check" />Validate</button>
+          <button className="action-button" disabled={busy || !definition} onClick={() => void perform(validateEnvironment)}><Icon name="check" />Check environment</button>
           <button className="action-button" disabled={busy || !definition} onClick={() => void perform(async () => { await save(); })}><Icon name="save" />Save</button>
           <button className="action-button" aria-label="Export pipeline as JSON" disabled={busy || revision === 0} onClick={() => void perform(exportSaved)}><Icon name="export" />Export JSON</button>
           <button className="action-button primary" disabled={busy || active || !definition} onClick={() => void perform(async () => {
             const saved = await save();
+            await api.validateEnvironment(currentDocument(), environment);
             const started = await api.run(saved.id, saved.revision, environment);
             setRun(started); setMessage(''); setRunNotice(started.id);
           })}><Icon name="play" />Save &amp; run</button>
@@ -268,7 +286,7 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
         {error && <Toast key={`error:${error}`} variant="destructive">{error}</Toast>}
         {designError && <Toast key={`design:${designError}`}>{designError}</Toast>}
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
-        {runNotice && <Toast key={`run:${runNotice}`}>Run {runNotice} queued. Results are available in <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(id)}`}>execution logs</a>.</Toast>}
+      {runNotice && <Toast key={`run:${runNotice}`}>Run {runNotice} queued. <a className="toast-link" href={`?page=run&run=${encodeURIComponent(runNotice)}`}>Track this execution</a> or <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(id)}`}>view history</a>.</Toast>}
       </Toaster>}
       <div ref={designer} className={`designer${propertiesOpen ? '' : ' properties-collapsed'}`}>
         <section className="workspace">

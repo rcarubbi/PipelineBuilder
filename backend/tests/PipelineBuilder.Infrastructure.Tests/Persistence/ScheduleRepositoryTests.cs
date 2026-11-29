@@ -134,9 +134,16 @@ public sealed class ScheduleRepositoryTests
         var job = await CreatePipeline("Job 1");
         await InTransaction(async () => { await _sut.Attach(id, job, "test", _ct); return true; });
         await _db.Database.ExecuteSqlRawAsync("ALTER TABLE \"ScheduledPipelines\" DROP CONSTRAINT \"PK_ScheduledPipelines\"; ALTER TABLE \"ScheduledPipelines\" ADD CONSTRAINT \"PK_ScheduledPipelines\" PRIMARY KEY (\"ScheduleId\", \"PipelineId\");", _ct);
+        await _db.Database.ExecuteSqlRawAsync(
+            """DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261129053522_WidenScheduledPipelineKey'""", _ct);
 
         await _db.Initialize(_ct);
         await _db.Initialize(_ct);
+        (await _db.Database.GetAppliedMigrationsAsync(_ct)).ShouldContain("20261129053522_WidenScheduledPipelineKey");
+        var primaryKey = await _db.Database.SqlQueryRaw<string>(
+            """SELECT pg_get_constraintdef(oid) AS "Value" FROM pg_constraint WHERE conrelid = '"ScheduledPipelines"'::regclass AND contype = 'p'""")
+            .SingleAsync(_ct);
+        primaryKey.ShouldContain("Environment");
         await InTransaction(async () => { await _sut.Attach(id, job, "dev", _ct); return true; });
 
         (await new ScheduleQueries(_db).GetSchedule(id, _ct))!.Pipelines.Select(p => p.Environment).ShouldBe(["dev", "test"]);
@@ -174,7 +181,16 @@ public sealed class ScheduleRepositoryTests
     [TestMethod]
     public async Task Initialize_When_UpgradingDatabaseWithoutScheduleTables_Then_AddsThemIdempotently()
     {
-        await _db.Database.ExecuteSqlRawAsync("DROP TABLE \"ScheduledPipelines\"; DROP TABLE \"Schedules\"; ALTER TABLE \"Runs\" DROP COLUMN \"Trigger\";", _ct);
+        await _db.Database.ExecuteSqlRawAsync("""
+            DROP TABLE IF EXISTS "ScheduledPipelines";
+            DROP TABLE IF EXISTS "Schedules";
+            ALTER TABLE "Runs" DROP COLUMN IF EXISTS "Trigger";
+            ALTER TABLE "Runs" DROP COLUMN IF EXISTS "TriggeredBy";
+            DROP TABLE IF EXISTS "AuditEvents";
+            DROP TABLE IF EXISTS "EmailOutbox";
+            DROP TABLE IF EXISTS "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";
+            DROP TABLE IF EXISTS "__EFMigrationsHistory";
+            """, _ct);
 
         await _db.Initialize(_ct);
         await _db.Initialize(_ct);

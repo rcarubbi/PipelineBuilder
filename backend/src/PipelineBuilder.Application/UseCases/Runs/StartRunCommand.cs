@@ -5,7 +5,7 @@ using PipelineBuilder.Application.Interfaces;
 
 namespace PipelineBuilder.Application.UseCases.Runs;
 
-public sealed record StartRunInput(Guid PipelineId, int Revision, string Environment) : ITransactionalInput;
+public sealed record StartRunInput(Guid PipelineId, int Revision, string Environment, string? TriggeredBy = null) : ITransactionalInput;
 public sealed record StartRunOutput(RunRecord Run);
 public sealed class StartRunCommand(IDesignerQueries queries, IPipelineRepository repository) : IUseCase<StartRunInput, StartRunOutput>
 {
@@ -16,7 +16,7 @@ public sealed class StartRunCommand(IDesignerQueries queries, IPipelineRepositor
         if (pipeline.Revision != input.Revision) return Error.Conflict("Pipeline.Revision", "The saved pipeline has changed. Reload before running.");
         var snapshot = RunSnapshotFactory.Create(pipeline, input.Environment, RunTriggers.Manual);
         if (snapshot.IsError) return snapshot.Errors;
-        var result = await repository.Enqueue(input.PipelineId, input.Revision, snapshot.Value, ct);
+        var result = await repository.Enqueue(input.PipelineId, input.Revision, snapshot.Value with { TriggeredBy = input.TriggeredBy }, ct);
         return result.IsError ? result.Errors : new StartRunOutput(result.Value);
     }
 }

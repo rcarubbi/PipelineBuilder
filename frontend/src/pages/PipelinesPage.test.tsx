@@ -35,7 +35,7 @@ it('lists pipelines with accessible icon actions and navigation hints', async ()
   expect(await screen.findByText('Customers')).toBeInTheDocument();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
+  expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
   expect(screen.getByRole('link', { name: 'Create new pipeline' })).toHaveAttribute('href', '?page=designer');
   expect(screen.getByRole('link', { name: 'Open Customers in designer' })).toHaveAttribute('href', '?page=designer&pipeline=pipeline-1');
   expect(screen.getByRole('link', { name: 'View logs for Customers' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
@@ -46,7 +46,7 @@ it('lists pipelines with accessible icon actions and navigation hints', async ()
   expect(run).toHaveAttribute('title', 'Run Customers');
   expect(run).toHaveTextContent('Run');
   expect(run.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
-  expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '?page=schedules');
+  expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
 });
 
 it('runs the saved revision in the environment selected by the user', async () => {
@@ -59,7 +59,8 @@ it('runs the saved revision in the environment selected by the user', async () =
   await user.click(screen.getByRole('button', { name: 'Run Customers' }));
 
   expect(api.run).toHaveBeenCalledWith('pipeline-1', 3, 'test');
-  expect(await screen.findByRole('link', { name: 'execution logs' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
+  expect(await screen.findByRole('link', { name: 'Track this execution' })).toHaveAttribute('href', '?page=run&run=run-1');
+  expect(screen.getByRole('link', { name: 'view history' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
 });
 
 it('requires confirmation before deleting and refreshes the list afterward', async () => {
@@ -168,7 +169,7 @@ it('adds the same pipeline to one schedule in several environments and shows the
   render(<PipelinesPage />);
   await screen.findByText('Customers');
   expect(screen.getByText('Manual only')).toBeInTheDocument();
-  expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '?page=schedules');
+  expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
 
   await user.click(screen.getByRole('button', { name: 'Schedule Customers' }));
   const form = within(screen.getByRole('group', { name: 'Add Customers to a schedule' }));

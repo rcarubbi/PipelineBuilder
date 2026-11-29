@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Alert } from './ui/alert';
 
 const durationMs = 5000;
@@ -26,5 +27,13 @@ export function Toast({ children, variant = 'default' }: { children: ReactNode; 
 }
 
 export function Toaster({ children }: { children: ReactNode }) {
-  return <div className="toast-container">{children}</div>;
+  return createPortal(<div className="toast-container">{children}</div>, document.body);
+}
+
+export function ToastFeedback({ error, notice }: { error?: string; notice?: string }) {
+  if (!error && !notice) return null;
+  return <Toaster>
+    {error && <Toast key={`form-error:${error}`} variant="destructive">{error}</Toast>}
+    {notice && <Toast key={`form-notice:${notice}`}>{notice}</Toast>}
+  </Toaster>;
 }

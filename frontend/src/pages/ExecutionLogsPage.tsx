@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../pipeline/api';
 import { IconButton } from '../components/Icon';
 import { PageHeader } from '../components/PageHeader';
@@ -12,7 +12,7 @@ import { Pagination } from '../components/Pagination';
 import { formatDateTime } from '../lib/date';
 import type { Run, RunHistory } from '../pipeline/types';
 
-const maxPageSize = 100;
+const pageSize = 25;
 
 function RunResult({ run }: { run: Run }) {
   const succeeded = run.status === 'Succeeded';
@@ -39,12 +39,6 @@ export function ExecutionLogsPage() {
   const [history, setHistory] = useState<RunHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [pageSize, setPageSize] = useState(maxPageSize);
-  const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const table = useRef<HTMLDivElement>(null);
-  const pagination = useRef<HTMLDivElement>(null);
-  const viewportRef = useRef(viewport);
-
   useEffect(() => {
     let disposed = false;
     setLoading(true); setError('');
@@ -53,34 +47,6 @@ export function ExecutionLogsPage() {
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
   }, [page, pageSize, refresh, pipelineId]);
-
-  useEffect(() => {
-    const updateViewport = () => {
-      const next = { width: window.innerWidth, height: window.innerHeight };
-      if (viewportRef.current.width === next.width && viewportRef.current.height === next.height) return;
-      viewportRef.current = next;
-      setPage(1);
-      setPageSize(maxPageSize);
-      setViewport(next);
-    };
-    updateViewport();
-    window.addEventListener('resize', updateViewport);
-    return () => window.removeEventListener('resize', updateViewport);
-  }, []);
-
-  useLayoutEffect(() => {
-    if (page !== 1 || !history || (history.runs.length < pageSize && history.hasMore) || !table.current || !viewport.height) return;
-    if (!table.current.getBoundingClientRect().height) return;
-    const bottom = viewport.height - (pagination.current?.getBoundingClientRect().height ?? 40) - 64;
-    const rows = [...table.current.querySelectorAll('tbody tr')];
-    let visibleRows = 0;
-    for (const row of rows) {
-      if (row.getBoundingClientRect().bottom > bottom) break;
-      visibleRows++;
-    }
-    const fittedPageSize = Math.max(1, Math.min(maxPageSize, visibleRows));
-    if (fittedPageSize !== pageSize) setPageSize(fittedPageSize);
-  }, [history, page, pageSize, viewport]);
 
   return <>
       <PageHeader page="Execution logs" />
@@ -97,12 +63,15 @@ export function ExecutionLogsPage() {
       {loading && <Loading label="Loading execution history…" />}
       {error && <Toaster><Toast key={`error:${error}`} variant="destructive">{error}</Toast></Toaster>}
       {history && <>
-        {history.runs.length === 0 ? <p role="status" className="empty-state">No executions on this page.</p> : <div ref={table} className="history-table runs-table">
+        {history.runs.length === 0 ? <p role="status" className="empty-state">No executions on this page.</p> : <div className="history-table runs-table">
           <Table aria-label="Execution logs">
             <TableHeader><TableRow><TableHead scope="col">Run</TableHead><TableHead scope="col">Time</TableHead><TableHead scope="col">Result</TableHead></TableRow></TableHeader>
             <TableBody>{history.runs.map(run => <TableRow key={run.id}>
               <TableCell>{!pipelineId && <p><strong>{run.pipelineName ?? 'Pipeline'}</strong> <span className="muted">(<code>{run.pipelineId}</code>)</span></p>}
-                <p>Revision {run.revision} · {run.environment}</p><p>Trigger: {run.trigger ?? 'Manual'}</p><p className="muted">Run: <code>{run.id}</code></p></TableCell>
+                <p><a className="run-detail-link" href={`?page=run&run=${encodeURIComponent(run.id)}`}>Open run details <span aria-hidden="true">→</span></a></p>
+                <p>Revision {run.revision} · {run.environment}</p><p>Trigger: {run.trigger ?? 'Manual'}</p>
+                <p>Triggered by: {run.triggeredBy ?? (run.trigger?.startsWith('Scheduled:') ? 'Scheduler' : 'Not recorded')}</p>
+                <p className="muted">Run: <code>{run.id}</code></p></TableCell>
               <TableCell><p>Created: <time dateTime={run.createdAt}>{formatDateTime(run.createdAt)}</time></p>
                 {run.startedAt && <p>Started: <time dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time></p>}
                 {run.finishedAt && <p>Finished: <time dateTime={run.finishedAt}>{formatDateTime(run.finishedAt)}</time></p>}
@@ -112,7 +81,7 @@ export function ExecutionLogsPage() {
           </Table>
         </div>}
       </>}
-      {history && <div ref={pagination}>
+      {history && <div className="history-pagination">
         <Pagination page={page} pageSize={pageSize} totalCount={history.totalCount}
           disabled={loading || !!error} onPageChange={setPage} />
       </div>}

@@ -1,10 +1,12 @@
 using Asp.Versioning;
 using ErrorOr;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 
 namespace PipelineBuilder.Presentation.Controllers;
 
 [ApiController]
+[Authorize]
 [ApiVersion(1.0)]
 [RequestSizeLimit(1_048_576)]
 [Produces("application/json")]

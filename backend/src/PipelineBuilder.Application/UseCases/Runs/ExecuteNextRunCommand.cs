@@ -21,7 +21,11 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         {
             await repository.Complete(run.Id, "Failed", null, ex.Message, ex.BlockId, ct);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
         {
             await repository.Complete(run.Id, "Cancelled", null, null, null, ct);
         }

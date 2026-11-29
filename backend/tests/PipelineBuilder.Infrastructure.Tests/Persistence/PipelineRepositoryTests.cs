@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ErrorOr;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Infrastructure.Persistence;
 using Shouldly;
@@ -74,6 +75,21 @@ public sealed class PipelineRepositoryTests
     }
 
     [TestMethod]
+    public async Task Enqueue_When_TriggeredByIsSet_Then_PreservesActorInRunHistory()
+    {
+        var pipeline = await CreatePipeline("Actor attribution");
+        await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
+        {
+            await _sut.Enqueue(pipeline.Id, 1,
+                new(pipeline.Document.Definition, "test", new(), "1.0.0", TriggeredBy: "operator@example.test"), _ct);
+            await transaction.Commit(_ct);
+        }
+
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Single().TriggeredBy
+            .ShouldBe("operator@example.test");
+    }
+
+    [TestMethod]
     public async Task ClaimNext_When_ConcurrentRunnersCompete_Then_EachRunIsClaimedOnce()
     {
         var pipeline = await CreatePipeline("Concurrent claims");
@@ -81,7 +97,7 @@ public sealed class PipelineRepositoryTests
         await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
         {
             for (var i = 0; i < 4; i++)
-                ids.Add((await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct)).Value.Id);
+                ids.Add((await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, $"test-{i}", new(), "1.0.0"), _ct)).Value.Id);
             await transaction.Commit(_ct);
         }
 
@@ -94,6 +110,37 @@ public sealed class PipelineRepositoryTests
         var claimed = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Claim()));
         claimed.Where(id => id.HasValue).Select(id => id!.Value).Order().ShouldBe(ids.Order());
         claimed.Count(id => id is null).ShouldBe(4);
+    }
+
+    [TestMethod]
+    public async Task Enqueue_When_ConcurrentSameEnvironmentRunsRace_Then_QueuesOnlyOne()
+    {
+        var pipeline = await CreatePipeline("Single active environment");
+
+        async Task<ErrorOr<RunRecord>> Enqueue()
+        {
+            await using var db = new PipelineDbContext(new DbContextOptionsBuilder<PipelineDbContext>().UseNpgsql(_postgres.GetConnectionString()).Options);
+            return await new PipelineRepository(db).Enqueue(pipeline.Id, 1,
+                new(pipeline.Document.Definition, "test", new(), "1.0.0", "Scheduled: daily"), _ct);
+        }
+
+        var results = await Task.WhenAll(Enqueue(), Enqueue());
+
+        results.Count(result => !result.IsError).ShouldBe(1);
+        results.Count(result => result.IsError && result.FirstError.Code == "Run.AlreadyActive").ShouldBe(1);
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Length.ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task Enqueue_When_AnotherEnvironmentIsAlreadyActive_Then_AllowsIndependentRun()
+    {
+        var pipeline = await CreatePipeline("Independent environments");
+
+        var first = await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "dev", new(), "1.0.0"), _ct);
+        var second = await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+
+        first.IsError.ShouldBeFalse();
+        second.IsError.ShouldBeFalse();
     }
 
     private async Task<SavedPipelineRecord> CreatePipeline(string name)
@@ -209,6 +256,11 @@ public sealed class PipelineRepositoryTests
     {
         var pipeline = await CreatePipeline("Existing pipeline");
         await _db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Pipelines\" DROP COLUMN \"IsDeleted\"", _ct);
+        await _db.Database.ExecuteSqlRawAsync("""
+            DROP TABLE "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";
+            DROP TABLE "EmailOutbox", "AuditEvents";
+            ALTER TABLE "Runs" DROP COLUMN "TriggeredBy";
+            """, _ct);
 
         await _db.Initialize(_ct);
         await _db.Initialize(_ct);

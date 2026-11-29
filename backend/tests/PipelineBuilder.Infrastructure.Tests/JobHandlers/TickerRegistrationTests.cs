@@ -21,7 +21,8 @@ public sealed class TickerRegistrationTests
 
         services.AddInfrastructure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["ConnectionStrings:Pipelines"] = "Host=localhost;Database=registration-test"
+            ["ConnectionStrings:Pipelines"] = "Host=localhost;Database=registration-test",
+            ["Cors:AllowedOrigins:0"] = "https://designer.example.test"
         }).Build(), new TestEnvironment());
 
         TickerFunctionProvider.TickerFunctions.ContainsKey("ExecutePipeline").ShouldBeTrue();
@@ -34,7 +35,8 @@ public sealed class TickerRegistrationTests
         var services = new ServiceCollection();
         services.AddInfrastructure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["ConnectionStrings:Pipelines"] = "Host=localhost;Database=registration-test"
+            ["ConnectionStrings:Pipelines"] = "Host=localhost;Database=registration-test",
+            ["Cors:AllowedOrigins:0"] = "https://designer.example.test"
         }).Build(), new TestEnvironment());
         await using var provider = services.BuildServiceProvider();
         var storage = provider.GetRequiredService<ITickerPersistenceProvider<TimeTicker, CronTicker>>();

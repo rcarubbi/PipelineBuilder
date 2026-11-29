@@ -44,7 +44,7 @@ export interface Run {
   id: string; pipelineId: string; pipelineName?: string | null; revision: number; environment: string;
   status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Interrupted';
   rowsRead: number; rowsWritten: number; error: string | null; blockId: string | null;
-  createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string;
+  createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string; triggeredBy?: string | null;
 }
 export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
 export interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }

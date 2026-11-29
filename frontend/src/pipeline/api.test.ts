@@ -3,6 +3,8 @@ import type { PipelineDocument } from './types';
 
 afterEach(() => vi.unstubAllGlobals());
 
+const csrfResponse = () => new Response(JSON.stringify({ requestToken: 'test-csrf-token' }));
+
 it('turns backend ProblemDetails into readable errors', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ title: 'Validation failed', errors: [{ code: 'csv', message: 'Unknown column age.' }] }), { status: 400 })));
   await expect(api.load('pipeline')).rejects.toThrow('Unknown column age.');
@@ -19,15 +21,36 @@ it('turns network failures into a recoverable message', async () => {
 });
 
 it('starts a run from an explicit saved revision and environment', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 'run', status: 'Queued' }), { status: 202 }));
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(JSON.stringify({ id: 'run', status: 'Queued' }), { status: 202 })));
   vi.stubGlobal('fetch', fetchMock);
   await api.run('pipeline', 3, 'test');
   expect(fetchMock).toHaveBeenCalledWith('/api/v1/runs', expect.objectContaining({ method: 'POST', body: JSON.stringify({ pipelineId: 'pipeline', revision: 3, environment: 'test' }) }));
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/v1/auth/csrf')).toBe(true);
+});
+
+it('posts current and new password with the CSRF header', async () => {
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(JSON.stringify({ changed: true }))));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await expect(api.changePassword('Old-Password-123!', 'New-Password-456!')).resolves.toEqual({ changed: true });
+
+  const request = fetchMock.mock.calls.find(([url]) => url === '/api/v1/auth/password');
+  expect(request?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify({ currentPassword: 'Old-Password-123!', newPassword: 'New-Password-456!' }),
+    headers: expect.objectContaining({ 'X-CSRF-TOKEN': 'test-csrf-token' }),
+  });
 });
 
 it('imports a new pipeline by posting its document directly', async () => {
   const document: PipelineDocument = { name: 'Imported', definition: { formatVersion: 1, steps: [] }, workspace: {}, environments: { default: {} } };
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 'new-id', revision: 1, document }), { status: 201 }));
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(JSON.stringify({ id: 'new-id', revision: 1, document }), { status: 201 })));
   vi.stubGlobal('fetch', fetchMock);
 
   await expect(api.importPipeline(document)).resolves.toMatchObject({ id: 'new-id' });
@@ -44,7 +67,9 @@ it('requests a bounded execution-history page', async () => {
 });
 
 it('sends an external PostgreSQL query for schema discovery', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ schema: [], sampleLimit: 0 })));
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(JSON.stringify({ schema: [], sampleLimit: 0 }))));
   vi.stubGlobal('fetch', fetchMock);
   const postgres = { type: 'postgresInput', host: 'db.example', port: '5432', database: 'crm', username: 'reader',
     password: '${secret.PG_PASSWORD}', sslMode: 'Require', query: 'SELECT id FROM customers', schema: [] };
@@ -54,10 +79,15 @@ it('sends an external PostgreSQL query for schema discovery', async () => {
   expect(fetchMock).toHaveBeenCalledWith('/api/v1/schemas/discover', expect.objectContaining({
     method: 'POST', body: JSON.stringify({ path: '', delimiter: ',', hasHeader: true, format: 'postgres', postgres }),
   }));
+  expect(fetchMock.mock.calls.find(([url]) => url === '/api/v1/schemas/discover')?.[1]).toMatchObject({
+    headers: expect.objectContaining({ 'X-CSRF-TOKEN': 'test-csrf-token' }),
+  });
 });
 
 it('addresses schedule associations by alias, pipeline and URL-encoded environment', async () => {
-  const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}')));
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response('{}')));
   vi.stubGlobal('fetch', fetchMock);
 
   await api.attachSchedule('daily', 'pipeline-1', 'qa/eu');

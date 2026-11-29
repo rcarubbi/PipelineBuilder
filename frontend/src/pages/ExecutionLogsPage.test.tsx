@@ -9,7 +9,8 @@ vi.mock('../pipeline/api', () => ({ api: { history: vi.fn() } }));
 const run: Run = {
   id: 'run-1', pipelineId: 'pipeline-1', pipelineName: 'Customers', revision: 3, environment: 'test', status: 'Succeeded',
   rowsRead: 10, rowsWritten: 7, error: null, blockId: null,
-  createdAt: '2026-11-12T12:00:00Z', startedAt: '2026-11-12T12:00:01Z', finishedAt: '2026-11-12T12:00:02Z', trigger: 'Scheduled: nightly',
+  createdAt: '2026-11-12T12:00:00Z', startedAt: '2026-11-12T12:00:01Z', finishedAt: '2026-11-12T12:00:02Z',
+  trigger: 'Scheduled: nightly', triggeredBy: 'Scheduler',
 };
 
 beforeEach(() => { vi.mocked(api.history).mockReset(); history.replaceState(null, '', '/'); });
@@ -36,7 +37,7 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(await screen.findByText('OK')).toBeInTheDocument();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByText('Execution logs', { selector: '.page-subtitle' })).toBeInTheDocument();
+  expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Run history');
   expect(screen.getByText('OK').closest('.run-result')).toHaveClass('run-ok');
   expect(screen.getByText('Read 10 records · written 7 · filtered 3.')).toBeInTheDocument();
   expect(screen.getAllByText('Customers')).toHaveLength(3);
@@ -47,6 +48,8 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(screen.getByText('Interrupted').closest('.run-result')).toHaveClass('run-failure');
   expect(screen.getByText('The process stopped during execution.')).toBeInTheDocument();
   expect(screen.getAllByText('Trigger: Scheduled: nightly')).toHaveLength(3);
+  expect(screen.getAllByText('Triggered by: Scheduler')).toHaveLength(3);
+  expect(screen.getAllByRole('link', { name: 'Open run details' })[0]).toHaveAttribute('href', '?page=run&run=run-1');
 });
 
 it('does not present queued, running or cancelled runs as successful', async () => {
@@ -55,6 +58,16 @@ it('does not present queued, running or cancelled runs as successful', async () 
 
   for (const status of ['Queued', 'Running', 'Cancelled']) expect((await screen.findByText(status)).closest('.run-result')).toHaveClass('run-pending');
   expect(screen.queryByText('OK')).not.toBeInTheDocument();
+});
+
+it('shows the account that manually triggered a run', async () => {
+  vi.mocked(api.history).mockResolvedValue({
+    page: 1, hasMore: false, totalCount: 1,
+    runs: [{ ...run, trigger: 'Manual', triggeredBy: 'operator@example.test' }],
+  });
+  render(<ExecutionLogsPage />);
+
+  expect(await screen.findByText('Triggered by: operator@example.test')).toBeInTheDocument();
 });
 
 it('handles empty history and refreshes it', async () => {
@@ -71,7 +84,7 @@ it('handles empty history and refreshes it', async () => {
 it('navigates between pages, neighbors, first and last', async () => {
   vi.mocked(api.history).mockResolvedValueOnce({ page: 1, hasMore: true, totalCount: 250, runs: [run] })
     .mockResolvedValueOnce({ page: 2, hasMore: true, totalCount: 250, runs: [{ ...run, id: 'older', status: 'Failed', error: 'Invalid record.' }] })
-    .mockResolvedValueOnce({ page: 3, hasMore: false, totalCount: 250, runs: [{ ...run, id: 'last', status: 'Failed', error: 'Last page.' }] })
+    .mockResolvedValueOnce({ page: 10, hasMore: false, totalCount: 250, runs: [{ ...run, id: 'last', status: 'Failed', error: 'Last page.' }] })
     .mockResolvedValueOnce({ page: 1, hasMore: true, totalCount: 250, runs: [run] });
   render(<ExecutionLogsPage />);
   await screen.findByText('OK');
@@ -82,31 +95,27 @@ it('navigates between pages, neighbors, first and last', async () => {
   await userEvent.setup().click(screen.getByRole('button', { name: 'Next page' }));
 
   expect(await screen.findByText('Failure')).toBeInTheDocument();
-  expect(api.history).toHaveBeenLastCalledWith(2, undefined, 100);
-  expect(screen.getByText('Page 2 of 3 · 250 total')).toBeInTheDocument();
+  expect(api.history).toHaveBeenLastCalledWith(2, undefined, 25);
+  expect(screen.getByText('Page 2 of 10 · 250 total')).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole('button', { name: 'Last page' }));
   expect(await screen.findByText('Last page.')).toBeInTheDocument();
-  expect(api.history).toHaveBeenLastCalledWith(3, undefined, 100);
+  expect(api.history).toHaveBeenLastCalledWith(10, undefined, 25);
   expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
   await userEvent.setup().click(screen.getByRole('button', { name: 'First page' }));
-  expect(api.history).toHaveBeenLastCalledWith(1, undefined, 100);
+  expect(api.history).toHaveBeenLastCalledWith(1, undefined, 25);
 });
 
-it('requests only as many runs as fit in the viewport', async () => {
-  const runs = Array.from({ length: 10 }, (_, index) => ({ ...run, id: `run-${index}` }));
-  vi.mocked(api.history).mockResolvedValue({ page: 1, hasMore: false, totalCount: 10, runs });
-  const rect = (top: number, height: number) => ({ x: 0, y: top, top, bottom: top + height, left: 0, right: 600, width: 600, height, toJSON: () => ({}) }) as DOMRect;
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    if (this.classList.contains('history-table')) return rect(200, 500);
-    if (this.classList.contains('history-pagination')) return rect(0, 40);
-    if (this.tagName === 'TR' && this.parentElement?.tagName === 'TBODY')
-      return rect(200 + Array.from(this.parentElement.children).indexOf(this) * 150, 150);
-    return rect(0, 0);
-  });
+it('keeps the same page size when navigating to a partially filled last page', async () => {
+  const firstPage = Array.from({ length: 25 }, (_, index) => ({ ...run, id: `run-${index}` }));
+  vi.mocked(api.history).mockResolvedValueOnce({ page: 1, hasMore: true, totalCount: 26, runs: firstPage })
+    .mockResolvedValueOnce({ page: 2, hasMore: false, totalCount: 26, runs: [{ ...run, id: 'last-run' }] });
   render(<ExecutionLogsPage />);
 
   await screen.findAllByText('OK');
-  await vi.waitFor(() => expect(api.history).toHaveBeenLastCalledWith(1, undefined, 3));
+  expect(api.history).toHaveBeenCalledWith(1, undefined, 25);
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Last page' }));
+  expect(await screen.findByText('Page 2 of 2 · 26 total')).toBeInTheDocument();
+  expect(api.history).toHaveBeenLastCalledWith(2, undefined, 25);
 });
 
 it('shows request errors and lets the user retry', async () => {
@@ -127,9 +136,9 @@ it('requests only the selected pipeline history', async () => {
 
   await screen.findByText('OK');
 
-  expect(api.history).toHaveBeenCalledWith(1, 'pipeline-1', 100);
-  const header = within(screen.getByRole('banner'));
-  expect(header.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/');
+  expect(api.history).toHaveBeenCalledWith(1, 'pipeline-1', 25);
+  const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+  expect(navigation.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/?page=pipelines');
   expect(screen.getByRole('heading', { name: 'Run history', level: 2 })).toBeInTheDocument();
   expect(screen.getByText(/Showing runs for/)).toHaveTextContent('Customers');
   expect(screen.getByText(/Showing runs for/)).toHaveTextContent('pipeline-1');

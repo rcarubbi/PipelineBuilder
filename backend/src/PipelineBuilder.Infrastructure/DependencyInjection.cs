@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Identity;
 using System.Net.Sockets;
 using TickerQ.Dashboard.DependencyInjection;
 using Npgsql;
@@ -25,8 +26,11 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
+        services.AddSingleton(configuration);
         // TickerQ 2.x's generated module initializers overwrite registrations from other assemblies.
         TickerQInstanceFactory.Initialize();
+        services.AddDataProtection();
+        services.AddSingleton(environment);
         services.AddResiliencePipeline("postgres-input", builder => builder.AddRetry(new RetryStrategyOptions
         {
             MaxRetryAttempts = 2,
@@ -46,6 +50,20 @@ public static class DependencyInjection
             provider.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline("postgres-input")));
         services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString("Pipelines")
             ?? throw new InvalidOperationException("Configure ConnectionStrings:Pipelines using user-secrets or environment variables.")));
+        services.AddIdentityCore<PipelineUser>(options =>
+        {
+            options.User.RequireUniqueEmail = true;
+            options.SignIn.RequireConfirmedEmail = true;
+            options.Password.RequiredLength = 12;
+            options.Password.RequireDigit = true;
+            options.Password.RequireLowercase = true;
+            options.Password.RequireUppercase = true;
+            options.Password.RequireNonAlphanumeric = true;
+            options.Lockout.MaxFailedAccessAttempts = 5;
+            options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+        }).AddRoles<IdentityRole<Guid>>().AddEntityFrameworkStores<PipelineDbContext>().AddSignInManager().AddDefaultTokenProviders();
+        services.AddScoped<IAccountService, LocalAccountService>();
+        services.AddScoped<IAuditLogService, AuditLogService>();
         services.AddScoped<IPipelineRepository, PipelineRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<IDesignerQueries, DesignerQueries>();
@@ -55,6 +73,7 @@ public static class DependencyInjection
         services.AddSingleton<IScheduleTriggers, TickerScheduleTriggers>();
         services.AddSingleton<PipelineWorkerState>();
         services.AddHostedService<JobInitializer>();
+        services.AddHostedService<EmailOutboxWorker>();
         services.AddTickerQ(options =>
         {
             options.SetMaxConcurrency(1);
@@ -81,7 +100,12 @@ public static class DependencyInjection
                     manager.ApplicationParts.Remove(part);
             });
         }
-        services.AddCors(options => options.AddPolicy("Designer", policy => policy.WithOrigins("http://localhost:5173").WithMethods("GET", "POST", "PUT", "DELETE").WithHeaders("Content-Type")));
+        var origins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ??
+            (environment.IsDevelopment() ? new[] { "http://localhost:5173" } : Array.Empty<string>());
+        if (origins.Length == 0)
+            throw new InvalidOperationException("Configure Cors:AllowedOrigins with the trusted frontend origins before starting outside Development.");
+        services.AddCors(options => options.AddPolicy("Designer", policy => policy.WithOrigins(origins)
+            .WithMethods("GET", "POST", "PUT", "DELETE").WithHeaders("Authorization", "Content-Type", "X-CSRF-TOKEN")));
         services.AddHealthChecks().AddCheck<WorkerHealthCheck>("worker", tags: ["ready"]).AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
         return services;
     }

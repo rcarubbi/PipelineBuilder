@@ -1,11 +1,22 @@
 import type { Analysis, Column, Definition, PipelineDocument, PipelineList, Run, RunHistory, SavedPipeline, Schedule } from './types';
 
+let csrfToken: string | undefined;
+
 async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  if (mutating && !csrfToken) {
+    const response = await fetch('/api/v1/auth/csrf');
+    if (!response.ok) throw new Error('Could not initialize request security. Reload the page and try again.');
+    csrfToken = (await response.json() as { requestToken: string }).requestToken;
+  }
   let response: Response;
   try {
     response = await fetch(`/api/v1/${path}`, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      headers: {
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(mutating && csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -24,6 +35,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
       : details.errors && typeof details.errors === 'object' ? Object.values(details.errors).flat().join('\n') : '';
     throw new Error(messages || details.title || `Request failed (${response.status}).`);
   }
+  if (path === 'auth/login' || path === 'auth/logout') csrfToken = undefined;
   return result as T;
 }
 
@@ -31,12 +43,30 @@ const scheduleLink = (alias: string, pipelineId: string, environment: string) =>
   `schedules/by-alias/${encodeURIComponent(alias)}/pipelines/${encodeURIComponent(pipelineId)}/environments/${encodeURIComponent(environment)}`;
 
 export const api = {
+  session: () => request<{ authenticated: boolean; email: string | null; roles: string[] }>('auth/session'),
+  login: (email: string, password: string) => request<{ authenticated: true; email: string; roles: string[] }>('auth/login', 'POST', { email, password }),
+  logout: () => request<{ loggedOut: boolean }>('auth/logout', 'POST'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ changed: boolean }>('auth/password', 'POST', { currentPassword, newPassword }),
+  requestPasswordReset: (email: string) =>
+    request<{ message: string }>('auth/password-reset', 'POST', { email }),
+  resetPassword: (email: string, token: string, newPassword: string) =>
+    request<{ reset: boolean }>('auth/password-reset/confirm', 'POST', { email, token, newPassword }),
+  confirmEmail: (email: string, token: string) =>
+    request<{ confirmed: boolean }>('auth/email/confirm', 'POST', { email, token }),
+  users: () => request<{ users: { id: string; email: string; roles: string[]; lockoutEnd: string | null; emailConfirmed: boolean }[] }>('auth/users'),
+  createUser: (email: string, password: string, role: string) =>
+    request<{ id: string; email: string; roles: string[]; lockoutEnd: string | null; emailConfirmed: boolean; activationEmailQueued: boolean }>('auth/users', 'POST', { email, password, role }),
+  deleteUser: (id: string) => request<{ deleted: boolean }>(`auth/users/${encodeURIComponent(id)}`, 'DELETE'),
+  auditLog: (count = 100) => request<{ events: { id: string; occurredAt: string; actor: string; action: string; target: string; requestUrl: string; statusCode: number }[] }>(`audit?count=${count}`),
   pipelines: (page: number) => request<PipelineList>(`pipelines?page=${page}`),
   deletePipeline: (id: string, revision: number) => request<{ deleted: boolean }>(`pipelines/${encodeURIComponent(id)}?revision=${revision}`, 'DELETE'),
   save: (id: string, expectedRevision: number, document: PipelineDocument) => request<SavedPipeline>(`pipelines/${id}`, 'PUT', { expectedRevision, document }),
   load: (id: string) => request<SavedPipeline>(`pipelines/${encodeURIComponent(id)}`),
   importPipeline: (document: PipelineDocument) => request<SavedPipeline>('pipelines/import', 'POST', document),
   validate: (definition: Definition) => request<Analysis>('pipelines/validate', 'POST', definition),
+  validateEnvironment: (document: PipelineDocument, environment: string) =>
+    request<{ valid: boolean }>('pipelines/validate-environment', 'POST', { document, environment }),
   discover: (path: string, delimiter: string, hasHeader: boolean, format = 'csv', sheet?: string, api?: Record<string, unknown>, postgres?: Record<string, unknown>) =>
     request<{ schema: Column[]; sampleLimit: number; dataPaths?: string[] }>('schemas/discover', 'POST', { path, delimiter, hasHeader, format, sheet, api, postgres }),
   run: (pipelineId: string, revision: number, environment: string) => request<Run>('runs', 'POST', { pipelineId, revision, environment }),

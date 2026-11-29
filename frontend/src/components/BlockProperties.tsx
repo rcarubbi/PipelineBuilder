@@ -1,8 +1,9 @@
 import type * as Blockly from 'blockly/core';
 import { ColumnEditor } from './ColumnEditor';
+import { ColumnFields } from './ColumnFields';
 import { IconButton } from './Icon';
 import { getBlockData } from '../blockly/workspace';
-import { columnTypes, type Column, type Mapping } from '../pipeline/types';
+import type { Column, Mapping } from '../pipeline/types';
 import { VariableModeField } from './VariableModeField';
 import { Input } from './ui/input';
 import { Select } from './ui/select';
@@ -16,6 +17,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
   function data(changes: { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown> }) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
   const configuration = getBlockData(block);
   const mappings = configuration.mappings ?? [];
+  const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
   const headerOption = () => <VariableModeField label="Header row" variable={!!configuration.hasHeaderVariable}
     variableValue={configuration.hasHeaderVariable ?? ''} placeholder="${env.HAS_HEADER}"
     onModeChange={mode => data({ hasHeaderVariable: mode ? configuration.hasHeaderVariable || '${env.HAS_HEADER}' : '' })}
@@ -133,11 +135,11 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       </>;
     })()}
     {block.type === 'pipeline_csvOutput' && <>
-      <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>
+      {delimiter()}
       {headerOption()}
     </>}
     {block.type === 'pipeline_csv' && <>
-      <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>
+      {delimiter()}
       {headerOption()}
       <IconButton icon="search" label="Discover schema (100 records)" onClick={onDiscover} />
       <p className="muted">Review inferred types before saving. Later rows must match this schema.</p>
@@ -151,29 +153,8 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
           {inputSchema.map(c => <option key={c.name}>{c.name}</option>)}
           {m.source && !inputSchema.some(c => c.name === m.source) && <option value={m.source}>{m.source} (missing)</option>}
         </Select></label>
-        <label>Output name<Input value={m.target.name} onChange={e => mapping(index, { target: { ...m.target, name: e.target.value } })} /></label>
-        <VariableModeField label="Output type" variable={!!m.target.typeVariable} variableValue={m.target.typeVariable ?? ''} placeholder="${var.COLUMN_TYPE}"
-          onModeChange={mode => mapping(index, { target: { ...m.target, typeVariable: mode ? m.target.typeVariable || '${var.COLUMN_TYPE}' : '' } })}
-          onVariableChange={typeVariable => mapping(index, { target: { ...m.target, typeVariable } })}>
-          <label className="field-control"><span className="visually-hidden">Output type</span><Select value={m.target.type} onChange={e => mapping(index, { target: { ...m.target, type: e.target.value as Column['type'] } })}>{columnTypes.map(t => <option key={t}>{t}</option>)}</Select></label>
-        </VariableModeField>
-        <VariableModeField label="Nullable" variable={!!m.target.nullableVariable} variableValue={m.target.nullableVariable ?? ''} placeholder="${env.NULLABLE}"
-          onModeChange={mode => mapping(index, { target: { ...m.target, nullableVariable: mode ? m.target.nullableVariable || '${env.NULLABLE}' : '' } })}
-          onVariableChange={nullableVariable => mapping(index, { target: { ...m.target, nullableVariable } })}>
-          <SwitchField label="Nullable" checked={m.target.nullable} onCheckedChange={nullable => mapping(index, { target: { ...m.target, nullable } })} />
-        </VariableModeField>
-        {(m.target.type === 'decimal' || m.target.typeVariable) && <div className="pair">
-          <VariableModeField label="Precision" variable={!!m.target.precisionVariable} variableValue={m.target.precisionVariable ?? ''} placeholder="${var.PRECISION}"
-            onModeChange={mode => mapping(index, { target: { ...m.target, precisionVariable: mode ? m.target.precisionVariable || '${var.PRECISION}' : '' } })}
-            onVariableChange={precisionVariable => mapping(index, { target: { ...m.target, precisionVariable } })}>
-            <label className="field-control"><span className="visually-hidden">Precision</span><Input type="number" min="1" max="28" value={m.target.precision ?? 18} onChange={e => mapping(index, { target: { ...m.target, precision: Number(e.target.value) } })} /></label>
-          </VariableModeField>
-          <VariableModeField label="Scale" variable={!!m.target.scaleVariable} variableValue={m.target.scaleVariable ?? ''} placeholder="${var.SCALE}"
-            onModeChange={mode => mapping(index, { target: { ...m.target, scaleVariable: mode ? m.target.scaleVariable || '${var.SCALE}' : '' } })}
-            onVariableChange={scaleVariable => mapping(index, { target: { ...m.target, scaleVariable } })}>
-            <label className="field-control"><span className="visually-hidden">Scale</span><Input type="number" min="0" max="28" value={m.target.scale ?? 2} onChange={e => mapping(index, { target: { ...m.target, scale: Number(e.target.value) } })} /></label>
-          </VariableModeField>
-        </div>}
+        <ColumnFields column={m.target} nameLabel="Output name" typeLabel="Output type" scaleMax={28}
+          onChange={changes => mapping(index, { target: { ...m.target, ...changes } })} />
         {(m.target.type === 'date' || m.target.type === 'timestamp') && <label>Parse format (optional)<Input placeholder={m.target.type === 'date' ? 'yyyy-MM-dd' : 'O'} value={m.format ?? ''} onChange={e => mapping(index, { format: e.target.value || null })} /></label>}
         <div className="actions">
           <IconButton icon="up" label="Move up" disabled={index === 0} onClick={() => { const next = [...mappings]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; data({ mappings: next }); }} />

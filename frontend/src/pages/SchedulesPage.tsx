@@ -8,7 +8,7 @@ import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { Card } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
-import { Toast, Toaster } from '../components/Toast';
+import { ToastFeedback } from '../components/Toast';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { SwitchField } from '../components/ui/switch-field';
 import { formatDateTime } from '../lib/date';
@@ -75,11 +75,16 @@ export function SchedulesPage() {
     finally { setBusy(false); }
   }
 
-  const save = () => perform(async () => {
-    const saved = await api.saveSchedule(draft.id, draft.revision, { alias: draft.alias.trim(), cronExpression, isEnabled: draft.isEnabled });
-    setDraft(newDraft());
-    return `Saved schedule ${saved.alias}.`;
-  });
+  function save() {
+    const validationError = !draft.alias.trim() ? 'Schedule alias is required.'
+      : settingsError ?? (!cronExpression.trim() ? 'Cron expression is required.' : preview.error || null);
+    if (validationError) { setError(validationError); setMessage(''); return; }
+    void perform(async () => {
+      const saved = await api.saveSchedule(draft.id, draft.revision, { alias: draft.alias.trim(), cronExpression, isEnabled: draft.isEnabled });
+      setDraft(newDraft());
+      return `Saved schedule ${saved.alias}.`;
+    });
+  }
 
   function edit(schedule: Schedule) {
     const settings = fromCron(schedule.cronExpression);
@@ -108,10 +113,7 @@ export function SchedulesPage() {
         <IconButton icon="refresh" label="Refresh schedules" loading={loading} disabled={loading || busy} onClick={() => setRefresh(n => n + 1)} />
         <p className="muted">Runs missed while the server is offline are skipped.</p>
       </Card>
-      {(message || error) && <Toaster>
-        {message && <Toast key={`message:${message}`}>{message}</Toast>}
-        {error && <Toast key={`error:${error}`} variant="destructive">{error}</Toast>}
-      </Toaster>}
+      <ToastFeedback error={error} notice={message} />
       <div className="schedule-layout">
         <Card className="panel" aria-label="Schedule editor">
           <h2>{editing ? `Edit ${draft.alias}` : 'New schedule'}</h2>
@@ -135,7 +137,7 @@ export function SchedulesPage() {
                 onChange={e => update({ minute: Math.min(59, Math.max(0, Number(e.target.value) || 0)) })} /></label></div>
             </div>
             <div className={`schedule-mode-panel${['daily', 'weekly', 'monthly'].includes(settings.frequency) ? ' is-active' : ''}`} aria-hidden={!['daily', 'weekly', 'monthly'].includes(settings.frequency)} inert={!['daily', 'weekly', 'monthly'].includes(settings.frequency)}>
-              <div className="schedule-mode-content"><label>Time (UTC)<Input type="time" required value={formatTime(settings.hour, settings.minute)}
+              <div className="schedule-mode-content"><label>Time (UTC)<Input type="time" value={formatTime(settings.hour, settings.minute)}
                 onChange={e => { const [hour, minute] = e.target.value.split(':').map(Number); if (!Number.isNaN(hour) && !Number.isNaN(minute)) update({ hour, minute }); }} /></label></div>
             </div>
             <div className={`schedule-mode-panel${settings.frequency === 'weekly' ? ' is-active' : ''}`} aria-hidden={settings.frequency !== 'weekly'} inert={settings.frequency !== 'weekly'}>
@@ -155,13 +157,13 @@ export function SchedulesPage() {
           <div className="schedule-preview" aria-live="polite">
             <p><strong>{describe(cronExpression)}</strong></p>
             <p>Cron: <code>{cronExpression || '—'}</code></p>
-            {preview.error ? <p className="field-error">{preview.error}</p> : <>
+            {!preview.error && <>
               <p className="muted">Next runs (your local time):</p>
               <ol>{preview.runs.map(run => <li key={run}><time dateTime={run}>{formatRun(run)}</time></li>)}</ol>
             </>}
           </div>
           <div className="actions">
-            <button className="action-button primary" disabled={busy || !draft.alias.trim() || !!preview.error || !cronExpression}
+            <button className="action-button primary" disabled={busy}
               onClick={() => void save()}><Icon name="save" />{editing ? 'Save schedule' : 'Create schedule'}</button>
             {editing && <IconButton icon="cancel" label="Cancel editing" disabled={busy} onClick={() => setDraft(newDraft())} />}
           </div>

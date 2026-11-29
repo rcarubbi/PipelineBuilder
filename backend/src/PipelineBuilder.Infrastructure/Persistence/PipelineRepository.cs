@@ -39,16 +39,26 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
 
     public async Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct)
     {
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({pipelineId.ToString()}))", ct);
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        var lockKey = $"{pipelineId:D}|{snapshot.Environment}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
+        if (snapshot.Trigger.StartsWith("Scheduled:", StringComparison.Ordinal) &&
+            await db.Runs.AnyAsync(r => r.PipelineId == pipelineId && r.Environment == snapshot.Environment &&
+            (r.Status == "Queued" || r.Status == "Running"), ct))
+            return Error.Conflict("Run.AlreadyActive", "This pipeline already has a queued or running execution in the selected environment.");
         if (!await db.Pipelines.AnyAsync(p => p.Id == pipelineId && p.Revision == revision && !p.IsDeleted, ct))
             return Error.Conflict("Pipeline.Revision", "Pipeline changed before the run was queued.");
         var entity = new RunEntity
         {
             Id = Guid.NewGuid(), PipelineId = pipelineId, Revision = revision, Environment = snapshot.Environment,
-            Snapshot = JsonSerializer.Serialize(snapshot, StoredJson.Options), CreatedAt = DateTimeOffset.UtcNow, Trigger = snapshot.Trigger
+            Snapshot = JsonSerializer.Serialize(snapshot, StoredJson.Options), CreatedAt = DateTimeOffset.UtcNow,
+            Trigger = snapshot.Trigger, TriggeredBy = snapshot.TriggeredBy
         };
         db.Runs.Add(entity);
         await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return entity.MapTo();
     }
 

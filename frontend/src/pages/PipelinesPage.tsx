@@ -147,7 +147,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       </Card>
       {(message || runNotice || error) && <Toaster>
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
-        {runNotice && <Toast key={`run:${runNotice.id}`}>Run {runNotice.id} queued. Results are available in <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(runNotice.pipelineId)}`}>execution logs</a>.</Toast>}
+        {runNotice && <Toast key={`run:${runNotice.id}`}>Run {runNotice.id} queued. <a className="toast-link" href={`?page=run&run=${encodeURIComponent(runNotice.id)}`}>Track this execution</a> or <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(runNotice.pipelineId)}`}>view history</a>.</Toast>}
         {error && <Toast key={`error:${error}`} variant="destructive">{error}</Toast>}
       </Toaster>}
       {loading && <Loading label="Loading pipelines…" />}
@@ -186,7 +186,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
               <TableCell colSpan={5}><div className="schedule-disclosure" inert={expandedScheduleId !== pipeline.id}>
                 <div className="schedule-disclosure-content">
               {scheduling?.pipelineId === pipeline.id && (schedules.length === 0 ? <p>No schedules exist yet. <a href="?page=schedules">Create a schedule</a> first.</p> :
-                <div className="actions" role="group" aria-label={`Add ${pipeline.name} to a schedule`}>
+                <div className="actions schedule-controls" role="group" aria-label={`Add ${pipeline.name} to a schedule`}>
                   <label>Schedule<Select value={scheduling.alias} onChange={e => selectSchedule(pipeline, e.target.value)}>
                     <option value="">Select a schedule</option>
                     {schedules.map(schedule => <option key={schedule.id} value={schedule.alias}>{schedule.alias} — {describe(schedule.cronExpression)}</option>)}

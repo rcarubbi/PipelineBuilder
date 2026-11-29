@@ -14,5 +14,45 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      HOME: /home/app
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Pipelines: Host=postgres;Port=5432;Database=pipelines;Username=pipelines;Password=local-development-only
+      Cors__AllowedOrigins__0: http://localhost:5173
+      Email__SmtpHost: papercut
+      Email__SmtpPort: "2525"
+      Email__From: noreply@localhost
+      Email__FrontendUrl: http://localhost:5173
+      Email__EnableSsl: "false"
+      Files__InputRoot: /app/data/input
+      Files__OutputRoot: /app/data/output
+    ports:
+      - "127.0.0.1:5050:8080"
+    volumes:
+      - ./data/input:/app/data/input:ro
+      - ./data/output:/app/data/output
+      - pipeline-keys:/home/app/.aspnet/DataProtection-Keys
+    depends_on:
+      postgres:
+        condition: service_healthy
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - backend
+  papercut:
+    image: changemakerstudiosus/papercut-smtp:latest
+    ports:
+      - "127.0.0.1:2525:2525"
+      - "127.0.0.1:8080:8080"
 volumes:
   pipeline-data:
+  pipeline-keys:

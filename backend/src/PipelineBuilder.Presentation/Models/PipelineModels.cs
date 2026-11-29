@@ -151,6 +151,8 @@ public sealed record AnalysisResponse(IssueModel[] Issues, SchemaModel[] Schemas
     public static AnalysisResponse MapFrom(AnalysisRecord analysis) => new(analysis.Issues.Select(i => new IssueModel(i.BlockId, i.Message)).ToArray(),
         analysis.Schemas.Select(s => new SchemaModel(s.BlockId, s.Input.Select(ColumnModel.MapFrom).ToArray(), s.Output.Select(ColumnModel.MapFrom).ToArray())).ToArray());
 }
+public sealed record ValidateEnvironmentRequest(DocumentModel Document, string Environment);
+public sealed record ValidateEnvironmentResponse(bool Valid);
 public sealed record DiscoverSchemaRequest(string Path = "", string Delimiter = ",", bool HasHeader = true, string Format = "csv", string? Sheet = null,
     ApiInputRecord? Api = null, PostgresInputRecord? Postgres = null);
 public sealed record DiscoverSchemaResponse(ColumnModel[] Schema, int SampleLimit, string[]? DataPaths = null);
@@ -158,8 +160,9 @@ public sealed record StartRunRequest([property: JsonRequired] Guid PipelineId, [
 public sealed record RunHistoryResponse(RunResponse[] Runs, int Page, bool HasMore, int TotalCount, string? PipelineName = null);
 public sealed record RunResponse(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId, string Trigger,
-    string? PipelineName = null)
+    string? PipelineName = null, string? TriggeredBy = null)
 {
     public static RunResponse MapFrom(RunRecord run) => new(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status,
-        run.CreatedAt, run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger, run.PipelineName);
+        run.CreatedAt, run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger,
+        run.PipelineName, run.TriggeredBy);
 }

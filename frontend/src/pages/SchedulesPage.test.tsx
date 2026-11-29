@@ -36,7 +36,7 @@ it('lists schedules with plain-language timing, cron, next runs and attached pip
   render(<SchedulesPage />);
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByRole('link', { name: 'Schedules' })).toHaveAttribute('aria-current', 'page');
+  expect(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByText('Schedules')).toHaveAttribute('aria-current', 'page');
 
   const table = within(await screen.findByRole('table', { name: 'Schedules' }));
   expect(table.getByText('weekday-morning')).toBeInTheDocument();
@@ -68,7 +68,7 @@ it('builds a weekly cron expression from friendly controls, previews it and save
   expect(await screen.findByText('Saved schedule weekday-morning.')).toBeInTheDocument();
 });
 
-it('blocks saving when no weekday is selected or the cron expression is rejected', async () => {
+it('shows schedule validation errors in toasts and skips saving', async () => {
   const user = userEvent.setup();
   render(<SchedulesPage />);
   await screen.findByRole('table', { name: 'Schedules' });
@@ -76,8 +76,9 @@ it('blocks saving when no weekday is selected or the cron expression is rejected
   await user.selectOptions(screen.getByLabelText('Repeat'), 'weekly');
   for (const day of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']) await user.click(screen.getByLabelText(day));
 
-  expect(await screen.findByText('Select at least one day.')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Create schedule' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Create schedule' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Select at least one day.');
+  expect(screen.getByRole('alert').closest('.toast-container')).toBeInTheDocument();
 
   vi.mocked(api.previewSchedule).mockRejectedValue(new Error('Use a valid five-field cron expression.'));
   await user.click(screen.getByLabelText('Edit cron expression directly'));
@@ -85,8 +86,10 @@ it('blocks saving when no weekday is selected or the cron expression is rejected
   await user.clear(cron);
   await user.type(cron, '0 0 8 * * *');
 
-  expect(await screen.findByText('Use a valid five-field cron expression.')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Create schedule' })).toBeDisabled();
+  await vi.waitFor(() => expect(api.previewSchedule).toHaveBeenLastCalledWith('0 0 8 * * *'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await user.click(screen.getByRole('button', { name: 'Create schedule' }));
+  await vi.waitFor(() => expect(screen.getAllByRole('alert').some(alert => alert.textContent === 'Use a valid five-field cron expression.')).toBe(true));
   expect(api.saveSchedule).not.toHaveBeenCalled();
 });
 

@@ -217,6 +217,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         }
         catch (OperationCanceledException ex) when (input is ApiInputStep && !ct.IsCancellationRequested)
         {
+            if (await isCancelled(ct)) throw;
             throw new PipelineDataException("API request exceeded its timeout.", activeBlock, ex);
         }
         finally

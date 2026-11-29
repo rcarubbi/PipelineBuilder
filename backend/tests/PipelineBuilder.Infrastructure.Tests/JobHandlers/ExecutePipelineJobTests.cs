@@ -64,7 +64,10 @@ public sealed class ExecutePipelineJobTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Pipelines"] = _postgres.GetConnectionString(),
-            ["Files:InputRoot"] = "input", ["Files:OutputRoot"] = "output"
+            ["Files:InputRoot"] = "input", ["Files:OutputRoot"] = "output",
+            ["Cors:AllowedOrigins:0"] = "https://designer.example.test",
+            ["Authentication:Authority"] = "https://identity.example.test",
+            ["Authentication:Audience"] = "pipeline-builder"
         });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, false)));

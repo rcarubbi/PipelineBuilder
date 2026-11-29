@@ -6,7 +6,7 @@ import { api } from './pipeline/api';
 import { compileWorkspace, seedWorkspace } from './blockly/workspace';
 import type { Run, SavedPipeline } from './pipeline/types';
 
-vi.mock('./pipeline/api', () => ({ api: { load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn() } }));
+vi.mock('./pipeline/api', () => ({ api: { load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn() } }));
 vi.mock('./blockly/BlockEditor', async () => {
   const { forwardRef, useEffect, useImperativeHandle, useState } = await import('react');
   const Blockly = await import('blockly/core');
@@ -40,6 +40,7 @@ beforeEach(() => {
   vi.mocked(api.save).mockReset().mockResolvedValue({ ...saved, revision: 5 });
   vi.mocked(api.run).mockReset();
   vi.mocked(api.getRun).mockReset();
+  vi.mocked(api.validateEnvironment).mockReset().mockResolvedValue({ valid: true });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -88,14 +89,39 @@ it('recognizes reverted edits and saves only actual changes', async () => {
   expect(api.save).toHaveBeenCalledWith('pipeline-1', 4, expect.objectContaining({ name: 'Saved export changed' }));
 });
 
-it('runs the existing revision without saving and links to execution logs', async () => {
+it('runs the existing revision after environment validation and links to its execution', async () => {
   vi.mocked(api.run).mockResolvedValue({ id: 'run-1', status: 'Queued' } as Run);
   render(<App pipelineId="pipeline-1" />);
   await screen.findByText('Revision 4 · saved');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Save & run' }));
+  expect(api.validateEnvironment).toHaveBeenCalledWith(expect.objectContaining({ name: 'Saved export' }), 'test');
   expect(api.save).not.toHaveBeenCalled();
   expect(api.run).toHaveBeenCalledWith('pipeline-1', 4, 'test');
-  expect(await screen.findByRole('link', { name: 'execution logs' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
+  expect(await screen.findByRole('link', { name: 'Track this execution' })).toHaveAttribute('href', '?page=run&run=run-1');
+  expect(screen.getByRole('link', { name: 'view history' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
+});
+
+it('does not enqueue when selected environment preflight fails', async () => {
+  vi.mocked(api.validateEnvironment).mockRejectedValue(new Error("Missing environment variable 'OUTPUT_FILE'."));
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByText('Revision 4 · saved');
+
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Save & run' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent("Missing environment variable 'OUTPUT_FILE'.");
+  expect(api.validateEnvironment).toHaveBeenCalledOnce();
+  expect(api.run).not.toHaveBeenCalled();
+});
+
+it('checks the selected environment without saving the pipeline', async () => {
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByText('Revision 4 · saved');
+
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Check environment' }));
+
+  expect(api.validateEnvironment).toHaveBeenCalledWith(expect.objectContaining({ name: 'Saved export' }), 'test');
+  expect(api.save).not.toHaveBeenCalled();
+  expect(await screen.findByText('Configuration is valid for “test”. Input availability is checked when the run starts.')).toBeInTheDocument();
 });
 
 it('confirms leaving the designer when the name has unsaved changes', async () => {
@@ -125,6 +151,7 @@ it('automatically opens the saved workspace and uses its revision when saving', 
 it('exports the latest saved revision from the designer', async () => {
   const createObjectURL = vi.fn().mockReturnValue('blob:export');
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
   render(<App pipelineId="pipeline-1" />);
   await screen.findByLabelText('Pipeline name');
 
@@ -134,6 +161,20 @@ it('exports the latest saved revision from the designer', async () => {
   expect(api.load).toHaveBeenCalledTimes(2);
   expect(api.load).toHaveBeenLastCalledWith('pipeline-1');
   expect(createObjectURL).toHaveBeenCalledOnce();
+});
+
+it('does not export environment values when sensitive export is declined', async () => {
+  const createObjectURL = vi.fn();
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
+  vi.spyOn(window, 'confirm').mockReturnValue(false);
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByLabelText('Pipeline name');
+
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Export pipeline as JSON' }));
+
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('includes environment variable values'));
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(screen.queryByText('Exported Saved export.json.')).not.toBeInTheDocument();
 });
 
 it('requires designer changes to be saved before export', async () => {
@@ -190,8 +231,8 @@ it('does not replace a failed load with an editable new pipeline', async () => {
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Pipeline not found.');
   expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to pipelines' })).toHaveAttribute('href', '/');
-  expect(within(screen.getByRole('banner')).getByText('Designer', { selector: '.page-subtitle' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Back to pipelines' })).toHaveAttribute('href', '/?page=pipelines');
+  expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('HomePipelinesDesigner');
 });
 
 it('creates a new draft without loading a saved pipeline or showing old header content', async () => {
@@ -200,9 +241,10 @@ it('creates a new draft without loading a saved pipeline or showing old header c
   expect(api.load).not.toHaveBeenCalled();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
-  expect(header.getByText('Designer', { selector: '.page-subtitle' })).toBeInTheDocument();
-  expect(header.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
-  expect(header.getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '?page=schedules');
+  expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('HomePipelinesDesigner');
+  const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+  expect(navigation.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
+  expect(navigation.getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
   expect(screen.queryByText('CSV in. Typed transformations. Parquet out.')).not.toBeInTheDocument();
   expect(screen.queryByText('POC · server files · fail-fast')).not.toBeInTheDocument();
 });
@@ -232,8 +274,9 @@ it('still saves and starts a run with feedback outside the removed panel', async
   await userEvent.setup().click(screen.getByRole('button', { name: 'Save & run' }));
 
   expect(api.run).toHaveBeenCalledWith(saved.id, 4, 'test');
+  expect(api.validateEnvironment).toHaveBeenCalledOnce();
   const toast = await screen.findByRole('status');
-  expect(toast).toHaveTextContent('Run run-1 queued. Results are available in execution logs.');
+  expect(toast).toHaveTextContent('Run run-1 queued. Track this execution or view history.');
   expect(toast.closest('.toast-container')).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: 'Run' })).not.toBeInTheDocument();
 });

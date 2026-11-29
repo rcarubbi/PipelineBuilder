@@ -55,7 +55,7 @@ export function BlocklyDialogs() {
         returnFocus.current?.();
         returnFocus.current = undefined;
       }}>
-      {request && <form onSubmit={event => { event.preventDefault(); finish(true); }}>
+      {request && <form noValidate onSubmit={event => { event.preventDefault(); finish(true); }}>
         <DialogHeader><DialogTitle>{request.message}</DialogTitle></DialogHeader>
         {request.kind === 'prompt' && <label>Variable name<Input value={value} onChange={event => setValue(event.target.value)}
           onFocus={event => event.target.select()} /></label>}

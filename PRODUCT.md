@@ -29,7 +29,7 @@ The app is intended for a local or trusted network. The documented setup uses on
 - Outputs: CSV, Parquet, or Excel files.
 - Runs use server-side paths and environment values. Existing output files are not overwritten.
 - Schedules and run history are persisted in PostgreSQL. Missed runs are not replayed after downtime.
-- The project is a proof of concept, has no authentication or authorization, and must not be exposed publicly.
+- The project remains a proof of concept. Production API access requires configured OIDC/JWT authentication and operator roles; development-only local identity is not production security.
 - Import/export JSON can contain environment values and must be treated as sensitive.
 - The product interface is a React, TypeScript, and Vite application backed by a .NET API.
 

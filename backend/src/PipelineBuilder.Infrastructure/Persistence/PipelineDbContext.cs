@@ -1,55 +1,27 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using PipelineBuilder.Application.Contracts;
 
 namespace PipelineBuilder.Infrastructure.Persistence;
 
-public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> options) : DbContext(options)
+public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> options)
+    : IdentityDbContext<PipelineUser, IdentityRole<Guid>, Guid>(options)
 {
     internal DbSet<PipelineEntity> Pipelines => Set<PipelineEntity>();
     internal DbSet<RunEntity> Runs => Set<RunEntity>();
     internal DbSet<ScheduleEntity> Schedules => Set<ScheduleEntity>();
     internal DbSet<ScheduledPipelineEntity> ScheduledPipelines => Set<ScheduledPipelineEntity>();
+    internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
+    internal DbSet<EmailOutboxEntity> EmailOutbox => Set<EmailOutboxEntity>();
 
-    public async Task Initialize(CancellationToken ct)
-    {
-        await Database.EnsureCreatedAsync(ct);
-        // shortcut: idempotent additive POC schema upgrades mirroring the EF model; adopt EF migrations before further deployed schema changes.
-        await Database.ExecuteSqlRawAsync("""
-            ALTER TABLE "Pipelines" ADD COLUMN IF NOT EXISTS "IsDeleted" boolean NOT NULL DEFAULT FALSE;
-            ALTER TABLE "Runs" ADD COLUMN IF NOT EXISTS "Trigger" text NOT NULL DEFAULT 'Manual';
-            CREATE TABLE IF NOT EXISTS "Schedules" (
-                "Id" uuid NOT NULL CONSTRAINT "PK_Schedules" PRIMARY KEY,
-                "Alias" text NOT NULL,
-                "NormalizedAlias" text NOT NULL,
-                "CronExpression" text NOT NULL,
-                "IsEnabled" boolean NOT NULL,
-                "Revision" integer NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS "IX_Schedules_NormalizedAlias" ON "Schedules" ("NormalizedAlias");
-            CREATE TABLE IF NOT EXISTS "ScheduledPipelines" (
-                "ScheduleId" uuid NOT NULL,
-                "PipelineId" uuid NOT NULL,
-                "Environment" text NOT NULL,
-                CONSTRAINT "PK_ScheduledPipelines" PRIMARY KEY ("ScheduleId", "PipelineId", "Environment"),
-                CONSTRAINT "FK_ScheduledPipelines_Schedules_ScheduleId" FOREIGN KEY ("ScheduleId") REFERENCES "Schedules" ("Id") ON DELETE RESTRICT,
-                CONSTRAINT "FK_ScheduledPipelines_Pipelines_PipelineId" FOREIGN KEY ("PipelineId") REFERENCES "Pipelines" ("Id") ON DELETE RESTRICT);
-            CREATE INDEX IF NOT EXISTS "IX_ScheduledPipelines_PipelineId" ON "ScheduledPipelines" ("PipelineId");
-            DO $$
-            BEGIN
-                -- Earlier versions allowed one environment per (schedule, pipeline); widen the key, keeping existing rows.
-                IF NOT EXISTS (
-                    SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-                    WHERE i.indrelid = '"ScheduledPipelines"'::regclass AND i.indisprimary AND a.attname = 'Environment') THEN
-                    ALTER TABLE "ScheduledPipelines" DROP CONSTRAINT "PK_ScheduledPipelines";
-                    ALTER TABLE "ScheduledPipelines" ADD CONSTRAINT "PK_ScheduledPipelines" PRIMARY KEY ("ScheduleId", "PipelineId", "Environment");
-                END IF;
-            END $$;
-            """, ct);
-    }
+    public Task Initialize(CancellationToken ct) => Database.MigrateAsync(ct);
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        base.OnModelCreating(modelBuilder);
         var pipeline = modelBuilder.Entity<PipelineEntity>();
         pipeline.ToTable("Pipelines");
         pipeline.HasKey(p => p.Id);
@@ -70,7 +42,45 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         link.HasIndex(l => l.PipelineId);
         link.HasOne<ScheduleEntity>().WithMany().HasForeignKey(l => l.ScheduleId).OnDelete(DeleteBehavior.Restrict);
         link.HasOne<PipelineEntity>().WithMany().HasForeignKey(l => l.PipelineId).OnDelete(DeleteBehavior.Restrict);
+        var audit = modelBuilder.Entity<AuditEventEntity>();
+        audit.ToTable("AuditEvents");
+        audit.HasKey(entry => entry.Id);
+        audit.HasIndex(entry => entry.OccurredAt);
+        var email = modelBuilder.Entity<EmailOutboxEntity>();
+        email.ToTable("EmailOutbox");
+        email.HasKey(entry => entry.Id);
+        email.HasIndex(entry => new { entry.SentAt, entry.NextAttemptAt });
+        email.Property(entry => entry.To).HasMaxLength(320);
+        email.Property(entry => entry.Subject).HasMaxLength(998);
+        email.Property(entry => entry.LastError).HasMaxLength(2000);
     }
+}
+
+internal sealed class AuditEventEntity
+{
+    public Guid Id { get; set; }
+    public DateTimeOffset OccurredAt { get; set; }
+    public string ActorId { get; set; } = "";
+    public string Actor { get; set; } = "";
+    public string Action { get; set; } = "";
+    public string Target { get; set; } = "";
+    public string RequestUrl { get; set; } = "";
+    public int StatusCode { get; set; }
+    public AuditEventRecord MapTo() => new(Id, OccurredAt, Actor, Action, Target, RequestUrl, StatusCode);
+}
+
+internal sealed class EmailOutboxEntity
+{
+    public Guid Id { get; set; }
+    public string To { get; set; } = "";
+    public string Subject { get; set; } = "";
+    public string Body { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset NextAttemptAt { get; set; }
+    public DateTimeOffset? SentAt { get; set; }
+    public DateTimeOffset? LockedUntil { get; set; }
+    public int AttemptCount { get; set; }
+    public string? LastError { get; set; }
 }
 
 internal sealed class PipelineEntity
@@ -91,6 +101,7 @@ internal sealed class RunEntity
     public string Snapshot { get; set; } = "";
     public string Status { get; set; } = "Queued";
     public string Trigger { get; set; } = RunTriggers.Manual;
+    public string? TriggeredBy { get; set; }
     public bool CancellationRequested { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
@@ -99,7 +110,8 @@ internal sealed class RunEntity
     public long RowsWritten { get; set; }
     public string? Error { get; set; }
     public string? BlockId { get; set; }
-    public RunRecord MapTo() => new(Id, PipelineId, Revision, Environment, Status, CreatedAt, StartedAt, FinishedAt, RowsRead, RowsWritten, Error, BlockId, Trigger);
+    public RunRecord MapTo() => new(Id, PipelineId, Revision, Environment, Status, CreatedAt, StartedAt, FinishedAt,
+        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy);
 }
 
 internal sealed class ScheduleEntity

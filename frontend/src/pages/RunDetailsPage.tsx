@@ -1,0 +1,99 @@
+import { useEffect, useState } from 'react';
+import { api } from '../pipeline/api';
+import type { Run } from '../pipeline/types';
+import { PageHeader } from '../components/PageHeader';
+import { Loading } from '../components/Loading';
+import { Alert } from '../components/ui/alert';
+import { Button } from '../components/ui/button';
+import { formatDateTime } from '../lib/date';
+import type { Step } from '../pipeline/types';
+
+const activeStatuses = new Set(['Queued', 'Running']);
+
+export function RunDetailsPage({ runId }: { runId: string }) {
+  const [run, setRun] = useState<Run | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [failedStep, setFailedStep] = useState('');
+  const [pipelineName, setPipelineName] = useState('');
+
+  useEffect(() => {
+    let disposed = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      try {
+        const result = await api.getRun(runId);
+        if (disposed) return;
+        setRun(result);
+        setError('');
+        setFailedStep('');
+        setPipelineName(result.pipelineName ?? '');
+        if ((result.status === 'Failed' || result.status === 'Interrupted') && result.blockId) {
+          try {
+            const pipeline = await api.load(result.pipelineId);
+            if (!disposed && pipeline.revision === result.revision) {
+              const step = pipeline.document.definition.steps.find(item => item.id === result.blockId);
+              if (step) setFailedStep(stepLabel(step));
+            }
+          } catch { /* Deleted pipelines and older revisions still retain their stable block ID. */ }
+        }
+        if (activeStatuses.has(result.status)) timer = window.setTimeout(refresh, 1000);
+      } catch (ex) {
+        if (!disposed) setError(ex instanceof Error ? ex.message : 'Could not load this execution.');
+      }
+    };
+    void refresh();
+    return () => { disposed = true; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [runId]);
+
+  async function cancel() {
+    setBusy(true);
+    setError('');
+    try {
+      await api.cancel(runId);
+      setRun(await api.getRun(runId));
+    } catch (ex) {
+      setError(ex instanceof Error ? ex.message : 'Could not cancel this execution.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <PageHeader page="Execution" />
+    <main>
+      <div className="screen-heading"><h2>Execution</h2><p>Follow this attempt and inspect its final result.</p></div>
+      {error && <Alert role="alert" variant="destructive">{error}</Alert>}
+      {!run && !error && <Loading label="Loading execution…" />}
+      {run && <>
+        <section className={`run-detail-overview status-${run.status.toLowerCase()}`} aria-label="Run summary">
+        <div className="run-detail-heading"><div><p className="eyebrow">Run attempt</p><h3>{pipelineName || 'Pipeline execution'}</h3><p><code>{run.id}</code></p></div>
+          <span className="run-status" role="status">{run.status}</span></div>
+        <dl className="run-details">
+          <div><dt>Pipeline</dt><dd>{pipelineName || 'Pipeline'} <small><code>{run.pipelineId}</code></small></dd></div>
+          <div><dt>Revision / environment</dt><dd>{run.revision} / {run.environment}</dd></div>
+          <div><dt>Trigger</dt><dd>{run.trigger}{run.triggeredBy ? ` · ${run.triggeredBy}` : ''}</dd></div>
+          <div><dt>Created</dt><dd><time dateTime={run.createdAt}>{formatDateTime(run.createdAt)}</time></dd></div>
+          {run.startedAt && <div><dt>Started</dt><dd><time dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time></dd></div>}
+          {run.finishedAt && <div><dt>Finished</dt><dd><time dateTime={run.finishedAt}>{formatDateTime(run.finishedAt)}</time></dd></div>}
+          {run.status === 'Succeeded' && <div><dt>Records</dt><dd>Read {run.rowsRead} · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten}</dd></div>}
+        </dl>
+        </section>
+        {(run.status === 'Failed' || run.status === 'Interrupted') &&
+          <Alert role="alert" variant="destructive">{run.error || 'No failure reason was recorded.'}{run.blockId &&
+            <> <span>Failing step: {failedStep || <code>{run.blockId}</code>}</span></>}</Alert>}
+        {activeStatuses.has(run.status) && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
+        <p><a href={`?page=logs&pipeline=${encodeURIComponent(run.pipelineId)}`}>Execution history</a></p>
+      </>}
+    </main>
+  </>;
+}
+
+function stepLabel(step: Step) {
+  const labels: Record<Step['type'], string> = {
+    csv: 'CSV input', parquetInput: 'Parquet input', excelInput: 'Excel input', apiInput: 'API input',
+    postgresInput: 'PostgreSQL input', map: 'Map / convert', filter: 'Filter',
+    parquet: 'Parquet output', csvOutput: 'CSV output', excelOutput: 'Excel output',
+  };
+  return labels[step.type];
+}
