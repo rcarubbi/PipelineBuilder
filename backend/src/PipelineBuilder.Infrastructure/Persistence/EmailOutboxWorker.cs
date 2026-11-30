@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Mail;
+using System.Net.Mime;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -54,8 +56,12 @@ internal sealed class EmailOutboxWorker(
             using var message = new MailMessage(configuration["Email:From"] ?? "noreply@localhost", item.To)
             {
                 Subject = item.Subject,
-                Body = item.Body
+                SubjectEncoding = Encoding.UTF8,
+                BodyEncoding = Encoding.UTF8
             };
+            message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(item.Body, Encoding.UTF8, MediaTypeNames.Text.Plain));
+            message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(
+                AccountEmailLayout.ToHtml(item.Subject, item.Body), Encoding.UTF8, MediaTypeNames.Text.Html));
             using var client = new SmtpClient(configuration["Email:SmtpHost"] ?? "localhost",
                 int.TryParse(configuration["Email:SmtpPort"], out var port) ? port : 2525)
             {

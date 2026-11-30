@@ -3,6 +3,7 @@ import { api } from '../pipeline/api';
 import { FormCard } from '../components/FormCard';
 import { Input } from '../components/ui/input';
 import { ToastFeedback } from '../components/Toast';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { validateEmail } from '../lib/form-validation';
 
 export function RecoveryPage() {
@@ -19,7 +20,9 @@ export function RecoveryPage() {
       .catch(reason => setError(reason instanceof Error ? reason.message : 'Could not request password reset.'))
       .finally(() => setBusy(false));
   }
-  return <main className="auth-page"><FormCard onSubmit={submit}>
+  return <main className="auth-page">
+    <ThemeToggle className="public-theme-toggle" />
+    <FormCard onSubmit={submit}>
     <h1>Recover access</h1>
     <p>Enter your account email. If it exists, we’ll send a one-time reset link.</p>
     {sent ? <p role="status">If the account exists, a password-reset email has been sent.</p> : <>
@@ -28,5 +31,6 @@ export function RecoveryPage() {
       <button disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
     </>}
     <a href="/">Back to sign in</a>
-  </FormCard></main>;
+    </FormCard>
+  </main>;
 }

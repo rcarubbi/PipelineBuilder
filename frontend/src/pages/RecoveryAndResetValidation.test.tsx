@@ -23,6 +23,16 @@ it('validates recovery email without browser-native validation or an API call', 
   expect(api.requestPasswordReset).not.toHaveBeenCalled();
 });
 
+it('toggles and persists the theme on the recovery page', async () => {
+  localStorage.setItem('pipeline-builder-theme', 'light');
+  render(<RecoveryPage />);
+
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Switch to dark mode' }));
+
+  expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+  expect(localStorage.getItem('pipeline-builder-theme')).toBe('dark');
+});
+
 it('reports an incomplete reset link in a toast', async () => {
   window.history.replaceState({}, '', '/?page=reset');
   render(<ResetPasswordPage />);

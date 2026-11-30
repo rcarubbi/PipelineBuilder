@@ -3,6 +3,7 @@ import { api } from '../pipeline/api';
 import { FormCard } from '../components/FormCard';
 import { Input } from '../components/ui/input';
 import { ToastFeedback } from '../components/Toast';
+import { ThemeToggle } from '../components/ThemeToggle';
 import { validatePassword } from '../lib/form-validation';
 
 export function ResetPasswordPage() {
@@ -23,13 +24,16 @@ export function ResetPasswordPage() {
       .catch(reason => setError(reason instanceof Error ? reason.message : 'Reset link is invalid or expired.'))
       .finally(() => setBusy(false));
   }
-  return <main className="auth-page"><FormCard onSubmit={submit}>
-    <h1>Choose a new password</h1>
-    {message ? <p role="status">{message}</p> : <>
-      <ToastFeedback error={error} />
-      <label>New password<Input type="password" autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
-      <button disabled={busy}>{busy ? 'Updating…' : 'Reset password'}</button>
-    </>}
-    <a href="/">Back to sign in</a>
-  </FormCard></main>;
+  return <main className="auth-page">
+    <ThemeToggle className="public-theme-toggle" />
+    <FormCard onSubmit={submit}>
+      <h1>Choose a new password</h1>
+      {message ? <p role="status">{message}</p> : <>
+        <ToastFeedback error={error} />
+        <label>New password<Input type="password" autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)} /></label>
+        <button disabled={busy}>{busy ? 'Updating…' : 'Reset password'}</button>
+      </>}
+      <a href="/">Back to sign in</a>
+    </FormCard>
+  </main>;
 }

@@ -4,7 +4,10 @@ export function validateRequired(value: string, label: string): string | null {
 
 export function validateEmail(value: string): string | null {
   if (!value.trim()) return 'Email is required.';
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? null : 'Enter a valid email address.';
+  const email = value.trim();
+  return /^[^\s@]+@localhost$/i.test(email) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ? null
+    : 'Enter a valid email address.';
 }
 
 export function validatePassword(value: string, label = 'Password'): string | null {

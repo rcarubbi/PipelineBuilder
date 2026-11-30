@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { CalendarClock, ClipboardList, History, House, KeyRound, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Sun, UsersRound, Workflow } from 'lucide-react';
+import { useState } from 'react';
+import { CalendarClock, ClipboardList, History, House, KeyRound, LogOut, PanelLeftClose, PanelLeftOpen, UsersRound, Workflow } from 'lucide-react';
 import { useSession } from '../auth/SessionContext';
+import { ThemeToggle } from './ThemeToggle';
 
 const links = [
   { label: 'Home', href: '/', page: 'Home', icon: House },
@@ -8,20 +9,10 @@ const links = [
   { label: 'Schedules', href: '/?page=schedules', page: 'Schedules', icon: CalendarClock },
   { label: 'Run history', href: '/?page=logs', page: 'Execution logs', icon: History },
 ];
-const themeKey = 'pipeline-builder-theme';
-type Theme = 'light' | 'dark';
 
 export function PageHeader({ page }: { page: string }) {
   const { session, signOut } = useSession();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('sidebar-collapsed') === 'true');
-  const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem(themeKey);
-    return saved === 'dark' || saved === 'light' ? saved : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  });
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem(themeKey, theme);
-  }, [theme]);
   function toggleSidebar() {
     const collapsed = !sidebarCollapsed;
     setSidebarCollapsed(collapsed);
@@ -56,10 +47,7 @@ export function PageHeader({ page }: { page: string }) {
     </a>
     {session.authenticated && <div className="account-menu">
       <span className="account-email" title={session.email ?? undefined}>{session.email}</span>
-      <button className="account-action" type="button" onClick={() => setTheme(value => value === 'dark' ? 'light' : 'dark')}
-        aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}>
-        {theme === 'dark' ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-      </button>
+      <ThemeToggle className="account-action" />
       <a className="account-action" href="/?page=password" aria-label="Change password" title="Change password"><KeyRound aria-hidden="true" /></a>
       <button className="account-action" type="button" onClick={signOut} aria-label="Sign out" title="Sign out"><LogOut aria-hidden="true" /></button>
     </div>}

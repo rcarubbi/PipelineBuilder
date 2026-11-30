@@ -20,6 +20,29 @@ it('submits credentials and returns the authenticated session', async () => {
   expect(onLogin).toHaveBeenCalledWith({ authenticated: true, email: 'user@example.test', roles: ['pipeline.operator'] });
 });
 
+it('accepts localhost email addresses for sign-in', async () => {
+  const onLogin = vi.fn();
+  vi.mocked(api.login).mockResolvedValue({ authenticated: true, email: 'admin@localhost', roles: ['admin'] });
+  render(<LoginPage onLogin={onLogin} />);
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('Email'), 'admin@localhost');
+  await user.type(screen.getByLabelText('Password'), 'correct horse battery staple');
+  await user.click(screen.getByRole('button', { name: 'Sign in' }));
+
+  expect(api.login).toHaveBeenCalledWith('admin@localhost', 'correct horse battery staple');
+  expect(onLogin).toHaveBeenCalledWith({ authenticated: true, email: 'admin@localhost', roles: ['admin'] });
+});
+
+it('toggles and persists the theme on the public login page', async () => {
+  localStorage.setItem('pipeline-builder-theme', 'light');
+  render(<LoginPage onLogin={vi.fn()} />);
+
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Switch to dark mode' }));
+
+  expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+  expect(localStorage.getItem('pipeline-builder-theme')).toBe('dark');
+});
+
 it('shows the authentication error and stays signed out', async () => {
   const onLogin = vi.fn();
   vi.mocked(api.login).mockRejectedValueOnce(new Error('Request failed (401).'));

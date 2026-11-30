@@ -34,7 +34,7 @@ it('opens the dedicated home page by default', async () => {
 it('requires sign-in before showing product pages', async () => {
   vi.mocked(api.session).mockResolvedValueOnce({ authenticated: false, email: null, roles: [] });
   render(<Router />);
-  expect(await screen.findByRole('heading', { name: 'Pipeline Builder' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Build data pipelines you can see.' })).toBeInTheDocument();
   expect(screen.queryByText('Pipeline list')).not.toBeInTheDocument();
 });
 
@@ -80,7 +80,7 @@ it('returns to sign-in after logging out', async () => {
   render(<Router />);
   await screen.findByText('admin@example.test');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out' }));
-  expect(await screen.findByRole('heading', { name: 'Pipeline Builder' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Build data pipelines you can see.' })).toBeInTheDocument();
   expect(api.logout).toHaveBeenCalledOnce();
 });
 
