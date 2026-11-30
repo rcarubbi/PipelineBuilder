@@ -148,6 +148,49 @@ public sealed class LocalAccountServiceTests
     }
 
     [TestMethod]
+    public async Task DeleteUser_WhenAdministratorsDeleteEachOtherConcurrently_ThenKeepsOneAdministrator()
+    {
+        await _postgres.StartAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddAuthentication(IdentityConstants.ApplicationScheme).AddIdentityCookies();
+        services.AddInfrastructure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Pipelines"] = _postgres.GetConnectionString(),
+            ["Cors:AllowedOrigins:0"] = "https://designer.example.test"
+        }).Build(), new TestEnvironment());
+        await using var provider = services.BuildServiceProvider();
+        await using (var scope = provider.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<PipelineDbContext>().Initialize(CancellationToken.None);
+
+        AccountRecord first;
+        AccountRecord second;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+            first = (await accounts.CreateInitialAdmin("admin-one@example.test", "Correct-Horse-123!", CancellationToken.None)).Value;
+            second = (await accounts.CreateUser("admin-two@example.test", "Correct-Horse-456!", PipelineRoles.Admin,
+                CancellationToken.None)).Value;
+        }
+
+        async Task<ErrorOr<bool>> Delete(Guid id)
+        {
+            await using var scope = provider.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<IAccountService>()
+                .DeleteUser(id, Guid.NewGuid(), CancellationToken.None);
+        }
+
+        var results = await Task.WhenAll(Delete(first.Id), Delete(second.Id));
+
+        results.Count(result => !result.IsError).ShouldBe(1);
+        results.Single(result => result.IsError).FirstError.Code.ShouldBe("Account.LastAdministrator");
+        await using var verificationScope = provider.CreateAsyncScope();
+        var users = await verificationScope.ServiceProvider.GetRequiredService<IAccountService>().GetUsers(CancellationToken.None);
+        users.Count(user => user.Roles.Contains(PipelineRoles.Admin, StringComparer.Ordinal)).ShouldBe(1);
+    }
+
+    [TestMethod]
     public async Task DeleteUser_WhenDeletingAnotherAccount_ThenDeletesItAndReportsMissingIds()
     {
         await _postgres.StartAsync();

@@ -17,6 +17,9 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
     private const int BatchSize = 1024;
     public Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
         Execute(Guid.Empty, definition, isCancelled, ct);
+    public Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
+        Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
+        Execute(runId, definition, isCancelled, null, ct);
 
     public async Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct)
     {
@@ -105,7 +108,9 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
 
     public Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct) => PostgresInputReader.Discover(postgres, postgresResilience, ct);
 
-    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
+    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
+        Func<CancellationToken, Task<bool>> isCancelled, Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog,
+        CancellationToken ct)
     {
         var pipeline = definition.MapTo();
         var analysis = PipelineValidation.Analyze(pipeline);
@@ -120,6 +125,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         var outputPathExpression = output switch { ParquetStep parquet => parquet.Path, CsvOutputStep csv => csv.Path, ExcelOutputStep excel => excel.Path, _ => throw new PipelineDataException("Unsupported output.") };
         string? temporary = null;
         var activeBlock = input.Id;
+        var stepLogs = new StepExecutionTracker(pipeline.Steps, recordStepLog);
         try
         {
             var inputPath = input is ApiInputStep or PostgresInputStep ? inputPathExpression : paths.Input(inputPathExpression);
@@ -140,13 +146,14 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                     yield return new(row, state.Read);
                 }
             }
-            IAsyncEnumerable<PipelineRow> rows = Source(ct);
+            IAsyncEnumerable<PipelineRow> rows = TrackStep(Source(ct), input, stepLogs, ct);
             for (var i = 1; i < pipeline.Steps.Length - 1; i++)
             {
                 var step = pipeline.Steps[i];
                 activeBlock = step.Id;
                 if (step is LookupStep lookup)
                 {
+                    await stepLogs.Start(step, ct);
                     var reference = await LoadLookup(lookup, paths.Input(lookup.Path), ct);
                     rows = ApplyLookup(rows, lookup, reference, isCancelled, ct);
                 }
@@ -154,8 +161,11 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                     rows = ApplyAggregate(rows, aggregate, isCancelled, ct);
                 else
                     rows = ApplyRowTransform(rows, step, analysis.Schemas[i].Input, state, isCancelled, ct);
+                rows = TrackStep(rows, step, stepLogs, ct);
             }
+            activeBlock = output.Id;
             temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
+            await stepLogs.Start(output, ct);
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
             {
                 var parquetSchema = output is ParquetStep ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
@@ -199,33 +209,122 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             File.Move(temporary, outputPath, overwrite: false);
             temporary = null;
+            await stepLogs.Finish(output, ct);
             return new(state.Read, written, state.Rejected);
         }
         catch (PipelineDataException ex) when (ex.BlockId is null)
         {
+            await stepLogs.Fail(activeBlock, ex, ct);
             throw new PipelineDataException(ex.Message, activeBlock, ex);
+        }
+        catch (PipelineDataException ex)
+        {
+            await stepLogs.Fail(ex.BlockId, ex, ct);
+            throw;
         }
         catch (Exception ex) when (ex is CsvHelperException or IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
+            await stepLogs.Fail(activeBlock, ex, ct);
             throw new PipelineDataException("File processing failed. Check access, CSV structure and whether the output already exists.", activeBlock, ex);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException or OverflowException)
         {
+            await stepLogs.Fail(activeBlock, ex, ct);
             throw new PipelineDataException("File processing failed. Check the file format, schema, sheet name and supported value types.", activeBlock, ex);
         }
         catch (HttpRequestException ex)
         {
+            await stepLogs.Fail(input.Id, ex, ct);
             throw new PipelineDataException("API request failed. Check destination connectivity and retry later.", activeBlock, ex);
         }
         catch (OperationCanceledException ex) when (input is ApiInputStep && !ct.IsCancellationRequested)
         {
+            await stepLogs.Fail(activeBlock, ex, ct);
             if (await isCancelled(ct)) throw;
             throw new PipelineDataException("API request exceeded its timeout.", activeBlock, ex);
+        }
+        catch (OperationCanceledException ex)
+        {
+            await stepLogs.Fail(activeBlock, ex, ct);
+            throw;
         }
         finally
         {
             if (temporary is not null && File.Exists(temporary)) File.Delete(temporary);
         }
+    }
+
+    private static async IAsyncEnumerable<PipelineRow> TrackStep(IAsyncEnumerable<PipelineRow> rows, PipelineStep step,
+        StepExecutionTracker tracker, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        await tracker.Start(step, ct);
+        await using var enumerator = rows.GetAsyncEnumerator(ct);
+        while (true)
+        {
+            bool moved;
+            try { moved = await enumerator.MoveNextAsync(); }
+            catch (Exception ex)
+            {
+                await tracker.Fail(step, ex, ct);
+                throw;
+            }
+            if (!moved) break;
+            yield return enumerator.Current;
+        }
+        await tracker.Finish(step, ct);
+    }
+
+    private sealed class StepExecutionTracker(PipelineStep[] steps,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? record)
+    {
+        private readonly Dictionary<string, DateTimeOffset> _started = new(StringComparer.Ordinal);
+        private string? _failedStepId;
+        private readonly Dictionary<string, PipelineStep> _steps = steps.ToDictionary(step => step.Id, StringComparer.Ordinal);
+
+        public async Task Start(PipelineStep step, CancellationToken ct)
+        {
+            if (record is null || _started.ContainsKey(step.Id)) return;
+            var startedAt = DateTimeOffset.UtcNow;
+            _started.Add(step.Id, startedAt);
+            await record(new StepExecutionLogRecord(step.Id, step.GetType().Name, "Running", startedAt), ct);
+        }
+
+        public async Task Finish(PipelineStep step, CancellationToken ct)
+        {
+            if (record is null) return;
+            if (!_started.TryGetValue(step.Id, out var startedAt))
+            {
+                await Start(step, ct);
+                startedAt = _started[step.Id];
+            }
+            await record(new StepExecutionLogRecord(step.Id, step.GetType().Name, "Succeeded", startedAt,
+                DateTimeOffset.UtcNow), ct);
+        }
+
+        public async Task Fail(PipelineStep step, Exception exception, CancellationToken ct)
+        {
+            if (record is null) return;
+            if (!_started.TryGetValue(step.Id, out var startedAt))
+            {
+                await Start(step, ct);
+                startedAt = _started[step.Id];
+            }
+
+            var errorBlockId = (exception as PipelineDataException)?.BlockId;
+            var isFirstFailure = exception is not OperationCanceledException &&
+                _failedStepId is null && (errorBlockId is null || errorBlockId == step.Id);
+            if (isFirstFailure) _failedStepId = errorBlockId ?? step.Id;
+            var status = "Stopped";
+            if (exception is OperationCanceledException) status = "Cancelled";
+            else if (isFirstFailure || _failedStepId == step.Id) status = "Failed";
+            var error = status == "Failed" && exception is PipelineDataException dataException
+                ? dataException.Message : null;
+            await record(new StepExecutionLogRecord(step.Id, step.GetType().Name, status, startedAt,
+                DateTimeOffset.UtcNow, error), ct);
+        }
+
+        public Task Fail(string? stepId, Exception exception, CancellationToken ct) =>
+            stepId is not null && _steps.TryGetValue(stepId, out var step) ? Fail(step, exception, ct) : Task.CompletedTask;
     }
 
     private sealed record PipelineRow(Dictionary<string, object?> Values, long RecordNumber);

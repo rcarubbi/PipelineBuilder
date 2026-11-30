@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.UseCases.Runs;
 
 namespace PipelineBuilder.Presentation.Models;
 
@@ -184,11 +185,17 @@ public sealed record DiscoverSchemaRequest(string Path = "", string Delimiter = 
 public sealed record DiscoverSchemaResponse(ColumnModel[] Schema, int SampleLimit, string[]? DataPaths = null);
 public sealed record StartRunRequest([property: JsonRequired] Guid PipelineId, [property: JsonRequired] int Revision, string Environment);
 public sealed record RunHistoryResponse(RunResponse[] Runs, int Page, bool HasMore, int TotalCount, string? PipelineName = null);
+public sealed record StepExecutionLogResponse(string StepId, string StepType, string Status, DateTimeOffset StartedAt,
+    DateTimeOffset? FinishedAt, string? Error);
 public sealed record RunResponse(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId, string Trigger,
-    string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0)
+    string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0, StepExecutionLogResponse[]? StepLogs = null)
 {
     public static RunResponse MapFrom(RunRecord run) => new(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status,
         run.CreatedAt, run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger,
-        run.PipelineName, run.TriggeredBy, run.RowsRejected);
+        run.PipelineName, run.TriggeredBy, run.RowsRejected, []);
+
+    public static RunResponse MapFrom(GetRunOutput output) =>
+        MapFrom(output.Run) with { StepLogs = output.StepLogs.Select(step =>
+            new StepExecutionLogResponse(step.StepId, step.StepType, step.Status, step.StartedAt, step.FinishedAt, step.Error)).ToArray() };
 }

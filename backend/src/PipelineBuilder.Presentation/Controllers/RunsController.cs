@@ -31,7 +31,7 @@ public sealed class RunsController(IUseCase<StartRunInput, StartRunOutput> start
     [HttpGet("{id:guid}")]
     [Authorize(Policy = "PipelineRead")]
     public async Task<ActionResult<RunResponse>> Get(Guid id, CancellationToken ct) =>
-        Respond(await get.Handle(new(id), ct), output => RunResponse.MapFrom(output.Run));
+        Respond(await get.Handle(new(id), ct), RunResponse.MapFrom);
 
     [HttpPost("{id:guid}/cancel")]
     [Authorize(Policy = "PipelineOperator")]

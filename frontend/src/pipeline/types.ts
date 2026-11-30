@@ -45,11 +45,15 @@ export interface Analysis {
   issues: { blockId: string; message: string }[];
   schemas: { blockId: string; input: Column[]; output: Column[] }[];
 }
+export interface StepExecutionLog {
+  stepId: string; stepType: string; status: string; startedAt: string; finishedAt: string | null; error: string | null;
+}
 export interface Run {
   id: string; pipelineId: string; pipelineName?: string | null; revision: number; environment: string;
   status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Interrupted';
   rowsRead: number; rowsWritten: number; rowsRejected?: number; error: string | null; blockId: string | null;
   createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string; triggeredBy?: string | null;
+  stepLogs?: StepExecutionLog[];
 }
 export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
 export interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }

@@ -16,7 +16,13 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
         if ((entity?.Revision ?? 0) != expectedRevision) return Error.Conflict("Schedule.Revision", "Schedule changed. Reload before saving.");
         var normalized = ScheduleEntity.Normalize(alias);
         if (await db.Schedules.AnyAsync(s => s.NormalizedAlias == normalized && s.Id != id, ct)) return AliasTaken(alias);
-        if (entity is null) { entity = new ScheduleEntity { Id = id }; db.Schedules.Add(entity); }
+        if (entity is null)
+        {
+            entity = new ScheduleEntity { Id = id, LastFiredAt = DateTimeOffset.UtcNow };
+            db.Schedules.Add(entity);
+        }
+        else if (entity.CronExpression != cronExpression || entity.IsEnabled != isEnabled)
+            entity.LastFiredAt = DateTimeOffset.UtcNow;
         entity.Alias = alias;
         entity.NormalizedAlias = normalized;
         entity.CronExpression = cronExpression;
@@ -45,7 +51,10 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
     {
         await Lock(scheduleId, ct);
         if (await db.ScheduledPipelines.AnyAsync(l => l.ScheduleId == scheduleId && l.PipelineId == pipelineId && l.Environment == environment, ct)) return;
-        db.ScheduledPipelines.Add(new ScheduledPipelineEntity { ScheduleId = scheduleId, PipelineId = pipelineId, Environment = environment });
+        db.ScheduledPipelines.Add(new ScheduledPipelineEntity
+        {
+            ScheduleId = scheduleId, PipelineId = pipelineId, Environment = environment, AttachedAt = DateTimeOffset.UtcNow
+        });
         await db.SaveChangesAsync(ct);
     }
 
@@ -57,6 +66,16 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
         db.ScheduledPipelines.Remove(link);
         await db.SaveChangesAsync(ct);
         return true;
+    }
+
+    public Task LockForTrigger(Guid scheduleId, CancellationToken ct) => Lock(scheduleId, ct);
+
+    public async Task SetLastFiredAt(Guid scheduleId, DateTimeOffset occurrence, CancellationToken ct)
+    {
+        var schedule = await db.Schedules.SingleOrDefaultAsync(entry => entry.Id == scheduleId, ct);
+        if (schedule is null || occurrence <= schedule.LastFiredAt) return;
+        schedule.LastFiredAt = occurrence;
+        await db.SaveChangesAsync(ct);
     }
 
     private Task Lock(Guid scheduleId, CancellationToken ct) =>

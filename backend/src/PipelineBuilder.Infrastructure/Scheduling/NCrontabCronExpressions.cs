@@ -17,4 +17,25 @@ public sealed class NCrontabCronExpressions : ICronExpressions
         return schedule.GetNextOccurrences(start, start + SearchWindow).Take(count)
             .Select(occurrence => new DateTimeOffset(DateTime.SpecifyKind(occurrence, DateTimeKind.Utc))).ToArray();
     }
+
+    public DateTimeOffset? GetLatestOccurrence(string expression, DateTimeOffset after, DateTimeOffset through)
+    {
+        if (through <= after) return null;
+        var schedule = CrontabSchedule.TryParse(expression.Trim()) ?? throw new ArgumentException("Invalid cron expression.", nameof(expression));
+        var right = through.UtcDateTime;
+        var left = after.UtcDateTime < right - SearchWindow ? right - SearchWindow : after.UtcDateTime;
+        if (schedule.GetNextOccurrence(left) > right) return null;
+
+        while (right - left > TimeSpan.FromMinutes(1))
+        {
+            var middle = left.AddTicks((right - left).Ticks / 2);
+            if (schedule.GetNextOccurrence(middle) <= right) left = middle;
+            else right = middle;
+        }
+
+        var latest = schedule.GetNextOccurrence(left);
+        return latest <= through.UtcDateTime
+            ? new DateTimeOffset(DateTime.SpecifyKind(latest, DateTimeKind.Utc))
+            : null;
+    }
 }

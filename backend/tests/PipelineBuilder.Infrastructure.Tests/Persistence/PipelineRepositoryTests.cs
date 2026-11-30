@@ -1,8 +1,11 @@
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ErrorOr;
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Infrastructure.Persistence;
 using Shouldly;
 using Testcontainers.PostgreSql;
@@ -87,6 +90,53 @@ public sealed class PipelineRepositoryTests
 
         (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Single().TriggeredBy
             .ShouldBe("operator@example.test");
+    }
+
+    [TestMethod]
+    public async Task FailedRun_When_CompletedWithAlert_Then_CommitsStatusAndDeduplicatedOutboxRowsTogether()
+    {
+        var pipeline = await CreatePipeline("Alerted failure");
+        var queued = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        var run = await _sut.ClaimNext(_ct);
+        var alerts = new RunFailureAlertService(_db, Options.Create(new PipelineAlertOptions
+            { Recipients = "ops@example.test, OPS@example.test" }),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+                ["Email:FrontendUrl"] = "https://designer.example.test"
+            }).Build());
+        var notice = new RunFailureAlertRecord(run!.Id, pipeline.Id, pipeline.Document.Name, pipeline.Revision,
+            "test", "Manual", "csv", "The input file could not be read.");
+
+        await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
+        {
+            await _sut.Complete(run.Id, "Failed", null, notice.Error, notice.BlockId, _ct);
+            await alerts.Queue(notice, _ct);
+            await transaction.Commit(_ct);
+        }
+
+        (await new DesignerQueries(_db).GetRun(queued.Value.Id, _ct))!.Status.ShouldBe("Failed");
+        var alert = await _db.EmailOutbox.SingleAsync(item => item.DedupeKey!.StartsWith($"run-failed:{run.Id:N}"), _ct);
+        alert.Subject.ShouldContain("Alerted failure");
+        alert.Body.ShouldContain("https://designer.example.test/?page=designer&pipeline=");
+        var html = AccountEmailLayout.ToHtml(alert.Subject, alert.Body);
+        html.ShouldContain("Open pipeline");
+        html.ShouldContain("href=\"https://designer.example.test/?page=designer&amp;pipeline=");
+    }
+
+    [TestMethod]
+    public async Task RecordStepLog_When_StepCompletes_Then_UpdatesPersistedLifecycle()
+    {
+        var pipeline = await CreatePipeline("Step log");
+        var queued = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        var claimed = await _sut.ClaimNext(_ct);
+        var startedAt = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        await _sut.RecordStepLog(claimed!.Id, new("csv", "CsvStep", "Running", startedAt), _ct);
+        await _sut.RecordStepLog(claimed.Id, new("csv", "CsvStep", "Succeeded", startedAt, startedAt.AddSeconds(1)), _ct);
+
+        var logs = await new DesignerQueries(_db).GetRunStepLogs(queued.Value.Id, _ct);
+
+        logs.ShouldBe([new StepExecutionLogRecord("csv", "CsvStep", "Succeeded", startedAt, startedAt.AddSeconds(1))]);
     }
 
     [TestMethod]
@@ -259,7 +309,11 @@ public sealed class PipelineRepositoryTests
         await _db.Database.ExecuteSqlRawAsync("""
             DROP TABLE "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";
             DROP TABLE "EmailOutbox", "AuditEvents";
+            DROP TABLE "RunSteps";
             ALTER TABLE "Runs" DROP COLUMN "TriggeredBy";
+            ALTER TABLE "Schedules" DROP COLUMN "LastFiredAt";
+            ALTER TABLE "ScheduledPipelines" DROP COLUMN "AttachedAt";
+            ALTER TABLE "ManagedInputs" DROP COLUMN "RunId";
             """, _ct);
 
         await _db.Initialize(_ct);

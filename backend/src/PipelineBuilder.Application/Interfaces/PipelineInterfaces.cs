@@ -12,11 +12,12 @@ public interface IPipelineRepository
     Task<RunRecord> RecordRejected(Guid pipelineId, int revision, string environment, string trigger, string error, CancellationToken ct);
     Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct);
     Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct);
+    Task RecordStepLog(Guid runId, StepExecutionLogRecord record, CancellationToken ct);
     Task<bool> IsCancellationRequested(Guid id, CancellationToken ct);
     Task<bool> Cancel(Guid id, CancellationToken ct);
 }
 
-public sealed record ClaimedRunRecord(Guid Id, RunSnapshotRecord Snapshot);
+public sealed record ClaimedRunRecord(Guid Id, Guid PipelineId, int Revision, RunSnapshotRecord Snapshot);
 
 public interface IDesignerQueries
 {
@@ -24,6 +25,7 @@ public interface IDesignerQueries
     Task<PipelineSummaryRecord[]> GetPipelines(int skip, int take, CancellationToken ct);
     Task<int> CountPipelines(CancellationToken ct);
     Task<RunRecord?> GetRun(Guid id, CancellationToken ct);
+    Task<StepExecutionLogRecord[]> GetRunStepLogs(Guid id, CancellationToken ct);
     Task<string?> GetPipelineName(Guid id, CancellationToken ct);
     Task<RunRecord[]> GetRuns(int skip, int take, Guid? pipelineId, CancellationToken ct);
     Task<int> CountRuns(Guid? pipelineId, CancellationToken ct);
@@ -40,6 +42,8 @@ public interface IPipelineFiles
     Task<ApiSchemaDiscoveryRecord> DiscoverApi(ApiInputStep api, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct);
     Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct);
+    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
 }
 
 public sealed record ManagedInputRecord(Guid Id, string Name, Guid? PipelineId, long Size, DateTimeOffset CreatedAt, Guid? RunId);
@@ -54,6 +58,14 @@ public interface IManagedFileCatalog
     Task PublishOutputs(Guid runId, CancellationToken ct);
     Task<ManagedOutputRecord[]> ListOutputs(CancellationToken ct);
     Task<ManagedFileDownload?> GetOutput(Guid runId, string fileName, CancellationToken ct);
+}
+
+public sealed record RunFailureAlertRecord(Guid RunId, Guid PipelineId, string PipelineName, int Revision, string Environment,
+    string Trigger, string? BlockId, string Error);
+
+public interface IRunFailureAlerts
+{
+    Task Queue(RunFailureAlertRecord alert, CancellationToken ct);
 }
 
 public sealed record ApiSchemaDiscoveryRecord(ColumnRecord[] Schema, string[] DataPaths);

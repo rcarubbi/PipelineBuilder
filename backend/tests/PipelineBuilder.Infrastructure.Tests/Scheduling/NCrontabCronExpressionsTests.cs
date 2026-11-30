@@ -45,4 +45,24 @@ public sealed class NCrontabCronExpressionsTests
 
         _sut.GetNextOccurrences("0 * * * *", local, 1).Single().ShouldBe(new DateTimeOffset(2026, 11, 13, 10, 0, 0, TimeSpan.Zero));
     }
+
+    [TestMethod]
+    public void GetLatestOccurrence_When_ManyTicksWereMissed_Then_ReturnsOnlyMostRecentUtcOccurrence()
+    {
+        var after = new DateTimeOffset(2026, 11, 27, 3, 0, 0, TimeSpan.Zero);
+        var through = new DateTimeOffset(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
+
+        var latest = _sut.GetLatestOccurrence("0 2 * * *", after, through);
+
+        latest.ShouldBe(new DateTimeOffset(2026, 11, 30, 2, 0, 0, TimeSpan.Zero));
+    }
+
+    [TestMethod]
+    public void GetLatestOccurrence_When_NoOccurrenceIsDue_Then_ReturnsNull()
+    {
+        var after = new DateTimeOffset(2026, 11, 30, 2, 0, 0, TimeSpan.Zero);
+        var through = new DateTimeOffset(2026, 11, 30, 2, 30, 0, TimeSpan.Zero);
+
+        _sut.GetLatestOccurrence("0 2 * * *", after, through).ShouldBeNull();
+    }
 }

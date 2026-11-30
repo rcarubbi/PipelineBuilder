@@ -13,6 +13,8 @@ internal static class AccountEmailLayout
             action = "Activate account";
         else if (subject.Contains("reset", StringComparison.OrdinalIgnoreCase))
             action = "Reset password";
+        else if (subject.Contains("pipeline run failed", StringComparison.OrdinalIgnoreCase))
+            action = "Open pipeline";
         foreach (var line in textBody.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (line.StartsWith("If you did not request this", StringComparison.OrdinalIgnoreCase) ||

@@ -24,6 +24,11 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
         return run is null ? null : run with { PipelineName = await GetPipelineName(run.PipelineId, ct) };
     }
 
+    public async Task<StepExecutionLogRecord[]> GetRunStepLogs(Guid id, CancellationToken ct) =>
+        await db.RunSteps.AsNoTracking().Where(step => step.RunId == id).OrderBy(step => step.StartedAt)
+            .Select(step => new StepExecutionLogRecord(step.StepId, step.StepType, step.Status, step.StartedAt,
+                step.FinishedAt, step.Error)).ToArrayAsync(ct);
+
     public Task<string?> GetPipelineName(Guid id, CancellationToken ct) => db.Database.SqlQuery<string>($"""
         SELECT "Document" ->> 'name' AS "Value"
         FROM "Pipelines" WHERE "Id" = {id}

@@ -16,7 +16,7 @@ public sealed partial class TriggerScheduleJob(IServiceScopeFactory scopeFactory
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var result = await scope.ServiceProvider.GetRequiredService<IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>>()
-            .Handle(new(context.Request), ct);
+            .Handle(new(context.Request, DateTimeOffset.UtcNow), ct);
         if (result.IsError) Log.Rejected(logger, context.Request, string.Join("; ", result.Errors.Select(e => e.Description)));
         else Log.Triggered(logger, context.Request, result.Value.Queued, result.Value.Skipped, result.Value.Rejected);
     }

@@ -86,15 +86,57 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
         run.StartedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return new(run.Id, JsonSerializer.Deserialize<RunSnapshotRecord>(run.Snapshot, StoredJson.Options)!);
+        return new(run.Id, run.PipelineId, run.Revision, JsonSerializer.Deserialize<RunSnapshotRecord>(run.Snapshot, StoredJson.Options)!);
     }
 
-    public async Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct) =>
+    public async Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct)
+    {
+        var finishedAt = DateTimeOffset.UtcNow;
         await db.Runs.Where(r => r.Id == id && r.Status == "Running").ExecuteUpdateAsync(set => set
-            .SetProperty(r => r.Status, status).SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)
+            .SetProperty(r => r.Status, status).SetProperty(r => r.FinishedAt, finishedAt)
             .SetProperty(r => r.RowsRead, result == null ? 0 : result.RowsRead).SetProperty(r => r.RowsWritten, result == null ? 0 : result.RowsWritten)
             .SetProperty(r => r.RowsRejected, result == null ? 0 : result.RowsRejected)
             .SetProperty(r => r.Error, error).SetProperty(r => r.BlockId, blockId), ct);
+        var pendingSteps = db.RunSteps.Where(step => step.RunId == id && step.Status == "Running");
+        if (status == "Failed" && blockId is not null)
+        {
+            await pendingSteps.Where(step => step.StepId == blockId).ExecuteUpdateAsync(set => set
+                .SetProperty(step => step.Status, "Failed")
+                .SetProperty(step => step.FinishedAt, finishedAt)
+                .SetProperty(step => step.Error, error), ct);
+        }
+        var remainingStatus = status switch
+        {
+            "Succeeded" => "Succeeded",
+            "Cancelled" => "Cancelled",
+            _ => "Stopped"
+        };
+        await pendingSteps.ExecuteUpdateAsync(set => set
+            .SetProperty(step => step.Status, remainingStatus)
+            .SetProperty(step => step.FinishedAt, finishedAt), ct);
+    }
+
+    public async Task RecordStepLog(Guid runId, StepExecutionLogRecord record, CancellationToken ct)
+    {
+        var step = await db.RunSteps.FindAsync([runId, record.StepId], ct);
+        if (step is null)
+        {
+            db.RunSteps.Add(new RunStepEntity
+            {
+                RunId = runId, StepId = record.StepId, StepType = record.StepType, Status = record.Status,
+                StartedAt = record.StartedAt, FinishedAt = record.FinishedAt, Error = record.Error
+            });
+        }
+        else
+        {
+            step.StepType = record.StepType;
+            step.Status = record.Status;
+            step.StartedAt = record.StartedAt;
+            step.FinishedAt = record.FinishedAt;
+            step.Error = record.Error;
+        }
+        await db.SaveChangesAsync(ct);
+    }
 
     public Task<bool> IsCancellationRequested(Guid id, CancellationToken ct) => db.Runs.AsNoTracking().AnyAsync(r => r.Id == id && r.CancellationRequested, ct);
 

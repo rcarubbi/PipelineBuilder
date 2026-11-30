@@ -25,10 +25,12 @@ public sealed class ScheduleQueries(PipelineDbContext db) : IScheduleQueries
         var links = await (from link in db.ScheduledPipelines.AsNoTracking()
                            join pipeline in db.Pipelines.AsNoTracking() on link.PipelineId equals pipeline.Id
                            where ids.Contains(link.ScheduleId) && !pipeline.IsDeleted
-                           select new { link.ScheduleId, link.PipelineId, link.Environment, pipeline.Document }).ToArrayAsync(ct);
-        var byschedule = links.ToLookup(l => l.ScheduleId, l => new ScheduledPipelineRecord(l.PipelineId, PipelineName(l.Document), l.Environment));
+                           select new { link.ScheduleId, link.PipelineId, link.Environment, link.AttachedAt, pipeline.Document }).ToArrayAsync(ct);
+        var byschedule = links.ToLookup(l => l.ScheduleId, l => new ScheduledPipelineRecord(l.PipelineId,
+            PipelineName(l.Document), l.Environment, l.AttachedAt));
         return schedules.Select(s => new ScheduleRecord(s.Id, s.Alias, s.CronExpression, s.IsEnabled, s.Revision,
-            byschedule[s.Id].OrderBy(p => p.PipelineName, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Environment, StringComparer.OrdinalIgnoreCase).ToArray())).ToArray();
+            byschedule[s.Id].OrderBy(p => p.PipelineName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(p => p.Environment, StringComparer.OrdinalIgnoreCase).ToArray(), s.LastFiredAt)).ToArray();
     }
 
     private static string PipelineName(string document)

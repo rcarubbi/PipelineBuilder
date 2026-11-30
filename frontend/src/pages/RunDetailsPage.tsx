@@ -87,6 +87,15 @@ export function RunDetailsPage({ runId }: { runId: string }) {
         {(run.status === 'Failed' || run.status === 'Interrupted') &&
           <Alert role="alert" variant="destructive">{run.error || 'No failure reason was recorded.'}{run.blockId &&
             <> <span>Failing step: {failedStep || <code>{run.blockId}</code>}</span></>}</Alert>}
+        {run.stepLogs && run.stepLogs.length > 0 && <section className="run-step-logs" aria-label="Step execution log">
+          <h3>Step execution</h3>
+          <ol>{run.stepLogs.map(step => <li key={step.stepId} className={`step-log status-${step.status.toLowerCase()}`}>
+            <strong>{executionStepLabel(step.stepType)}</strong> <code>{step.stepId}</code> <span role="status">{step.status}</span>
+            <p><time dateTime={step.startedAt}>{formatDateTime(step.startedAt)}</time>
+              {step.finishedAt && <> · <time dateTime={step.finishedAt}>{formatDateTime(step.finishedAt)}</time></>}</p>
+            {step.error && <p>{step.error}</p>}
+          </li>)}</ol>
+        </section>}
         {activeStatuses.has(run.status) && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
         {outputs.length > 0 && <section className="run-output-files" aria-label="Output files">
           <h3>Output files</h3>
@@ -110,4 +119,14 @@ function stepLabel(step: Step) {
     parquet: 'Parquet output', csvOutput: 'CSV output', excelOutput: 'Excel output',
   };
   return labels[step.type];
+}
+
+function executionStepLabel(stepType: string) {
+  const labels: Record<string, string> = {
+    CsvStep: 'CSV input', ParquetInputStep: 'Parquet input', ExcelInputStep: 'Excel input', ApiInputStep: 'API input',
+    PostgresInputStep: 'PostgreSQL input', MapStep: 'Map / convert', FilterStep: 'Filter', ValidateRowsStep: 'Validate rows',
+    GroupAggregateStep: 'Group & aggregate', LookupStep: 'Lookup', ParquetStep: 'Parquet output',
+    CsvOutputStep: 'CSV output', ExcelOutputStep: 'Excel output',
+  };
+  return labels[stepType] ?? stepType;
 }

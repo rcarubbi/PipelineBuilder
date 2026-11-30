@@ -23,7 +23,8 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
 
     public async Task<ApiSchemaDiscoveryRecord> Discover(ApiInputStep api, CancellationToken ct)
     {
-        var uri = await SafeUri(api.Url, api.Id, options.Value, ct);
+        var uri = await SafeUri(api.Url, api.Id, options.Value,
+            api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
         var token = await GetToken(api, options.Value, ct);
         using var request = new HttpRequestMessage(new HttpMethod(api.Method), uri);
         if (api.Method == "POST") request.Content = new StringContent(api.Body ?? "", Encoding.UTF8, "application/json");
@@ -106,7 +107,8 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         totalTimeout.CancelAfter(TimeSpan.FromMinutes(10));
         ct = totalTimeout.Token;
-        var uri = await SafeUri(api.Url, api.Id, options.Value, ct);
+        var uri = await SafeUri(api.Url, api.Id, options.Value,
+            api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rows = 0;
         var token = await GetToken(api, options.Value, ct);
@@ -147,7 +149,8 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
                 yield return row;
             }
             if (next is null) yield break;
-            var candidate = await SafeUri(next.AbsoluteUri, api.Id, options.Value, ct);
+            var candidate = await SafeUri(next.AbsoluteUri, api.Id, options.Value,
+                api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
             if (!SameOrigin(candidate, uri))
                 throw new PipelineDataException("Pagination link changed origin; credentials were not forwarded.", api.Id);
             uri = candidate;
@@ -158,7 +161,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
     private async Task<string?> GetToken(ApiInputStep api, PipelineApiOptions options, CancellationToken ct)
     {
         if (api.Authentication != "oauth2") return null;
-        var tokenUrl = await SafeUri(Secret(api.OAuthTokenUrl), api.Id, options, ct);
+        var tokenUrl = await SafeUri(Secret(api.OAuthTokenUrl), api.Id, options, hasCredentials: true, ct: ct);
         var clientId = Secret(api.ClientId);
         var clientSecret = Secret(api.ClientSecret);
         if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
@@ -215,12 +218,22 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         }
     }
 
-    private static async Task<Uri> SafeUri(string? value, string blockId, PipelineApiOptions options, CancellationToken ct)
+    private static async Task<Uri> SafeUri(string? value, string blockId, PipelineApiOptions options,
+        bool hasCredentials, CancellationToken ct)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
             uri.UserInfo.Length > 0)
             throw new PipelineDataException("API URL must be a public HTTP or HTTPS destination without embedded credentials.", blockId);
-        if (ApiInputHttpClientRegistration.IsAllowedHost(uri.Host, options)) return uri;
+        var isAllowlisted = ApiInputHttpClientRegistration.IsAllowedHost(uri.Host, options);
+        if (uri.Scheme == "http")
+        {
+            if (hasCredentials)
+                throw new PipelineDataException("API credentials and custom headers require HTTPS.", blockId);
+            if (!isAllowlisted)
+                throw new PipelineDataException("HTTP API destinations must be explicitly allowlisted.", blockId);
+            return uri;
+        }
+        if (isAllowlisted) return uri;
         var addresses = IPAddress.TryParse(uri.Host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(uri.DnsSafeHost, ct);
         if (addresses.Length == 0 || addresses.Any(ApiInputHttpClientRegistration.IsPrivate))
             throw new PipelineDataException("API destination resolves to a private or local network address; configure PipelineApi__AllowedHosts to permit it explicitly.", blockId);

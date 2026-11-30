@@ -207,6 +207,10 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("DedupeKey")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("LastError")
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
@@ -233,6 +237,9 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("SentAt", "NextAttemptAt");
+
+                    b.HasIndex("DedupeKey")
+                        .IsUnique();
 
                     b.ToTable("EmailOutbox", (string)null);
                 });
@@ -405,6 +412,37 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.ToTable("Runs", (string)null);
                 });
 
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.RunStepEntity", b =>
+                {
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StepId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Error")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("StepType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("RunId", "StepId");
+
+                    b.ToTable("RunSteps", (string)null);
+                });
+
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ScheduleEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -421,6 +459,11 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
 
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("LastFiredAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
                     b.Property<string>("NormalizedAlias")
                         .IsRequired()
@@ -439,6 +482,11 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ScheduledPipelineEntity", b =>
                 {
+                    b.Property<DateTimeOffset>("AttachedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
                     b.Property<Guid>("ScheduleId")
                         .HasColumnType("uuid");
 
@@ -512,6 +560,15 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("PipelineId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.RunStepEntity", b =>
+                {
+                    b.HasOne("PipelineBuilder.Infrastructure.Persistence.RunEntity", null)
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

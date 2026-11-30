@@ -84,6 +84,8 @@ public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string En
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables,
     string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null);
 public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten, long RowsRejected = 0);
+public sealed record StepExecutionLogRecord(string StepId, string StepType, string Status, DateTimeOffset StartedAt,
+    DateTimeOffset? FinishedAt = null, string? Error = null);
 
 public static class RunTriggers
 {

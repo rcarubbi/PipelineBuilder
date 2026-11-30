@@ -184,8 +184,10 @@ public sealed class ScheduleRepositoryTests
         await _db.Database.ExecuteSqlRawAsync("""
             DROP TABLE IF EXISTS "ScheduledPipelines";
             DROP TABLE IF EXISTS "Schedules";
+            DROP TABLE IF EXISTS "RunSteps";
             ALTER TABLE "Runs" DROP COLUMN IF EXISTS "Trigger";
             ALTER TABLE "Runs" DROP COLUMN IF EXISTS "TriggeredBy";
+            ALTER TABLE "ManagedInputs" DROP COLUMN IF EXISTS "RunId";
             DROP TABLE IF EXISTS "AuditEvents";
             DROP TABLE IF EXISTS "EmailOutbox";
             DROP TABLE IF EXISTS "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";

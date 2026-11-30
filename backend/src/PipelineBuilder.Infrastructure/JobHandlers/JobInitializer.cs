@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.UseCases.Schedules;
+using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Persistence;
 using TickerQ.Utilities.Interfaces.Managers;
 using TickerQ.Utilities.Interfaces;
@@ -27,6 +28,11 @@ public sealed class JobInitializer(IServiceScopeFactory scopeFactory) : IHostedS
         await db.Runs.Where(r => r.Status == "Running").ExecuteUpdateAsync(set => set
             .SetProperty(r => r.Status, "Interrupted").SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)
             .SetProperty(r => r.Error, "The process stopped during execution; check output before starting another run."), ct);
+        await db.RunSteps.Where(step => step.Status == "Running" &&
+                db.Runs.Any(run => run.Id == step.RunId && run.Status == "Interrupted"))
+            .ExecuteUpdateAsync(set => set.SetProperty(step => step.Status, "Interrupted")
+                .SetProperty(step => step.FinishedAt, DateTimeOffset.UtcNow)
+                .SetProperty(step => step.Error, "The process stopped before this step completed."), ct);
         TickerQInstanceFactory.Initialize();
         var scheduled = await scope.ServiceProvider.GetRequiredService<ITimeTickerManager<TimeTicker>>().AddAsync(new TimeTicker
         {
@@ -38,6 +44,12 @@ public sealed class JobInitializer(IServiceScopeFactory scopeFactory) : IHostedS
         // TickerQ storage is in-memory: rebuild cron registrations from persisted schedules. Missed occurrences are not replayed.
         var synced = await scope.ServiceProvider.GetRequiredService<IUseCase<SyncScheduleTriggersInput, SyncScheduleTriggersOutput>>().Handle(new(), ct);
         if (synced.IsError) throw new InvalidOperationException($"Could not restore schedules: {synced.FirstError.Description}");
+        var scheduleQueries = scope.ServiceProvider.GetRequiredService<IScheduleQueries>();
+        var triggerSchedule = scope.ServiceProvider.GetRequiredService<IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>>();
+        var now = DateTimeOffset.UtcNow;
+        foreach (var schedule in await scheduleQueries.GetSchedules(ct))
+            if (schedule.IsActive)
+                await triggerSchedule.Handle(new(schedule.Id, now), ct);
     }
 
     public async Task StopAsync(CancellationToken ct)

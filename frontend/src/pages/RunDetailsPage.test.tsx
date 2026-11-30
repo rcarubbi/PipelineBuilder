@@ -33,6 +33,22 @@ it('shows the exact failed attempt and its failing step', async () => {
   expect(api.getRun).toHaveBeenCalledWith('run-1');
 });
 
+it('shows persisted step execution status and timing', async () => {
+  vi.mocked(api.getRun).mockResolvedValue({
+    ...queued,
+    status: 'Failed',
+    stepLogs: [{
+      stepId: 'input-1', stepType: 'CsvStep', status: 'Succeeded',
+      startedAt: '2026-11-20T10:00:00Z', finishedAt: '2026-11-20T10:00:01Z', error: null,
+    }],
+  });
+
+  render(<RunDetailsPage runId="run-1" />);
+
+  expect(await screen.findByRole('region', { name: 'Step execution log' })).toHaveTextContent('CSV input');
+  expect(screen.getByRole('region', { name: 'Step execution log' })).toHaveTextContent('Succeeded');
+});
+
 it('requests cancellation and reflects the persisted terminal status', async () => {
   vi.mocked(api.getRun).mockResolvedValueOnce(queued).mockResolvedValueOnce({ ...queued, status: 'Cancelled' });
   vi.mocked(api.cancel).mockResolvedValue({ cancellationRequested: true });

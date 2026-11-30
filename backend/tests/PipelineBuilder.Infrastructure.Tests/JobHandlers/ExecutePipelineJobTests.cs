@@ -172,7 +172,8 @@ public sealed class ExecutePipelineJobTests
         TickerHelper.ReadTickerRequest<Guid>(ticker.Request).ShouldBe(scheduleId);
 
         await using (var scope = _app.Services.CreateAsyncScope())
-            (await scope.ServiceProvider.GetRequiredService<IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>>().Handle(new(scheduleId), _timeout.Token)).Value.Queued.ShouldBe(1);
+            (await scope.ServiceProvider.GetRequiredService<IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>>()
+                .Handle(new(scheduleId, DateTimeOffset.UtcNow.AddMinutes(2)), _timeout.Token)).Value.Queued.ShouldBe(1);
         var run = (await WaitForRuns(1)).Single();
         run.Trigger.ShouldBe($"Scheduled: {alias}");
         run.Status.ShouldBe("Succeeded");

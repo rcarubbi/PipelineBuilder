@@ -16,6 +16,8 @@ internal sealed class LocalAccountService(
     RoleManager<IdentityRole<Guid>> roles,
     IConfiguration configuration) : IAccountService
 {
+    private const int AdministratorMembershipLockId = 34983271;
+
     public async Task<AccountSession?> SignIn(string email, string password, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -112,6 +114,7 @@ internal sealed class LocalAccountService(
         if (!PipelineRoles.All.Contains(role, StringComparer.Ordinal))
             return Error.Validation("Account.Role", "Choose a supported role.");
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (role == PipelineRoles.Admin) await LockAdministratorMembership(ct);
         foreach (var requiredRole in PipelineRoles.All)
             if (!await roles.RoleExistsAsync(requiredRole))
             {
@@ -138,6 +141,8 @@ internal sealed class LocalAccountService(
         if (userId == currentUserId)
             return Error.Conflict("Account.DeleteSelf", "You cannot delete your own account.");
 
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockAdministratorMembership(ct);
         var user = await users.FindByIdAsync(userId.ToString());
         if (user is null) return Error.NotFound("Account.NotFound", "Account was not found.");
 
@@ -146,15 +151,16 @@ internal sealed class LocalAccountService(
             return Error.Conflict("Account.LastAdministrator", "The last administrator account cannot be deleted.");
 
         var result = await users.DeleteAsync(user);
-        return result.Succeeded
-            ? true
-            : result.Errors.Select(error => Error.Failure("Account.Delete", error.Description)).ToList();
+        if (!result.Succeeded)
+            return result.Errors.Select(error => Error.Failure("Account.Delete", error.Description)).ToList();
+        await transaction.CommitAsync(ct);
+        return true;
     }
 
     public async Task<ErrorOr<AccountRecord>> CreateInitialAdmin(string email, string password, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock({0})", [34983271], ct);
+        await LockAdministratorMembership(ct);
         if (await users.Users.AnyAsync(ct))
             return Error.Conflict("Account.InitialAdminExists", "An account already exists. Sign in as an administrator to create more users.");
 
@@ -182,6 +188,9 @@ internal sealed class LocalAccountService(
 
     private async Task<AccountRecord> Map(PipelineUser user) =>
         new(user.Id, user.Email ?? "", (await users.GetRolesAsync(user)).ToArray(), user.LockoutEnd, user.EmailConfirmed);
+
+    private Task LockAdministratorMembership(CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock({0})", [AdministratorMembershipLockId], ct);
 
     private async Task<bool> QueueEmailConfirmation(PipelineUser user, CancellationToken ct)
     {

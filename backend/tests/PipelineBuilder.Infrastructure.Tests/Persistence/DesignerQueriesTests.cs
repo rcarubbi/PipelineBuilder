@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -125,7 +126,9 @@ public sealed class DesignerQueriesTests
                 await transaction.Commit(_ct);
             }
 
-            await new ExecuteNextRunCommand(repository, files, new ManagedFileCatalog(_db, paths), NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
+            await new ExecuteNextRunCommand(repository, _sut, files, new ManagedFileCatalog(_db, paths), new UnitOfWork(_db),
+                new RunFailureAlertService(_db, Options.Create(new PipelineAlertOptions()), new ConfigurationBuilder().Build()),
+                NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
 
             var logged = (await _sut.GetRuns(0, 25, null, _ct)).Single();
             logged.Id.ShouldBe(runId);
@@ -134,6 +137,9 @@ public sealed class DesignerQueriesTests
             (await File.ReadAllTextAsync(existing, _ct)).ShouldBe("preserve existing file");
             var published = Path.Combine(root, "output", "runs", runId.ToString("N"), "existing.parquet");
             File.Exists(published).ShouldBeTrue();
+            var download = await new ManagedFileCatalog(_db, paths).GetOutput(runId, "existing.parquet", _ct);
+            download.ShouldNotBeNull();
+            (download ?? throw new AssertFailedException("Published output is missing.")).Path.ShouldBe(published);
         }
         finally { Directory.Delete(root, true); }
     }

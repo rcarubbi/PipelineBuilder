@@ -1,0 +1,108 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Moq;
+using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.UseCases.Runs;
+using Shouldly;
+
+namespace PipelineBuilder.Application.Tests.UseCases.Runs;
+
+[TestClass]
+public sealed class ExecuteNextRunCommandTests
+{
+    private readonly Mock<IPipelineRepository> _repository = new();
+    private readonly Mock<IDesignerQueries> _queries = new();
+    private readonly Mock<IPipelineFiles> _files = new();
+    private readonly Mock<IManagedFileCatalog> _catalog = new();
+    private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<ICommandTransaction> _transaction = new();
+    private readonly Mock<IRunFailureAlerts> _failureAlerts = new();
+    private ExecuteNextRunCommand _sut = null!;
+    private ClaimedRunRecord _run = null!;
+    private readonly CancellationToken _ct = new CancellationTokenSource().Token;
+
+    public ExecuteNextRunCommandTests() => CreateSut();
+
+    private void CreateSut()
+    {
+        _repository.Reset(); _queries.Reset(); _files.Reset(); _catalog.Reset(); _unitOfWork.Reset(); _transaction.Reset(); _failureAlerts.Reset();
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
+            new CsvOutputRecord("output", "output.csv")
+        ]);
+        _run = new ClaimedRunRecord(Guid.NewGuid(), Guid.NewGuid(), 2,
+            new RunSnapshotRecord(definition, "test", new(), "1"));
+        _queries.Setup(queries => queries.GetPipelineName(_run.PipelineId, _ct)).ReturnsAsync("Customers");
+        _repository.Setup(repository => repository.ClaimNext(_ct)).ReturnsAsync(_run);
+        _repository.Setup(repository => repository.IsCancellationRequested(_run.Id, _ct)).ReturnsAsync(false);
+        _repository.Setup(repository => repository.RecordStepLog(_run.Id, It.IsAny<StepExecutionLogRecord>(), _ct))
+            .Returns(Task.CompletedTask);
+        _repository.Setup(repository => repository.Complete(_run.Id, It.IsAny<string>(),
+            It.IsAny<ExecutionResultRecord?>(), It.IsAny<string?>(), It.IsAny<string?>(), _ct)).Returns(Task.CompletedTask);
+        _files.Setup(files => files.Execute(_run.Id, definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+            It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ReturnsAsync(new ExecutionResultRecord(4, 4));
+        _catalog.Setup(catalog => catalog.PublishOutputs(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _unitOfWork.Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
+        _transaction.Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
+        _transaction.Setup(transaction => transaction.DisposeAsync()).Returns(ValueTask.CompletedTask);
+        _failureAlerts.Setup(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct)).Returns(Task.CompletedTask);
+        _sut = new(_repository.Object, _queries.Object, _files.Object, _catalog.Object, _unitOfWork.Object, _failureAlerts.Object,
+            NullLogger<ExecuteNextRunCommand>.Instance);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenRunSucceeds_ThenPublishesOutputsAndCompletesWithoutAlert()
+    {
+        var sequence = new MockSequence();
+        _unitOfWork.InSequence(sequence).Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
+        _catalog.InSequence(sequence).Setup(catalog => catalog.PublishOutputs(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Succeeded",
+            It.IsAny<ExecutionResultRecord?>(), null, null, _ct)).Returns(Task.CompletedTask);
+        _transaction.InSequence(sequence).Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
+
+        var result = await _sut.Handle(new(), _ct);
+
+        result.Value.Executed.ShouldBeTrue();
+        _catalog.Verify(catalog => catalog.PublishOutputs(_run.Id, _ct), Times.Once);
+        _repository.Verify(repository => repository.Complete(_run.Id, "Succeeded", It.IsAny<ExecutionResultRecord>(),
+            null, null, _ct), Times.Once);
+        _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
+        _transaction.Verify(transaction => transaction.Commit(_ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenPipelineFails_ThenCommitsFailureAndAlertTogether()
+    {
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
+        var sequence = new MockSequence();
+        _unitOfWork.InSequence(sequence).Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
+        _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Failed", null, "Input failed.", "input", _ct))
+            .Returns(Task.CompletedTask);
+        _failureAlerts.InSequence(sequence).Setup(alerts => alerts.Queue(
+                new RunFailureAlertRecord(_run.Id, _run.PipelineId, "Customers", _run.Revision, "test", RunTriggers.Manual,
+                    "input", "Input failed."), _ct))
+            .Returns(Task.CompletedTask);
+        _transaction.InSequence(sequence).Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
+
+        await _sut.Handle(new(), _ct);
+
+        _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenRunIsCancelled_ThenDoesNotQueueFailureAlert()
+    {
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ThrowsAsync(new OperationCanceledException("Run cancelled."));
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.Complete(_run.Id, "Cancelled", null, null, null, _ct), Times.Once);
+        _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
+    }
+}

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Identity;
+using System.ComponentModel.DataAnnotations;
 using System.Net.Sockets;
 using TickerQ.Dashboard.DependencyInjection;
 using Npgsql;
@@ -45,6 +46,12 @@ public static class DependencyInjection
         }));
         services.AddOptions<PipelineFileOptions>().BindConfiguration("Files").ValidateDataAnnotations().ValidateOnStart();
         services.AddOptions<PipelineWorkerOptions>().BindConfiguration("PipelineWorker").ValidateDataAnnotations().ValidateOnStart();
+        services.AddOptions<PipelineAlertOptions>().BindConfiguration("PipelineAlerts")
+            .Validate(options => string.IsNullOrWhiteSpace(options.Recipients) ||
+                options.Recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .All(recipient => new EmailAddressAttribute().IsValid(recipient)),
+                "PipelineAlerts:Recipients must contain comma-separated email addresses.")
+            .ValidateOnStart();
         services.AddPipelineApiClient();
         services.AddSingleton<ServerPaths>();
         services.AddScoped<IPipelineFiles>(provider => new PipelineFiles(provider.GetRequiredService<ServerPaths>(),
@@ -66,6 +73,7 @@ public static class DependencyInjection
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         }).AddRoles<IdentityRole<Guid>>().AddEntityFrameworkStores<PipelineDbContext>().AddSignInManager().AddDefaultTokenProviders();
         services.AddScoped<IAccountService, LocalAccountService>();
+        services.AddScoped<IRunFailureAlerts, RunFailureAlertService>();
         services.AddScoped<IAuditLogService, AuditLogService>();
         services.AddScoped<IPipelineRepository, PipelineRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();

@@ -17,6 +17,10 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   `Email:Username` and `Email:Password`. SMTP TLS defaults on outside
   Development. The operator fallback remains
   `dotnet run --project backend/src/PipelineBuilder.Presentation -- --reset-password`.
+- Configure `PipelineAlerts:Recipients` as a comma-separated list to receive
+  email when a run has status `Failed`. Cancelled and interrupted runs do not
+  generate alerts. Delivery uses the same SMTP settings and durable outbox as
+  account email.
 - In Development, Swagger is available at `/swagger`. Use **Authorize** with
   local account email as username and the account password; requests authenticate
   using HTTP Basic. In JWT mode, use Bearer authorization.
@@ -28,6 +32,9 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   `Files:OutputRoot`, `PipelineApi:AllowedHosts`, and
   `PipelinePostgres:AllowedHosts` using the deployment secret/configuration
   system. Do not reuse the local compose password.
+- Credentialed API requests and OAuth token exchanges require HTTPS. HTTP is
+  limited to explicitly allowlisted hosts and requests without custom headers
+  or authentication.
 - Keep one API/worker instance per database. Readiness must pass before
   accepting work: `GET /health/ready`.
 - Restrict access to output directories and exported JSON. Pipeline JSON and
@@ -90,7 +97,8 @@ database before declaring the backup usable.
    failed or interrupted run. Check output files first: filesystem publication
    and the database status update are not one atomic operation.
 3. For an API/worker restart, confirm interrupted executions and scheduled
-   registrations after startup. Missed schedule ticks are not replayed.
+   registrations after startup. Catch-up queues at most the latest missed UTC
+   occurrence per active schedule; older missed occurrences are coalesced.
 4. Escalate suspected credential exposure: restrict access to exported files
    and backups, rotate affected external credentials, and follow incident
    response policy.

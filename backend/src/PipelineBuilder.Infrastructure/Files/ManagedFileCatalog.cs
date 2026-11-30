@@ -39,7 +39,9 @@ public sealed class ManagedFileCatalog(PipelineDbContext db, ServerPaths paths) 
     {
         var file = await db.ManagedInputs.AsNoTracking().SingleOrDefaultAsync(entry => entry.Id == id, ct);
         if (file is null) return null;
-        var path = paths.ManagedInput(file.Id, Path.GetExtension(file.Name), file.PipelineId);
+        var inputPath = paths.ManagedInput(file.Id, Path.GetExtension(file.Name), file.PipelineId);
+        var path = file.RunId is { } runId ? paths.ManagedOutput(runId, file.Name) : inputPath;
+        if (file.RunId.HasValue && !System.IO.File.Exists(path)) path = inputPath;
         return System.IO.File.Exists(path) ? new(path, file.Name) : null;
     }
 
@@ -47,13 +49,10 @@ public sealed class ManagedFileCatalog(PipelineDbContext db, ServerPaths paths) 
     {
         var file = await db.ManagedInputs.SingleOrDefaultAsync(entry => entry.Id == id, ct);
         if (file is null) return false;
-        var path = paths.ManagedInput(file.Id, Path.GetExtension(file.Name), file.PipelineId);
-        if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
-        if (file.RunId.HasValue)
-        {
-            var runOutput = Path.Combine(paths.OutputDirectory, file.RunId.Value.ToString("N"), file.Name);
-            if (System.IO.File.Exists(runOutput)) System.IO.File.Delete(runOutput);
-        }
+        var inputPath = paths.ManagedInput(file.Id, Path.GetExtension(file.Name), file.PipelineId);
+        var outputPath = file.RunId is { } runId ? paths.ManagedOutput(runId, file.Name) : null;
+        if (System.IO.File.Exists(inputPath)) System.IO.File.Delete(inputPath);
+        if (outputPath is not null && System.IO.File.Exists(outputPath)) System.IO.File.Delete(outputPath);
         db.ManagedInputs.Remove(file);
         await db.SaveChangesAsync(ct);
         return true;
@@ -68,14 +67,11 @@ public sealed class ManagedFileCatalog(PipelineDbContext db, ServerPaths paths) 
         foreach (var source in Directory.EnumerateFiles(sourceDirectory))
         {
             ct.ThrowIfCancellationRequested();
-            var id = Guid.NewGuid();
             var name = Path.GetFileName(source);
-            var destination = paths.ManagedInput(id, Path.GetExtension(name), run.PipelineId);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            System.IO.File.Copy(source, destination);
+            if (await db.ManagedInputs.AnyAsync(file => file.RunId == runId && file.Name == name, ct)) continue;
             db.ManagedInputs.Add(new ManagedInputEntity {
-                Id = id, PipelineId = run.PipelineId, RunId = runId, Name = name,
-                Size = new FileInfo(destination).Length, CreatedAt = run.FinishedAt ?? DateTimeOffset.UtcNow
+                Id = Guid.NewGuid(), PipelineId = run.PipelineId, RunId = runId, Name = name,
+                Size = new FileInfo(source).Length, CreatedAt = DateTimeOffset.UtcNow
             });
         }
         await db.SaveChangesAsync(ct);

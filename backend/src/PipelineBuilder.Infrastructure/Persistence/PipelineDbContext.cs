@@ -12,6 +12,7 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
 {
     public DbSet<PipelineEntity> Pipelines => Set<PipelineEntity>();
     public DbSet<RunEntity> Runs => Set<RunEntity>();
+    internal DbSet<RunStepEntity> RunSteps => Set<RunStepEntity>();
     internal DbSet<ScheduleEntity> Schedules => Set<ScheduleEntity>();
     internal DbSet<ScheduledPipelineEntity> ScheduledPipelines => Set<ScheduledPipelineEntity>();
     internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
@@ -34,14 +35,20 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         run.Property(r => r.RowsRejected).HasDefaultValue(0L);
         run.HasIndex(r => new { r.Status, r.CreatedAt });
         run.HasOne<PipelineEntity>().WithMany().HasForeignKey(r => r.PipelineId).OnDelete(DeleteBehavior.Restrict);
+        var runStep = modelBuilder.Entity<RunStepEntity>();
+        runStep.ToTable("RunSteps");
+        runStep.HasKey(step => new { step.RunId, step.StepId });
+        runStep.HasOne<RunEntity>().WithMany().HasForeignKey(step => step.RunId).OnDelete(DeleteBehavior.Cascade);
         var schedule = modelBuilder.Entity<ScheduleEntity>();
         schedule.ToTable("Schedules");
         schedule.HasKey(s => s.Id);
         schedule.HasIndex(s => s.NormalizedAlias).IsUnique();
+        schedule.Property(s => s.LastFiredAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         var link = modelBuilder.Entity<ScheduledPipelineEntity>();
         link.ToTable("ScheduledPipelines");
         link.HasKey(l => new { l.ScheduleId, l.PipelineId, l.Environment });
         link.HasIndex(l => l.PipelineId);
+        link.Property(l => l.AttachedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
         link.HasOne<ScheduleEntity>().WithMany().HasForeignKey(l => l.ScheduleId).OnDelete(DeleteBehavior.Restrict);
         link.HasOne<PipelineEntity>().WithMany().HasForeignKey(l => l.PipelineId).OnDelete(DeleteBehavior.Restrict);
         var audit = modelBuilder.Entity<AuditEventEntity>();
@@ -52,6 +59,8 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         email.ToTable("EmailOutbox");
         email.HasKey(entry => entry.Id);
         email.HasIndex(entry => new { entry.SentAt, entry.NextAttemptAt });
+        email.Property(entry => entry.DedupeKey).HasMaxLength(500);
+        email.HasIndex(entry => entry.DedupeKey).IsUnique();
         email.Property(entry => entry.To).HasMaxLength(320);
         email.Property(entry => entry.Subject).HasMaxLength(998);
         email.Property(entry => entry.LastError).HasMaxLength(2000);
@@ -98,6 +107,19 @@ internal sealed class EmailOutboxEntity
     public DateTimeOffset? LockedUntil { get; set; }
     public int AttemptCount { get; set; }
     public string? LastError { get; set; }
+    public string? DedupeKey { get; set; }
+}
+
+internal sealed class RunStepEntity
+{
+    public Guid RunId { get; set; }
+    public string StepId { get; set; } = "";
+    public string StepType { get; set; } = "";
+    public string Status { get; set; } = "";
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset? FinishedAt { get; set; }
+    public string? Error { get; set; }
+    public StepExecutionLogRecord MapTo() => new(StepId, StepType, Status, StartedAt, FinishedAt, Error);
 }
 
 public sealed class PipelineEntity
@@ -140,6 +162,7 @@ internal sealed class ScheduleEntity
     public string CronExpression { get; set; } = "";
     public bool IsEnabled { get; set; }
     public int Revision { get; set; }
+    public DateTimeOffset LastFiredAt { get; set; }
     public static string Normalize(string alias) => alias.Trim().ToUpperInvariant();
 }
 
@@ -148,6 +171,7 @@ internal sealed class ScheduledPipelineEntity
     public Guid ScheduleId { get; set; }
     public Guid PipelineId { get; set; }
     public string Environment { get; set; } = "";
+    public DateTimeOffset AttachedAt { get; set; }
 }
 
 internal static class StoredJson

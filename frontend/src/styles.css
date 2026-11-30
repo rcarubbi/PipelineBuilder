@@ -439,6 +439,12 @@ label { color: #314f50; font-weight: 600; }
 .run-details dt { margin-bottom: .25rem; color: #526a66; font-size: .82rem; font-weight: 700; }
 .run-details dd { margin: 0; overflow-wrap: anywhere; color: #18363a; }
 .run-details dd small { display: block; margin-top: .25rem; }
+.run-step-logs { margin: 1.5rem 0; }
+.run-step-logs ol { display: grid; gap: .75rem; padding: 0; list-style: none; }
+.run-step-logs li { padding: .85rem 1rem; border-left: 3px solid #087e83; background: #f1f4ee; }
+.run-step-logs li.status-failed { border-color: #a43f32; }
+.run-step-logs li.status-succeeded { border-color: #33734f; }
+.run-step-logs li p { margin: .35rem 0 0; overflow-wrap: anywhere; color: #526a66; }
 .run-detail-link { display: inline-flex; align-items: center; gap: .45rem; font-weight: 700; }
 .audit-technical { display: block; margin-top: .25rem; color: #526a66; font-size: .78rem; }
 .audit-url { display: block; max-width: 28rem; overflow-wrap: anywhere; }
@@ -864,6 +870,8 @@ legend { color: #526a66; }
 :root[data-theme="dark"] .schedule-preview { border-color: #78683b; background: #302d22; color: #eee0b5; }
 :root[data-theme="dark"] .ui-dialog-content { border-color: #304641; background: #192623; color: #e5eee9; }
 :root[data-theme="dark"] .run-detail-overview { border-color: #304641; background: #192623; color: #e5eee9; }
+:root[data-theme="dark"] .run-step-logs li { background: #192623; }
+:root[data-theme="dark"] .run-step-logs li p { color: #b5c9c1; }
 :root[data-theme="dark"] .run-detail-heading h3, :root[data-theme="dark"] .run-details dd { color: #e5eee9; }
 :root[data-theme="dark"] .run-detail-heading .eyebrow, :root[data-theme="dark"] .run-details dt,
 :root[data-theme="dark"] .audit-technical { color: #b5c9c1; }

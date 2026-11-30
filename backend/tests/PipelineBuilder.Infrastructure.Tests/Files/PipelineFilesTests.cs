@@ -59,7 +59,7 @@ public sealed class PipelineFilesTests
         var inputId = Guid.NewGuid();
         var runId = Guid.NewGuid();
 
-        paths.Input($"managed:{inputId:N}.csv").ShouldBe(Path.Combine(_root, "input", "managed", $"{inputId:N}.csv"));
+        paths.Input($"managed:shared:{inputId:N}.csv").ShouldBe(Path.Combine(_root, "input", "managed", "shared", $"{inputId:N}.csv"));
         paths.ManagedOutput(runId, "../result.csv").ShouldBe(Path.Combine(_root, "output", "runs", runId.ToString("N"), "result.csv"));
     }
 
@@ -109,6 +109,21 @@ public sealed class PipelineFilesTests
         string?[] names = new string?[2];
         await group.ReadAsync(parquet.Schema.DataFields[1], names, cancellationToken: _ct);
         names.ShouldBe(["Ana", "Lee, Jo"]);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ValidCsv_Then_PersistsEachStepLifecycle()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n", _ct);
+        List<StepExecutionLogRecord> logs = [];
+
+        await _sut.Execute(Guid.NewGuid(), Definition(), _ => Task.FromResult(false),
+            (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct);
+
+        logs.Where(log => log.Status == "Succeeded").Select(log => log.StepId)
+            .ShouldBe(["csv", "map", "filter", "out"]);
+        logs.ShouldContain(log => log.StepId == "csv" && log.Status == "Running" && log.FinishedAt == null);
+        logs.ShouldAllBe(log => log.StartedAt != default);
     }
 
     [TestMethod]

@@ -15,10 +15,10 @@ namespace PipelineBuilder.Infrastructure.Tests.Files;
 [TestClass]
 public sealed class PipelineApiClientTests
 {
-    private static ServiceProvider CreateServices()
+    private static ServiceProvider CreateServices(string allowedHosts = "127.0.0.1")
     {
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["PipelineApi:AllowedHosts"] = "127.0.0.1" })
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["PipelineApi:AllowedHosts"] = allowedHosts })
             .Build();
         var services = new ServiceCollection();
         services.AddLogging();
@@ -28,13 +28,11 @@ public sealed class PipelineApiClientTests
     }
 
     [TestMethod]
-    public async Task Discover_WhenTransientFailureThenAnonymousCall_ThenRetriesAndDoesNotReuseCredentials()
+    public async Task Discover_WhenTransientFailureThenAnonymousCall_ThenRetriesAllowlistedHttp()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var previousSecret = Environment.GetEnvironmentVariable("PIPELINE_BUILDER_TEST_API_TOKEN");
-        Environment.SetEnvironmentVariable("PIPELINE_BUILDER_TEST_API_TOKEN", "test-token");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var observed = new List<ObservedRequest>();
         var server = Task.Run(async () =>
@@ -57,24 +55,88 @@ public sealed class PipelineApiClientTests
             using var services = CreateServices();
             var client = services.GetRequiredService<PipelineApiClient>();
             var url = $"http://127.0.0.1:{port}/items";
-            var authenticated = new ApiInputStep("api", url, [], "items", Authentication: "bearer",
-                Token: "${secret.PIPELINE_BUILDER_TEST_API_TOKEN}", Headers: new() { ["X-Source"] = "pipeline" });
 
-            (await client.Discover(authenticated, timeout.Token)).Schema.Single().Name.ShouldBe("id");
+            (await client.Discover(new ApiInputStep("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
             (await client.Discover(new ApiInputStep("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
             await server;
 
             observed.Count.ShouldBe(3);
-            observed.Take(2).ShouldAllBe(request => request.Headers["Authorization"] == "Bearer test-token");
-            observed.Take(2).ShouldAllBe(request => request.Headers["X-Source"] == "pipeline");
-            observed[2].Headers.ContainsKey("Authorization").ShouldBeFalse();
-            observed[2].Headers.ContainsKey("X-Source").ShouldBeFalse();
+            observed.ShouldAllBe(request => !request.Headers.ContainsKey("Authorization"));
+            observed.ShouldAllBe(request => !request.Headers.ContainsKey("X-Source"));
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PIPELINE_BUILDER_TEST_API_TOKEN", previousSecret);
             listener.Stop();
         }
+    }
+
+    [TestMethod]
+    public async Task Discover_WhenHttpApiRequestHasAuthentication_ThenRejectsBeforeSending()
+    {
+        using var services = CreateServices();
+        var client = services.GetRequiredService<PipelineApiClient>();
+        var api = new ApiInputStep("api", "http://127.0.0.1/items", [], "items",
+            Authentication: "bearer", Token: "${secret.API_TOKEN}");
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
+
+        error.Message.ShouldBe("API credentials and custom headers require HTTPS.");
+    }
+
+    [TestMethod]
+    public async Task Discover_WhenHttpApiRequestHasCustomHeaders_ThenRejectsBeforeSending()
+    {
+        using var services = CreateServices();
+        var client = services.GetRequiredService<PipelineApiClient>();
+        var api = new ApiInputStep("api", "http://127.0.0.1/items", [], "items",
+            Headers: new() { ["X-Source"] = "pipeline" });
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
+
+        error.Message.ShouldBe("API credentials and custom headers require HTTPS.");
+    }
+
+    [TestMethod]
+    public async Task Discover_WhenAnonymousHttpHostIsNotAllowlisted_ThenRejectsBeforeSending()
+    {
+        using var services = CreateServices();
+        var client = services.GetRequiredService<PipelineApiClient>();
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() =>
+            client.Discover(new ApiInputStep("api", "http://api.test/items", [], "items"), CancellationToken.None));
+
+        error.Message.ShouldBe("HTTP API destinations must be explicitly allowlisted.");
+    }
+
+    [TestMethod]
+    public async Task Discover_WhenOAuthTokenUrlUsesHttp_ThenRejectsBeforeSendingCredentials()
+    {
+        using var services = CreateServices("127.0.0.1,api.test");
+        var client = services.GetRequiredService<PipelineApiClient>();
+        var api = new ApiInputStep("api", "https://api.test/items", [], "items", Authentication: "oauth2",
+            OAuthTokenUrl: "http://127.0.0.1/token", ClientId: "client", ClientSecret: "${secret.API_SECRET}");
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
+
+        error.Message.ShouldBe("API credentials and custom headers require HTTPS.");
+    }
+
+    [TestMethod]
+    public async Task AuthenticationHandler_WhenAuthIsRequestScoped_ThenDoesNotLeakItToFollowingRequest()
+    {
+        var capture = new CaptureHandler();
+        using var client = new HttpClient(new ApiRequestAuthenticationHandler { InnerHandler = capture });
+        using var authenticated = new HttpRequestMessage(HttpMethod.Get, "https://api.test/items");
+        authenticated.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext("api", "bearer", null, null,
+            "test-token", null, null, new() { ["X-Source"] = "pipeline" }));
+
+        using (var response = await client.SendAsync(authenticated)) response.EnsureSuccessStatusCode();
+        using (var response = await client.GetAsync("https://api.test/public")) response.EnsureSuccessStatusCode();
+
+        capture.Requests[0].Headers["Authorization"].ShouldBe("Bearer test-token");
+        capture.Requests[0].Headers["X-Source"].ShouldBe("pipeline");
+        capture.Requests[1].Headers.ContainsKey("Authorization").ShouldBeFalse();
+        capture.Requests[1].Headers.ContainsKey("X-Source").ShouldBeFalse();
     }
 
     [TestMethod]
@@ -115,6 +177,18 @@ public sealed class PipelineApiClientTests
             if (separator > 0) headers[line[..separator]] = line[(separator + 1)..].Trim();
         }
         return new ObservedRequest(requestLine.Split(' ')[0], headers);
+    }
+
+    private sealed class CaptureHandler : HttpMessageHandler
+    {
+        public List<ObservedRequest> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(new ObservedRequest(request.Method.Method,
+                request.Headers.ToDictionary(header => header.Key, header => string.Join(",", header.Value), StringComparer.OrdinalIgnoreCase)));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }
     }
 
     private sealed record ObservedRequest(string Method, Dictionary<string, string> Headers);
