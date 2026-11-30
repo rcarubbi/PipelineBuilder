@@ -16,7 +16,7 @@ public sealed class FilesController(IManagedFileCatalog files) : ControllerBase
     [HttpPost("inputs")]
     [Authorize(Policy = "PipelineRead")]
     [RequestSizeLimit(MaxUploadBytes + 1024 * 1024)]
-    public async Task<IActionResult> Upload([FromForm] IFormFile? file, [FromForm] string? folder, CancellationToken ct)
+    public async Task<IActionResult> Upload(IFormFile? file, [FromForm] string? folder, CancellationToken ct)
     {
         if (file is null || file.Length is <= 0 or > MaxUploadBytes)
             return BadRequest(new { title = "Choose a file smaller than 25 MiB." });
