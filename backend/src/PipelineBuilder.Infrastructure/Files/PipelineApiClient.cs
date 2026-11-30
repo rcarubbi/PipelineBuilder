@@ -1,77 +1,33 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Collections.Concurrent;
 using System.Xml;
 using System.Xml.Linq;
-using System.Xml.XPath;
+using Microsoft.Extensions.Options;
+using Polly.CircuitBreaker;
+using Polly.RateLimiting;
+using Polly.Timeout;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-internal static class ApiInputReader
+public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOptions> options)
 {
     private const int MaxPages = 100;
     private const int MaxRows = 100_000;
     private const int MaxResponseBytes = 10 * 1024 * 1024;
-    private static readonly SemaphoreSlim RequestSlots = new(8);
-    private static readonly ConcurrentDictionary<string, CircuitState> Circuits = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly HttpClient Client = new(new SocketsHttpHandler
+
+    public async Task<ApiSchemaDiscoveryRecord> Discover(ApiInputStep api, CancellationToken ct)
     {
-        AllowAutoRedirect = false,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        ConnectCallback = ConnectSafely
-    })
-    { Timeout = TimeSpan.FromSeconds(30) };
-
-    private static async ValueTask<Stream> ConnectSafely(SocketsHttpConnectionContext context, CancellationToken ct)
-    {
-        var host = context.DnsEndPoint.Host;
-        var addresses = IPAddress.TryParse(host, out var literal)
-            ? [literal]
-            : await Dns.GetHostAddressesAsync(host, ct);
-        if (addresses.Length == 0 || !IsAllowedHost(host) && addresses.Any(IsPrivate))
-            throw new HttpRequestException("API destination resolves to a private or local network address.");
-
-        Exception? lastError = null;
-        foreach (var address in addresses)
-        {
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-            try
-            {
-                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), ct);
-                return new NetworkStream(socket, ownsSocket: true);
-            }
-            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
-            {
-                socket.Dispose();
-                lastError = ex;
-                if (ex is OperationCanceledException) throw;
-            }
-        }
-        throw new HttpRequestException("Could not connect to API destination.", lastError);
-    }
-
-    private static bool IsAllowedHost(string host) =>
-        (Environment.GetEnvironmentVariable("PipelineApi__AllowedHosts") ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Contains(host, StringComparer.OrdinalIgnoreCase);
-
-    public static async Task<ApiSchemaDiscoveryRecord> Discover(ApiInputStep api, CancellationToken ct)
-    {
-        var uri = await SafeUri(api.Url, api.Id, ct);
-        var token = await GetToken(api, ct);
+        var uri = await SafeUri(api.Url, api.Id, options.Value, ct);
+        var token = await GetToken(api, options.Value, ct);
         using var request = new HttpRequestMessage(new HttpMethod(api.Method), uri);
         if (api.Method == "POST") request.Content = new StringContent(api.Body ?? "", Encoding.UTF8, "application/json");
-        if (api.Headers is not null)
-            foreach (var header in api.Headers) request.Headers.TryAddWithoutValidation(header.Key, Secret(header.Value));
-        ApplyAuthentication(request, api, token);
-        using var response = await SendWithRetry(request, api.Method == "GET", ct);
+        using var response = await SendApiRequest(request, api, token, ct);
         if (!response.IsSuccessStatusCode) throw new PipelineDataException($"API returned HTTP {(int)response.StatusCode}.", api.Id);
         var bytes = await ReadBounded(response.Content, ct);
         var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
@@ -145,15 +101,15 @@ internal static class ApiInputReader
         }
     }
 
-    public static async IAsyncEnumerable<Dictionary<string, object?>> Read(ApiInputStep api, [EnumeratorCancellation] CancellationToken ct)
+    public async IAsyncEnumerable<Dictionary<string, object?>> Read(ApiInputStep api, [EnumeratorCancellation] CancellationToken ct)
     {
         using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         totalTimeout.CancelAfter(TimeSpan.FromMinutes(10));
         ct = totalTimeout.Token;
-        var uri = await SafeUri(api.Url, api.Id, ct);
+        var uri = await SafeUri(api.Url, api.Id, options.Value, ct);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rows = 0;
-        var token = await GetToken(api, ct);
+        var token = await GetToken(api, options.Value, ct);
 
         for (var page = 0; page < MaxPages; page++)
         {
@@ -161,10 +117,7 @@ internal static class ApiInputReader
             if (!visited.Add(uri.AbsoluteUri)) throw new PipelineDataException("HATEOAS pagination cycle detected.", api.Id);
             using var request = new HttpRequestMessage(new HttpMethod(page == 0 ? api.Method : "GET"), uri);
             if (page == 0 && api.Method == "POST") request.Content = new StringContent(api.Body ?? "", Encoding.UTF8, "application/json");
-            if (api.Headers is not null)
-                foreach (var header in api.Headers) request.Headers.TryAddWithoutValidation(header.Key, Secret(header.Value));
-            ApplyAuthentication(request, api, token);
-            using var response = await SendWithRetry(request, api.Method == "GET" || page > 0, ct);
+            using var response = await SendApiRequest(request, api, token, ct);
             if (!response.IsSuccessStatusCode) throw new PipelineDataException($"API returned HTTP {(int)response.StatusCode}.", api.Id);
             var bytes = await ReadBounded(response.Content, ct);
             var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
@@ -194,7 +147,7 @@ internal static class ApiInputReader
                 yield return row;
             }
             if (next is null) yield break;
-            var candidate = await SafeUri(next.AbsoluteUri, api.Id, ct);
+            var candidate = await SafeUri(next.AbsoluteUri, api.Id, options.Value, ct);
             if (!SameOrigin(candidate, uri))
                 throw new PipelineDataException("Pagination link changed origin; credentials were not forwarded.", api.Id);
             uri = candidate;
@@ -202,10 +155,10 @@ internal static class ApiInputReader
         throw new PipelineDataException($"API exceeded the {MaxPages} page limit.", api.Id);
     }
 
-    private static async Task<string?> GetToken(ApiInputStep api, CancellationToken ct)
+    private async Task<string?> GetToken(ApiInputStep api, PipelineApiOptions options, CancellationToken ct)
     {
         if (api.Authentication != "oauth2") return null;
-        var tokenUrl = await SafeUri(Secret(api.OAuthTokenUrl), api.Id, ct);
+        var tokenUrl = await SafeUri(Secret(api.OAuthTokenUrl), api.Id, options, ct);
         var clientId = Secret(api.ClientId);
         var clientSecret = Secret(api.ClientSecret);
         if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
@@ -222,7 +175,7 @@ internal static class ApiInputReader
         {
             Content = new FormUrlEncodedContent(form)
         };
-        using var response = await SendWithRetry(request, true, ct);
+        using var response = await Send(request, api.Id, ct);
         if (!response.IsSuccessStatusCode) throw new PipelineDataException($"OAuth token endpoint returned HTTP {(int)response.StatusCode}.", api.Id);
         var bytes = await ReadBounded(response.Content, ct);
         try
@@ -234,100 +187,44 @@ internal static class ApiInputReader
         catch (JsonException ex) { throw new PipelineDataException("OAuth token endpoint returned invalid JSON.", api.Id, ex); }
     }
 
-    private static void ApplyAuthentication(HttpRequestMessage request, ApiInputStep api, string? token)
+    private Task<HttpResponseMessage> SendApiRequest(HttpRequestMessage request, ApiInputStep api, string? token, CancellationToken ct)
     {
-        switch (api.Authentication)
+        request.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext(api.Id,
+            api.Authentication, api.Username, api.Password, api.Authentication == "oauth2" ? token : api.Token,
+            api.ApiKeyName, api.ApiKey, api.Headers));
+        return Send(request, api.Id, ct);
+    }
+
+    private async Task<HttpResponseMessage> Send(HttpRequestMessage request, string blockId, CancellationToken ct)
+    {
+        try
         {
-            case "basic":
-                var username = Secret(api.Username);
-                var password = Secret(api.Password);
-                if (username is null || string.IsNullOrWhiteSpace(password)) throw new PipelineDataException("Basic authentication credentials are missing.", api.Id);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Basic",
-                    Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}")));
-                break;
-            case "bearer":
-                var bearer = Secret(api.Token);
-                if (string.IsNullOrWhiteSpace(bearer)) throw new PipelineDataException("Bearer token is missing.", api.Id);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
-                break;
-            case "oauth2":
-                if (string.IsNullOrWhiteSpace(token)) throw new PipelineDataException("OAuth access token is missing.", api.Id);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                break;
-            case "apiKey":
-                if (string.IsNullOrWhiteSpace(api.ApiKeyName)) throw new PipelineDataException("API key header name is required.", api.Id);
-                request.Headers.TryAddWithoutValidation(api.ApiKeyName, Secret(api.ApiKey));
-                break;
+            return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
+        catch (TimeoutRejectedException ex)
+        {
+            throw new PipelineDataException("API request exceeded its timeout.", blockId, ex);
+        }
+        catch (BrokenCircuitException ex)
+        {
+            throw new PipelineDataException("API circuit is open after repeated failures.", blockId, ex);
+        }
+        catch (RateLimiterRejectedException ex)
+        {
+            throw new PipelineDataException("API request concurrency limit was reached.", blockId, ex);
         }
     }
 
-    private static async Task<HttpResponseMessage> SendWithRetry(HttpRequestMessage request, bool retry, CancellationToken ct)
+    private static async Task<Uri> SafeUri(string? value, string blockId, PipelineApiOptions options, CancellationToken ct)
     {
-        var host = request.RequestUri!.Host;
-        var circuit = Circuits.GetOrAdd(host, static _ => new CircuitState());
-        for (var attempt = 0; attempt < 3; attempt++)
-        {
-            circuit.ThrowIfOpen();
-            try
-            {
-                HttpContent? content = null;
-                if (request.Content is not null)
-                {
-                    content = new StringContent(await request.Content.ReadAsStringAsync(ct), Encoding.UTF8);
-                    content.Headers.Clear();
-                    foreach (var header in request.Content.Headers) content.Headers.TryAddWithoutValidation(header.Key, header.Value);
-                }
-                var copy = new HttpRequestMessage(request.Method, request.RequestUri) { Content = content };
-                foreach (var header in request.Headers) copy.Headers.TryAddWithoutValidation(header.Key, header.Value);
-                await RequestSlots.WaitAsync(ct);
-                HttpResponseMessage response;
-                try { response = await Client.SendAsync(copy, HttpCompletionOption.ResponseHeadersRead, ct); }
-                finally { RequestSlots.Release(); copy.Dispose(); }
-                if (response.IsSuccessStatusCode) circuit.Succeeded();
-                else if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests) circuit.Failed();
-                if (retry && attempt < 2 && (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500))
-                {
-                    var retryAfter = response.Headers.RetryAfter;
-                    var delay = retryAfter?.Delta ?? (retryAfter?.Date is { } date
-                        ? date - DateTimeOffset.UtcNow : TimeSpan.FromMilliseconds(250 * (1 << attempt)));
-                    if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
-                    response.Dispose();
-                    await Task.Delay(delay > TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : delay, ct);
-                    continue;
-                }
-                return response;
-            }
-            catch (HttpRequestException)
-            {
-                circuit.Failed();
-                if (!retry || attempt >= 2) throw;
-                await Task.Delay(TimeSpan.FromMilliseconds(250 * (1 << attempt)), ct);
-            }
-        }
-        throw new HttpRequestException("Retry attempts exhausted.");
-    }
-
-    private sealed class CircuitState
-    {
-        private readonly Lock _sync = new();
-        private int _failures;
-        private DateTimeOffset _openUntil;
-        public void ThrowIfOpen()
-        {
-            lock (_sync)
-                if (_openUntil > DateTimeOffset.UtcNow) throw new PipelineDataException("API circuit is open after repeated failures.");
-        }
-        public void Failed()
-        {
-            lock (_sync)
-            {
-                if (++_failures >= 5) _openUntil = DateTimeOffset.UtcNow.AddSeconds(30);
-            }
-        }
-        public void Succeeded()
-        {
-            lock (_sync) { _failures = 0; _openUntil = default; }
-        }
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+            uri.UserInfo.Length > 0)
+            throw new PipelineDataException("API URL must be a public HTTP or HTTPS destination without embedded credentials.", blockId);
+        if (ApiInputHttpClientRegistration.IsAllowedHost(uri.Host, options)) return uri;
+        var addresses = IPAddress.TryParse(uri.Host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(uri.DnsSafeHost, ct);
+        if (addresses.Length == 0 || addresses.Any(ApiInputHttpClientRegistration.IsPrivate))
+            throw new PipelineDataException("API destination resolves to a private or local network address; configure PipelineApi__AllowedHosts to permit it explicitly.", blockId);
+        return uri;
     }
 
     private static async Task<byte[]> ReadBounded(HttpContent content, CancellationToken ct)
@@ -492,28 +389,6 @@ internal static class ApiInputReader
         left.Scheme.Equals(right.Scheme, StringComparison.OrdinalIgnoreCase) &&
         left.Host.Equals(right.Host, StringComparison.OrdinalIgnoreCase) && left.Port == right.Port;
 
-    private static async Task<Uri> SafeUri(string? value, string blockId, CancellationToken ct)
-    {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
-            uri.UserInfo.Length > 0)
-            throw new PipelineDataException("API URL must be a public HTTP or HTTPS destination without embedded credentials.", blockId);
-        if (IsAllowedHost(uri.Host)) return uri;
-        var addresses = IPAddress.TryParse(uri.Host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(uri.DnsSafeHost, ct);
-        if (addresses.Length == 0 || addresses.Any(IsPrivate))
-            throw new PipelineDataException("API destination resolves to a private or local network address; configure PipelineApi__AllowedHosts to permit it explicitly.", blockId);
-        return uri;
-    }
-    private static bool IsPrivate(IPAddress ip) => ip.IsIPv4MappedToIPv6 && IsPrivate(ip.MapToIPv4()) ||
-        IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal ||
-        ip.IsIPv6Multicast || ip.Equals(IPAddress.IPv6Any) ||
-        ip.MapToIPv6().GetAddressBytes()[0] == 0xfc || ip.MapToIPv6().GetAddressBytes()[0] == 0xfd ||
-        ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && (ip.GetAddressBytes()[0] is 0 or 10 or 127 or >= 224 ||
-            ip.GetAddressBytes()[0] == 169 && ip.GetAddressBytes()[1] == 254 ||
-            ip.GetAddressBytes()[0] == 100 && ip.GetAddressBytes()[1] is >= 64 and <= 127 ||
-            ip.GetAddressBytes()[0] == 192 && ip.GetAddressBytes()[1] == 168 ||
-            ip.GetAddressBytes()[0] == 192 && ip.GetAddressBytes()[1] == 0 && ip.GetAddressBytes()[2] == 0 ||
-            ip.GetAddressBytes()[0] == 198 && ip.GetAddressBytes()[1] is 18 or 19 ||
-            ip.GetAddressBytes()[0] == 172 && ip.GetAddressBytes()[1] is >= 16 and <= 31);
     private static string? Secret(string? reference)
     {
         if (reference is null) return null;

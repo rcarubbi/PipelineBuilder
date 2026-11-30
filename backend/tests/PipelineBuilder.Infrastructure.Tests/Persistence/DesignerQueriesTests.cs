@@ -104,7 +104,9 @@ public sealed class DesignerQueriesTests
         {
             using var host = new HostBuilder().UseContentRoot(root).Build();
             var paths = new ServerPaths(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }), host.Services.GetRequiredService<IHostEnvironment>());
-            var files = new PipelineFiles(paths, ResiliencePipeline.Empty);
+            using var apiHttpClient = new HttpClient();
+            var files = new PipelineFiles(paths, ResiliencePipeline.Empty,
+                new PipelineApiClient(apiHttpClient, Options.Create(new PipelineApiOptions())));
             await File.WriteAllTextAsync(Path.Combine(root, "input/in.csv"), "age\n32\n", _ct);
             var existing = Path.Combine(root, "output/existing.parquet");
             await File.WriteAllTextAsync(existing, "preserve existing file", _ct);

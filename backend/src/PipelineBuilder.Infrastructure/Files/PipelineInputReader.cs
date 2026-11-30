@@ -18,12 +18,12 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 internal static class PipelineInputReader
 {
-    public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PipelineStep input, string path, ResiliencePipeline postgresResilience,
-        [EnumeratorCancellation] CancellationToken ct)
+    public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PipelineStep input, string path, PipelineApiClient apiClient,
+        ResiliencePipeline postgresResilience, [EnumeratorCancellation] CancellationToken ct)
     {
         if (input is ApiInputStep api)
         {
-            await foreach (var row in ApiInputReader.Read(api, ct)) yield return row;
+            await foreach (var row in apiClient.Read(api, ct)) yield return row;
             yield break;
         }
         if (input is PostgresInputStep postgres)

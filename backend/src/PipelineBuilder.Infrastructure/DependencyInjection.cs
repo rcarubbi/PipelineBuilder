@@ -45,9 +45,11 @@ public static class DependencyInjection
         }));
         services.AddOptions<PipelineFileOptions>().BindConfiguration("Files").ValidateDataAnnotations().ValidateOnStart();
         services.AddOptions<PipelineWorkerOptions>().BindConfiguration("PipelineWorker").ValidateDataAnnotations().ValidateOnStart();
+        services.AddPipelineApiClient();
         services.AddSingleton<ServerPaths>();
         services.AddScoped<IPipelineFiles>(provider => new PipelineFiles(provider.GetRequiredService<ServerPaths>(),
-            provider.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline("postgres-input")));
+            provider.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline("postgres-input"),
+            provider.GetRequiredService<PipelineApiClient>()));
         services.AddScoped<IManagedFileCatalog, ManagedFileCatalog>();
         services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString("Pipelines")
             ?? throw new InvalidOperationException("Configure ConnectionStrings:Pipelines using user-secrets or environment variables.")));

@@ -12,7 +12,7 @@ using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience) : IPipelineFiles
+public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient) : IPipelineFiles
 {
     private const int BatchSize = 1024;
     public Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
@@ -101,7 +101,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         }
     }
 
-    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(ApiInputStep api, CancellationToken ct) => ApiInputReader.Discover(api, ct);
+    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(ApiInputStep api, CancellationToken ct) => apiClient.Discover(api, ct);
 
     public Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct) => PostgresInputReader.Discover(postgres, postgresResilience, ct);
 
@@ -132,7 +132,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             async IAsyncEnumerable<PipelineRow> Source([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
             {
                 activeBlock = input.Id;
-                await foreach (var row in PipelineInputReader.Read(input, inputPath, postgresResilience, token))
+                await foreach (var row in PipelineInputReader.Read(input, inputPath, apiClient, postgresResilience, token))
                 {
                     token.ThrowIfCancellationRequested();
                     state.Read++;

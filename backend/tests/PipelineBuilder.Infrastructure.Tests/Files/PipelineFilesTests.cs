@@ -24,6 +24,8 @@ public sealed class PipelineFilesTests
 {
     private PipelineFiles _sut = null!;
     private string _root = "";
+    private PipelineApiOptions _apiOptions = null!;
+    private HttpClient _apiHttpClient = null!;
     private readonly CancellationToken _ct = new CancellationTokenSource().Token;
     public PipelineFilesTests() => CreateSut();
 
@@ -32,12 +34,22 @@ public sealed class PipelineFilesTests
         _root = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(_root, "input"));
         Directory.CreateDirectory(Path.Combine(_root, "output"));
+        _apiOptions = new PipelineApiOptions();
+        _apiHttpClient = new HttpClient(new ApiRequestAuthenticationHandler
+        {
+            InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
+        });
         var options = Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" });
-        _sut = new(new ServerPaths(options, new TestEnvironment { ContentRootPath = _root }), ResiliencePipeline.Empty);
+        _sut = new(new ServerPaths(options, new TestEnvironment { ContentRootPath = _root }), ResiliencePipeline.Empty,
+            new PipelineApiClient(_apiHttpClient, Options.Create(_apiOptions)));
     }
 
     [TestCleanup]
-    public void Cleanup() => Directory.Delete(_root, true);
+    public void Cleanup()
+    {
+        _apiHttpClient.Dispose();
+        Directory.Delete(_root, true);
+    }
 
     [TestMethod]
     public void ManagedPaths_WhenGivenRunAndInputIds_ThenUseCatalogStorageLocations()
@@ -482,8 +494,7 @@ public sealed class PipelineFilesTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var previousAllowedHosts = Environment.GetEnvironmentVariable("PipelineApi__AllowedHosts");
-        Environment.SetEnvironmentVariable("PipelineApi__AllowedHosts", "127.0.0.1");
+        _apiOptions.AllowedHosts = "127.0.0.1";
         var server = Task.Run(async () =>
         {
             for (var requestNumber = 0; requestNumber < 2; requestNumber++)
@@ -520,7 +531,6 @@ public sealed class PipelineFilesTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PipelineApi__AllowedHosts", previousAllowedHosts);
             listener.Stop();
         }
     }
@@ -531,8 +541,7 @@ public sealed class PipelineFilesTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var previousAllowedHosts = Environment.GetEnvironmentVariable("PipelineApi__AllowedHosts");
-        Environment.SetEnvironmentVariable("PipelineApi__AllowedHosts", "127.0.0.1");
+        _apiOptions.AllowedHosts = "127.0.0.1";
         var server = Task.Run(async () =>
         {
             for (var page = 1; page <= 2; page++)
@@ -567,7 +576,6 @@ public sealed class PipelineFilesTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PipelineApi__AllowedHosts", previousAllowedHosts);
             listener.Stop();
         }
     }
@@ -579,8 +587,7 @@ public sealed class PipelineFilesTests
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        var previousAllowedHosts = Environment.GetEnvironmentVariable("PipelineApi__AllowedHosts");
-        Environment.SetEnvironmentVariable("PipelineApi__AllowedHosts", "127.0.0.1");
+        _apiOptions.AllowedHosts = "127.0.0.1";
         var server = Task.Run(async () =>
         {
             for (var requestNumber = 0; requestNumber < 2; requestNumber++)
@@ -616,7 +623,6 @@ public sealed class PipelineFilesTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("PipelineApi__AllowedHosts", previousAllowedHosts);
             listener.Stop();
         }
     }
