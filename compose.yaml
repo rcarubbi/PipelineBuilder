@@ -14,6 +14,30 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  demo-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sales_demo
+      POSTGRES_USER: demo_admin
+      POSTGRES_PASSWORD: local-demo-admin-password
+    volumes:
+      - ./examples/postgres/init.sql:/docker-entrypoint-initdb.d/10-demo.sql:ro
+      - demo-pipeline-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo_admin -d sales_demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  sample-api:
+    image: node:24-alpine
+    command: ["node", "/app/server.mjs"]
+    volumes:
+      - ./examples/api/server.mjs:/app/server.mjs:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   backend:
     build:
       context: .
@@ -31,6 +55,9 @@ services:
       Email__EnableSsl: "false"
       Files__InputRoot: /app/data/input
       Files__OutputRoot: /app/data/output
+      PipelinePostgres__AllowedHosts: demo-postgres
+      PipelineApi__AllowedHosts: sample-api
+      DEMO_POSTGRES_PASSWORD: local-demo-reader-password
     ports:
       - "127.0.0.1:5050:8080"
     volumes:
@@ -39,6 +66,10 @@ services:
       - pipeline-keys:/home/app/.aspnet/DataProtection-Keys
     depends_on:
       postgres:
+        condition: service_healthy
+      demo-postgres:
+        condition: service_healthy
+      sample-api:
         condition: service_healthy
   frontend:
     build:
@@ -55,4 +86,5 @@ services:
       - "127.0.0.1:8080:8080"
 volumes:
   pipeline-data:
+  demo-pipeline-data:
   pipeline-keys:

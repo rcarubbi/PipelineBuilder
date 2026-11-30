@@ -76,6 +76,78 @@ public sealed class PipelineValidationTests
     }
 
     [TestMethod]
+    public void Analyze_When_AggregateIsValid_Then_EmitsGroupedOutputSchema()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "in.csv", [new("region", ColumnType.String), new("sales", ColumnType.Decimal, true)]),
+            new GroupAggregateStep("aggregate", ["region"], [
+                new(null, new("rows", ColumnType.Int64), AggregateOperation.Count),
+                new("sales", new("total", ColumnType.Decimal, true), AggregateOperation.Sum),
+                new("sales", new("max", ColumnType.Decimal, true), AggregateOperation.Max),
+            ]),
+            new CsvOutputStep("out", "out.csv")
+        ]);
+
+        var result = PipelineValidation.Analyze(_sut);
+
+        result.Issues.ShouldBeEmpty();
+        result.Schemas[1].Output.ShouldBe([
+            new Column("region", ColumnType.String), new Column("rows", ColumnType.Int64),
+            new Column("total", ColumnType.Decimal, true), new Column("max", ColumnType.Decimal, true)
+        ]);
+    }
+
+    [TestMethod]
+    public void Analyze_When_AggregateHasInvalidSourceOrGroupLimit_Then_RejectsDefinition()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "in.csv", [new("region", ColumnType.String), new("sales", ColumnType.String)]),
+            new GroupAggregateStep("aggregate", ["missing"], [
+                new("sales", new("total", ColumnType.Decimal), AggregateOperation.Sum),
+            ], 50001),
+            new CsvOutputStep("out", "out.csv")
+        ]);
+
+        var issues = PipelineValidation.Analyze(_sut).Issues;
+
+        issues.ShouldContain(issue => issue.BlockId == "aggregate" && issue.Message.Contains("group limit"));
+        issues.ShouldContain(issue => issue.BlockId == "aggregate" && issue.Message.Contains("Unknown group column"));
+        issues.ShouldContain(issue => issue.BlockId == "aggregate" && issue.Message.Contains("Sum requires"));
+    }
+
+    [TestMethod]
+    public void Analyze_When_LookupIsValid_Then_AppendsNullableColumns()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "in.csv", [new("id", ColumnType.Int64)]),
+            new LookupStep("lookup", "reference.csv", [new("key", ColumnType.Int64), new("region", ColumnType.String)],
+                "id", "key", [new("region", new("region", ColumnType.String, true))], LookupMissingAction.Keep),
+            new CsvOutputStep("out", "out.csv")
+        ]);
+
+        var result = PipelineValidation.Analyze(_sut);
+
+        result.Issues.ShouldBeEmpty();
+        result.Schemas[1].Output.ShouldBe([new Column("id", ColumnType.Int64), new Column("region", ColumnType.String, true)]);
+    }
+
+    [TestMethod]
+    public void Analyze_When_LookupKeysHaveDifferentTypesOrOutputCollides_Then_RejectsDefinition()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "in.csv", [new("id", ColumnType.Int64), new("region", ColumnType.String)]),
+            new LookupStep("lookup", "reference.csv", [new("key", ColumnType.String), new("area", ColumnType.String)],
+                "id", "key", [new("area", new("region", ColumnType.String, true))]),
+            new CsvOutputStep("out", "out.csv")
+        ]);
+
+        var issues = PipelineValidation.Analyze(_sut).Issues;
+
+        issues.ShouldContain(issue => issue.BlockId == "lookup" && issue.Message.Contains("same type"));
+        issues.ShouldContain(issue => issue.BlockId == "lookup" && issue.Message.Contains("new, unique"));
+    }
+
+    [TestMethod]
     public void Analyze_When_ApiInputUsesServerSecretReference_Then_AcceptsApiSource()
     {
         var pipeline = new PipelineDefinition(1, [

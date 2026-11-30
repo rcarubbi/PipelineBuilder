@@ -17,11 +17,12 @@ import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { PageHeader } from './components/PageHeader';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { ActivateAccountPage } from './pages/ActivateAccountPage';
+import type { PipelineTemplate } from './pipeline/templates';
 
 const Designer = lazy(() => import('./App').then(module => ({ default: module.App })));
 
 export function Router() {
-  const [opened, setOpened] = useState<{ component: ComponentType<{ pipelineId?: string; initialPipeline?: SavedPipeline }>; pipeline?: SavedPipeline; pipelineId?: string } | null>(null);
+  const [opened, setOpened] = useState<{ component: ComponentType<{ pipelineId?: string; initialPipeline?: SavedPipeline; initialDraft?: PipelineTemplate | null }>; pipeline?: SavedPipeline; pipelineId?: string; draft?: PipelineTemplate | null } | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
   const [session, setSession] = useState<Session | null>(null);
@@ -38,7 +39,7 @@ export function Router() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
-  async function openDesigner(pipelineId?: string) {
+  async function openDesigner(pipelineId?: string, draft?: PipelineTemplate | null) {
     if (openingRef.current) return;
     openingRef.current = true;
     setOpening(true); setOpenError('');
@@ -46,7 +47,7 @@ export function Router() {
       const [module, pipeline] = await Promise.all([import('./App'), pipelineId ? api.load(pipelineId) : Promise.resolve(undefined)]);
       const url = pipelineId ? `?page=designer&pipeline=${encodeURIComponent(pipelineId)}` : '?page=designer';
       history.pushState(null, '', url);
-      setOpened({ component: module.App, pipeline, pipelineId });
+      setOpened({ component: module.App, pipeline, pipelineId, draft });
     } catch (error) {
       setOpenError(error instanceof Error ? error.message : 'Could not open designer.');
     } finally { openingRef.current = false; setOpening(false); }
@@ -64,7 +65,7 @@ export function Router() {
   let page;
   if (opened) {
     const OpenedDesigner = opened.component;
-    page = <OpenedDesigner pipelineId={opened.pipelineId} initialPipeline={opened.pipeline} />;
+    page = <OpenedDesigner pipelineId={opened.pipelineId} initialPipeline={opened.pipeline} initialDraft={opened.draft} />;
   } else {
     if (parameters.get('page') === 'run' && parameters.has('run')) page = <RunDetailsPage runId={parameters.get('run')!} />;
     else if (parameters.get('page') === 'logs') page = <ExecutionLogsPage />;

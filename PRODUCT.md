@@ -25,7 +25,7 @@ The app is intended for a local or trusted network. The documented setup uses on
 ## Capabilities and Constraints
 
 - Inputs: CSV, Parquet, Excel, HTTP API, or external PostgreSQL.
-- Processing: linear map and filter steps only. No branching or user scripts.
+- Processing: linear map, filter, row validation, grouping/aggregation, and CSV lookup steps. No branching or user scripts.
 - Outputs: CSV, Parquet, or Excel files.
 - Runs use server-side paths and environment values. Existing output files are not overwritten.
 - Schedules and run history are persisted in PostgreSQL. Missed runs are not replayed after downtime.

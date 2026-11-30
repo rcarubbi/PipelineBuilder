@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Blockly from 'blockly/core';
 import { BlockEditor, type EditorHandle } from './blockly/BlockEditor';
-import { compileEnvironments, compileWorkspace, getBlockData, resolveWorkspaceText, restoreEnvironmentBlocks, schemaBefore } from './blockly/workspace';
+import { compileEnvironments, compileWorkspace, definitionToWorkspace, getBlockData, resolveWorkspaceText, restoreEnvironmentBlocks, schemaBefore } from './blockly/workspace';
 import { BlockProperties } from './components/BlockProperties';
 import { Icon, IconButton, IconLink } from './components/Icon';
 import { PageHeader } from './components/PageHeader';
@@ -16,15 +16,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Toast, Toaster } from './components/Toast';
 import { api } from './pipeline/api';
 import { inferSchemas, type Analysis, type Definition, type Run, type SavedPipeline } from './pipeline/types';
+import type { PipelineTemplate } from './pipeline/templates';
 
-export function App({ pipelineId, initialPipeline }: { pipelineId?: string; initialPipeline?: SavedPipeline }) {
+export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?: string; initialPipeline?: SavedPipeline; initialDraft?: PipelineTemplate | null }) {
   const editor = useRef<EditorHandle>(null);
   const designer = useRef<HTMLDivElement>(null);
   const [id] = useState(pipelineId ?? crypto.randomUUID());
   const [revision, setRevision] = useState(initialPipeline?.revision ?? 0);
-  const [name, setName] = useState(initialPipeline?.document.name ?? 'New pipeline');
+  const [name, setName] = useState(initialPipeline?.document.name ?? initialDraft?.name ?? 'New pipeline');
   const [initialWorkspace, setInitialWorkspace] = useState<Record<string, unknown> | undefined>(() =>
-    initialPipeline ? restoreEnvironmentBlocks(initialPipeline.document.workspace, initialPipeline.document.environments) : undefined);
+    initialPipeline ? restoreEnvironmentBlocks(initialPipeline.document.workspace, initialPipeline.document.environments)
+      : initialDraft ? definitionToWorkspace(initialDraft.definition) : pipelineId ? undefined : { blocks: { languageVersion: 0, blocks: [] } });
   const [loading, setLoading] = useState(!!pipelineId && !initialPipeline);
   const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? {})[0] ?? 'development');
   const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>({});
@@ -131,7 +133,7 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
   }
 
   async function discover() {
-    if (!selected || !['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].includes(selected.type)) return;
+    if (!selected || !['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput', 'pipeline_lookup'].includes(selected.type)) return;
     if (selected.type === 'pipeline_postgresInput') {
       const configuration = getBlockData(selected);
       const postgres = configuration.postgres ?? {};
@@ -170,9 +172,10 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
     }
     const path = selected.getInputTargetBlock('PATH');
     if (!path || path.type !== 'value_literal') throw new Error('Schema discovery requires a literal file path.');
-    const format = selected.type === 'pipeline_csv' ? 'csv' : selected.type === 'pipeline_parquetInput' ? 'parquet' : 'excel';
-    const result = await api.discover(path.getFieldValue('VALUE'), selected.type === 'pipeline_csv' ? selected.getFieldValue('DELIMITER') : ',', selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE', format, selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
-    selected.data = JSON.stringify({ schema: result.schema }); refresh();
+    const format = selected.type === 'pipeline_csv' || selected.type === 'pipeline_lookup' ? 'csv' : selected.type === 'pipeline_parquetInput' ? 'parquet' : 'excel';
+    const delimiter = selected.type === 'pipeline_lookup' ? String(getBlockData(selected).delimiter ?? ',') : selected.type === 'pipeline_csv' ? selected.getFieldValue('DELIMITER') : ',';
+    const result = await api.discover(path.getFieldValue('VALUE'), delimiter, selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE', format, selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
+    selected.data = JSON.stringify(selected.type === 'pipeline_lookup' ? { ...getBlockData(selected), schema: result.schema } : { schema: result.schema }); refresh();
     setMessage(format === 'parquet' ? 'Loaded Parquet metadata. Review and save the proposed schema.' : `Sampled up to ${result.sampleLimit} records. Review and save the proposed schema.`);
   }
 

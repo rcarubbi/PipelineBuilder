@@ -32,6 +32,26 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
                         validate.OnInvalid is not ("Fail" or "Skip"))
                         context.AddFailure("Use named validation rules with valid predicates and choose Fail or Skip.");
                     break;
+                case GroupAggregateRecord aggregate:
+                    if (aggregate.GroupBy is null || aggregate.Aggregations is not { Length: > 0 } ||
+                        aggregate.GroupBy.Any(string.IsNullOrWhiteSpace) || aggregate.GroupBy.Distinct(StringComparer.Ordinal).Count() != aggregate.GroupBy.Length ||
+                        aggregate.Aggregations.Any(a => a is null || a.Target is null ||
+                            a.Operation is not ("Count" or "Sum" or "Min" or "Max") ||
+                            a.Operation == "Count" && a.Source is not null ||
+                            a.Operation != "Count" && string.IsNullOrWhiteSpace(a.Source)) ||
+                        aggregate.MaxGroups is < 1 or > 50000 ||
+                        !ValidColumns(aggregate.Aggregations?.Select(a => a?.Target!).ToArray()))
+                        context.AddFailure("Choose valid group columns and aggregations, with a maximum of 1 to 50000 groups.");
+                    break;
+                case LookupRecord lookup:
+                    if (string.IsNullOrWhiteSpace(lookup.Path) || !ValidColumns(lookup.Schema) ||
+                        string.IsNullOrWhiteSpace(lookup.Key) || string.IsNullOrWhiteSpace(lookup.LookupKey) ||
+                        lookup.Columns is not { Length: > 0 } || lookup.Columns.Any(mapping =>
+                            mapping is null || mapping.Source is null || mapping.Target is null || !mapping.Target.Nullable) ||
+                        lookup.Delimiter is null || lookup.Delimiter.Length != 1 || lookup.Delimiter is "\r" or "\n" or "\"" ||
+                        lookup.OnMissing is not ("Fail" or "Keep" or "Skip"))
+                        context.AddFailure("Configure a reference CSV, matching keys, nullable output columns, and Fail, Keep or Skip behavior.");
+                    break;
                 case ParquetRecord parquet:
                     if (parquet.Path is null) context.AddFailure("Output path is required.");
                     break;

@@ -3,7 +3,7 @@ import { ColumnEditor } from './ColumnEditor';
 import { ColumnFields } from './ColumnFields';
 import { IconButton } from './Icon';
 import { getBlockData } from '../blockly/workspace';
-import type { Column, Mapping } from '../pipeline/types';
+import type { AggregateOperation, Aggregation, Column, Mapping } from '../pipeline/types';
 import { VariableModeField } from './VariableModeField';
 import { Input } from './ui/input';
 import { Select } from './ui/select';
@@ -11,10 +11,16 @@ import { Textarea } from './ui/textarea';
 import { SwitchField } from './ui/switch-field';
 
 interface Props { block: Blockly.Block; inputSchema: Column[]; onChange: () => void; onDiscover: () => void }
+type BlockDataChanges = {
+  schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
+  hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
+  groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; key?: string; lookupKey?: string;
+  columns?: Mapping[]; onMissing?: string; delimiter?: string;
+};
 
 export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Props) {
   function field(name: string, value: string) { block.setFieldValue(value, name); onChange(); }
-  function data(changes: { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string }) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
+  function data(changes: BlockDataChanges) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
   const configuration = getBlockData(block);
   const mappings = configuration.mappings ?? [];
   const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
@@ -164,6 +170,82 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       <IconButton icon="add" label="Add mapping" onClick={() => data({ mappings: [...mappings, { source: inputSchema[0]?.name ?? '', target: { name: `column${mappings.length + 1}`, type: 'string', nullable: false } }] })} />
       <IconButton icon="columns" label="Map all input columns" onClick={() => data({ mappings: inputSchema.map(c => ({ source: c.name, target: { ...c } })) })} />
     </>}
+    {block.type === 'pipeline_groupAggregate' && (() => {
+      const groupBy: string[] = configuration.groupBy ?? [];
+      const aggregations: Aggregation[] = configuration.aggregations ?? [];
+      const setAggregation = (index: number, changes: Partial<Aggregation>) => data({
+        aggregations: aggregations.map((item, i) => {
+          if (i !== index) return item;
+          const next = { ...item, ...changes };
+          const source = inputSchema.find(column => column.name === next.source);
+          const operation = next.operation;
+          return { ...next, target: { ...next.target, type: operation === 'Count' ? 'int64' : source?.type ?? next.target.type,
+            nullable: operation === 'Count' ? false : source?.nullable ?? true } };
+        }),
+      });
+      const addAggregation = () => data({ aggregations: [...aggregations, { operation: 'Count', target: { name: `count${aggregations.length ? aggregations.length + 1 : ''}`, type: 'int64', nullable: false } }] });
+      return <>
+        <fieldset><legend>Group by</legend>
+          {inputSchema.map(column => <label className="inline" key={column.name}><input type="checkbox" checked={groupBy.includes(column.name)}
+            onChange={event => data({ groupBy: event.target.checked ? [...groupBy, column.name] : groupBy.filter(name => name !== column.name) })} />{column.name}</label>)}
+          {!inputSchema.length && <p className="muted">Connect an input to choose group columns.</p>}
+        </fieldset>
+        <label>Maximum groups<Input type="number" min={1} max={50000} value={Number(configuration.maxGroups ?? 10000)}
+          onChange={event => data({ maxGroups: Number(event.target.value) })} /></label>
+        {aggregations.map((item, index) => <fieldset key={index}>
+          <legend>Aggregation {index + 1}</legend>
+          <label>Operation<Select value={item.operation} onChange={event => setAggregation(index, { operation: event.target.value as AggregateOperation })}>
+            {(['Count', 'Sum', 'Min', 'Max'] as const).map(operation => <option key={operation}>{operation}</option>)}
+          </Select></label>
+          {item.operation !== 'Count' && <label>Source column<Select value={item.source ?? ''} onChange={event => setAggregation(index, { source: event.target.value })}>
+            <option value="">Select column</option>
+            {inputSchema.filter(column => item.operation === 'Sum'
+              ? ['int64', 'decimal', 'double'].includes(column.type)
+              : column.type !== 'boolean').map(column => <option key={column.name}>{column.name}</option>)}
+          </Select></label>}
+          <label>Output column<Input value={item.target.name} onChange={event => setAggregation(index, { target: { ...item.target, name: event.target.value } })} /></label>
+          <IconButton icon="trash" label={`Remove aggregation ${index + 1}`} onClick={() => data({ aggregations: aggregations.filter((_, i) => i !== index) })} />
+        </fieldset>)}
+        <IconButton icon="add" label="Add aggregation" onClick={addAggregation} />
+        <p className="muted">Count counts rows. Sum ignores nulls; Min and Max use the selected source type. Groups retain first-seen order.</p>
+      </>;
+    })()}
+    {block.type === 'pipeline_lookup' && (() => {
+      const columns: Mapping[] = configuration.columns ?? [];
+      const setMapping = (index: number, changes: Partial<Mapping>) => data({ columns: columns.map((item, i) => {
+        if (i !== index) return item;
+        const next = { ...item, ...changes };
+        const source = (configuration.schema ?? []).find((column: Column) => column.name === next.source);
+        return { ...next, target: { ...next.target, ...(source ?? {}), ...changes.target, nullable: true } };
+      }) });
+      return <>
+        <p className="muted">Reference file: connect a text expression. Maximum 50 MiB and 100,000 records; keys must be unique.</p>
+        <label>Delimiter<Input maxLength={1} value={String(configuration.delimiter ?? ',')} onChange={event => data({ delimiter: event.target.value })} /></label>
+        <IconButton icon="search" label="Discover lookup CSV schema" onClick={onDiscover} />
+        <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+        <label>Input key<Select value={String(configuration.key ?? '')} onChange={event => data({ key: event.target.value })}>
+          <option value="">Select input key</option>{inputSchema.map(column => <option key={column.name}>{column.name}</option>)}
+        </Select></label>
+        <label>Reference key<Select value={String(configuration.lookupKey ?? '')} onChange={event => data({ lookupKey: event.target.value })}>
+          <option value="">Select reference key</option>{(configuration.schema ?? []).map((column: Column) => <option key={column.name}>{column.name}</option>)}
+        </Select></label>
+        {columns.map((mapping, index) => <fieldset key={index}>
+          <legend>Lookup output {index + 1}</legend>
+          <label>Reference column<Select value={mapping.source} onChange={event => setMapping(index, { source: event.target.value })}>
+            <option value="">Select reference column</option>{(configuration.schema ?? []).map((column: Column) => <option key={column.name}>{column.name}</option>)}
+          </Select></label>
+          <label>Output column<Input value={mapping.target.name} onChange={event => setMapping(index, { target: { ...mapping.target, name: event.target.value } })} /></label>
+          <IconButton icon="trash" label={`Remove lookup output ${index + 1}`} onClick={() => data({ columns: columns.filter((_, i) => i !== index) })} />
+        </fieldset>)}
+        <IconButton icon="add" label="Add lookup output" onClick={() => {
+          const source = (configuration.schema ?? [])[0];
+          data({ columns: [...columns, { source: source?.name ?? '', target: { name: source?.name ? `lookup_${source.name}` : `lookup${columns.length + 1}`, type: source?.type ?? 'string', nullable: true } }] });
+        }} />
+        <label>When no match<Select value={String(configuration.onMissing ?? 'Fail')} onChange={event => data({ onMissing: event.target.value })}>
+          <option value="Fail">Fail run</option><option value="Keep">Keep row with empty values</option><option value="Skip">Skip unmatched row</option>
+        </Select></label>
+      </>;
+    })()}
     {(block.type === 'predicate_compare' || block.type === 'predicate_null') && <label>Column<Input value={block.getFieldValue('COLUMN')} onChange={e => field('COLUMN', e.target.value)} /></label>}
     {block.type === 'predicate_compare' && <>
       <VariableModeField label="Operator" variable={!!configuration.predicate?.operatorVariable}

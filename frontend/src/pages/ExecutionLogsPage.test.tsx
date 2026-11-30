@@ -43,6 +43,7 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(screen.getAllByText('Customers')).toHaveLength(3);
   expect(screen.getAllByText('pipeline-1')).toHaveLength(3);
   expect(screen.getByText('Failure').closest('.run-result')).toHaveClass('run-failure');
+  expect(screen.getByText('Failure')).toHaveClass('run-failure-badge');
   expect(screen.getByText('Record 4 has an invalid age.')).toBeInTheDocument();
   expect(screen.getByText('csv')).toBeInTheDocument();
   expect(screen.getByText('Interrupted').closest('.run-result')).toHaveClass('run-failure');

@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../pipeline/api';
 import { formatDateTime } from '../lib/date';
+import type { PipelineTemplate } from '../pipeline/templates';
 import { PipelinesPage } from './PipelinesPage';
 
 vi.mock('../pipeline/api', () => ({ api: { pipelines: vi.fn(), run: vi.fn(), deletePipeline: vi.fn(), load: vi.fn(), importPipeline: vi.fn(), schedules: vi.fn(), attachSchedule: vi.fn(), detachSchedule: vi.fn() } }));
@@ -47,6 +48,29 @@ it('lists pipelines with accessible icon actions and navigation hints', async ()
   expect(run).toHaveTextContent('Run');
   expect(run.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
+});
+
+it('lets a user choose a blank canvas or open an example as an unsaved template draft', async () => {
+  const openDesigner = vi.fn<(pipelineId?: string, template?: PipelineTemplate | null) => void>();
+  const user = userEvent.setup();
+  render(<PipelinesPage onOpenDesigner={openDesigner} />);
+  await screen.findByText('Customers');
+
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  expect(await screen.findByRole('dialog', { name: 'Start a pipeline' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Blank canvas/ })).toBeInTheDocument();
+  expect(screen.getByText(/nothing is saved until you choose Save/)).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /PostgreSQL sales by region/ }));
+
+  expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    id: 'postgres-region-sales',
+    name: 'PostgreSQL sales by region',
+  }));
+  expect(api.pipelines).toHaveBeenCalledTimes(1);
+
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: /Blank canvas/ }));
+  expect(openDesigner).toHaveBeenLastCalledWith(undefined, null);
 });
 
 it('runs the saved revision in the environment selected by the user', async () => {

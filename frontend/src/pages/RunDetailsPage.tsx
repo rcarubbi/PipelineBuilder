@@ -93,6 +93,7 @@ function stepLabel(step: Step) {
   const labels: Record<Step['type'], string> = {
     csv: 'CSV input', parquetInput: 'Parquet input', excelInput: 'Excel input', apiInput: 'API input',
     postgresInput: 'PostgreSQL input', map: 'Map / convert', filter: 'Filter', validateRows: 'Validate rows',
+    groupAggregate: 'Group & aggregate', lookup: 'Lookup',
     parquet: 'Parquet output', csvOutput: 'CSV output', excelOutput: 'Excel output',
   };
   return labels[step.type];

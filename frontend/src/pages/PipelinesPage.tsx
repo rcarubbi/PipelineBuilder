@@ -12,13 +12,15 @@ import { Toast, Toaster } from '../components/Toast';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Card } from '../components/ui/card';
 import { Switch } from '../components/ui/switch';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { formatDateTime } from '../lib/date';
 import type { PipelineList, PipelineSummary, Schedule } from '../pipeline/types';
+import { pipelineTemplates, type PipelineTemplate } from '../pipeline/templates';
 
 const sameEnvironments = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x));
 const pipelinePageSize = 25;
 
-export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId?: string) => void } = {}) {
+export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId?: string, template?: PipelineTemplate | null) => void } = {}) {
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
   const [list, setList] = useState<PipelineList | null>(null);
@@ -30,6 +32,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [deleting, setDeleting] = useState<PipelineSummary | null>(null);
+  const [newPipelineOpen, setNewPipelineOpen] = useState(false);
   const [runNotice, setRunNotice] = useState<{ id: string; pipelineId: string } | null>(null);
   const [environments, setEnvironments] = useState<Record<string, string>>({});
   const importInput = useRef<HTMLInputElement>(null);
@@ -132,13 +135,19 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
     finally { setBusy(false); }
   }
 
+  function createFrom(template: PipelineTemplate | null) {
+    setNewPipelineOpen(false);
+    if (onOpenDesigner) onOpenDesigner(undefined, template);
+    else window.location.assign('?page=designer');
+  }
+
   return <>
     <PageHeader page="Pipelines" />
     <main>
       <div className="screen-heading"><h2>Pipelines</h2><p>Build, validate, and run your data workflows.</p></div>
       <Card className="page-toolbar" aria-label="Pipeline list actions">
         <a className="new-pipeline-link" aria-label="Create new pipeline" href="?page=designer" onClick={event => {
-          if (onOpenDesigner && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenDesigner(); }
+          if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); setNewPipelineOpen(true); }
         }}><Icon name="add" />New pipeline</a>
         <button className="text-action" aria-label="Import pipeline from JSON" disabled={busy} onClick={() => importInput.current?.click()}><Icon name="import" />Import JSON</button>
         <input ref={importInput} type="file" accept=".json,application/json" hidden onChange={event => void importFile(event)} />
@@ -216,6 +225,24 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       {list && <Pagination page={page} pageSize={pipelinePageSize} totalCount={list.totalCount}
         disabled={loading || busy || !!error} onPageChange={setPage} />}
       <ConfirmDialog open={!!deleting} title={`Delete ${deleting?.name}?`} description="Execution history and generated files will be kept." confirmLabel="Delete pipeline" onCancel={() => setDeleting(null)} onConfirm={() => { if (!deleting) return; const pipeline = deleting; setDeleting(null); void remove(pipeline); }} />
+      <Dialog open={newPipelineOpen} onOpenChange={setNewPipelineOpen}>
+        <DialogContent className="new-pipeline-dialog">
+          <DialogHeader>
+            <DialogTitle>Start a pipeline</DialogTitle>
+            <DialogDescription>Begin with an empty canvas or choose an editable example. Templates open as drafts; nothing is saved until you choose Save.</DialogDescription>
+          </DialogHeader>
+          <div className="template-choices">
+            <button type="button" className="template-choice template-choice-blank" onClick={() => createFrom(null)}>
+              <span className="template-choice-icon" aria-hidden="true"><Icon name="add" /></span>
+              <span><strong>Blank canvas</strong><small>Build a pipeline from scratch.</small></span>
+            </button>
+            {pipelineTemplates.map(template => <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
+              <span className="template-choice-icon" aria-hidden="true"><Icon name={template.source.startsWith('PostgreSQL') ? 'database' : template.source === 'Excel' ? 'table' : 'globe'} /></span>
+              <span><strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em></span>
+            </button>)}
+          </div>
+        </DialogContent>
+      </Dialog>
     </main>
   </>;
 }

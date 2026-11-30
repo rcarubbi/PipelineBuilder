@@ -1,6 +1,7 @@
 import * as Blockly from 'blockly/core';
 import { compileEnvironments, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, schemaBefore, seedWorkspace } from './workspace';
-import type { Definition } from '../pipeline/types';
+import { inferSchemas, type Definition } from '../pipeline/types';
+import { pipelineTemplates } from '../pipeline/templates';
 
 describe('pipeline workspace', () => {
   let workspace: Blockly.Workspace;
@@ -20,6 +21,66 @@ describe('pipeline workspace', () => {
     workspace.clear();
     Blockly.serialization.workspaces.load(state, workspace);
     expect(compileWorkspace(workspace)).toEqual(expected);
+  });
+
+  it('compiles, infers and restores aggregate and lookup blocks in sequence', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_csv');
+    input.data = JSON.stringify({ schema: [
+      { name: 'country', type: 'string', nullable: false },
+      { name: 'sales', type: 'decimal', nullable: true, precision: 12, scale: 2 },
+    ] });
+    const inputPath = workspace.newBlock('value_literal');
+    inputPath.setFieldValue('sales.csv', 'VALUE');
+    input.getInput('PATH')!.connection!.connect(inputPath.outputConnection!);
+    const aggregate = workspace.newBlock('pipeline_groupAggregate');
+    aggregate.data = JSON.stringify({ groupBy: ['country'], maxGroups: 50, aggregations: [
+      { operation: 'Sum', source: 'sales', target: { name: 'total', type: 'decimal', nullable: true, precision: 12, scale: 2 } },
+      { operation: 'Count', target: { name: 'rows', type: 'int64', nullable: false } },
+    ] });
+    input.nextConnection!.connect(aggregate.previousConnection!);
+    const lookup = workspace.newBlock('pipeline_lookup');
+    lookup.data = JSON.stringify({ schema: [
+      { name: 'country_code', type: 'string', nullable: false },
+      { name: 'region', type: 'string', nullable: false },
+    ], key: 'country', lookupKey: 'country_code', columns: [
+      { source: 'region', target: { name: 'region', type: 'string', nullable: true } },
+    ], onMissing: 'Keep', delimiter: ',' });
+    const referencePath = workspace.newBlock('value_literal');
+    referencePath.setFieldValue('regions.csv', 'VALUE');
+    lookup.getInput('PATH')!.connection!.connect(referencePath.outputConnection!);
+    aggregate.nextConnection!.connect(lookup.previousConnection!);
+    const output = workspace.newBlock('pipeline_csvOutput');
+    const outputPath = workspace.newBlock('value_literal');
+    outputPath.setFieldValue('summary.csv', 'VALUE');
+    output.getInput('PATH')!.connection!.connect(outputPath.outputConnection!);
+    lookup.nextConnection!.connect(output.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps.map(step => step.type)).toEqual(['csv', 'groupAggregate', 'lookup', 'csvOutput']);
+    expect(inferSchemas(definition)[2].input.map(column => column.name)).toEqual(['country', 'total', 'rows']);
+    expect(inferSchemas(definition)[2].output.map(column => column.name)).toEqual(['country', 'total', 'rows', 'region']);
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
+  it.each(pipelineTemplates)('round-trips the $name starter template as Blockly blocks', template => {
+    workspace.clear();
+    Blockly.serialization.workspaces.load(definitionToWorkspace(template.definition), workspace);
+    const compiled = compileWorkspace(workspace);
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(compiled), restored);
+
+      expect(compileWorkspace(restored)).toEqual(compiled);
+    } finally { restored.dispose(); }
+    expect(compiled.steps.map(step => step.type)).toEqual(template.definition.steps.map(step => step.type));
+    expect(workspace.getTopBlocks(false).map(block => block.type)).toContain(
+      `pipeline_${template.definition.steps[0].type}`,
+    );
   });
 
   it('migrates saved environment values into editable Blockly declaration blocks', () => {

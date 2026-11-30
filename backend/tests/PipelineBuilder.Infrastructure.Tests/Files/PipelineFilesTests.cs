@@ -5,6 +5,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using Parquet;
 using ExcelReader.Core.Reader;
 using Npgsql;
@@ -43,6 +44,28 @@ public sealed class PipelineFilesTests
         new MapRecord("map", [new("age", new("age", ColumnTypeRecord.Int64)), new("name", new("full_name", ColumnTypeRecord.String))]),
         new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")), new ParquetRecord("out", "adults.parquet")
     ]);
+
+    [TestMethod]
+    public void DefinitionRecord_When_NewStepsSerialize_Then_RoundTripsPolymorphicTypes()
+    {
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "input.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Decimal, true)]),
+            new GroupAggregateRecord("aggregate", ["region"], [new("Sum", "sales", new("total", ColumnTypeRecord.Decimal, true))]),
+            new LookupRecord("lookup", "reference.csv", [new("key", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)],
+                "region", "key", [new("name", new("display_name", ColumnTypeRecord.String, true))], "Keep"),
+            new CsvOutputRecord("out", "result.csv")
+        ]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        var restored = JsonSerializer.Deserialize<DefinitionRecord>(JsonSerializer.Serialize(definition, options), options)
+            ?? throw new AssertFailedException("Definition JSON deserialized to null.");
+
+        restored.MapTo().Steps.Select(step => step.GetType()).ShouldBe([
+            typeof(CsvStep), typeof(GroupAggregateStep), typeof(LookupStep), typeof(CsvOutputStep)
+        ]);
+        restored.Steps[1].ShouldBeOfType<GroupAggregateRecord>().GroupBy.ShouldBe(["region"]);
+        restored.Steps[2].ShouldBeOfType<LookupRecord>().OnMissing.ShouldBe("Keep");
+    }
 
     [TestMethod]
     public async Task Execute_When_ValidCsv_Then_WritesFilteredTypedParquet()
@@ -99,6 +122,171 @@ public sealed class PipelineFilesTests
         error.BlockId.ShouldBe("validate");
         File.Exists(Path.Combine(_root, "output/result.csv")).ShouldBeFalse();
         Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Execute_When_GroupAggregateRuns_Then_WritesFirstSeenGroupsAndTypedResults()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/sales.csv"), "region,sales\nwest,10.5\neast,7\nwest,5.5\nwest,\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "sales.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Decimal, true)]),
+            new GroupAggregateRecord("aggregate", ["region"], [
+                new("Count", null, new("rows", ColumnTypeRecord.Int64)),
+                new("Sum", "sales", new("total", ColumnTypeRecord.Decimal, true)),
+                new("Max", "sales", new("max", ColumnTypeRecord.Decimal, true)),
+            ]),
+            new CsvOutputRecord("out", "summary.csv")
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsRead.ShouldBe(4);
+        result.RowsWritten.ShouldBe(2);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/summary.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("region,rows,total,max\nwest,3,16.0,10.5\neast,1,7,7\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ExcelStarterWorkbookRuns_Then_AggregatesWarehouseInventory()
+    {
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "inventory.xlsx"), Path.Combine(_root, "input/inventory.xlsx"));
+        var definition = new DefinitionRecord(1, [
+            new ExcelInputRecord("inventory", "inventory.xlsx", [
+                new("warehouse", ColumnTypeRecord.String), new("sku", ColumnTypeRecord.String),
+                new("quantity", ColumnTypeRecord.Int64), new("unit_cost", ColumnTypeRecord.Decimal, false, 10, 2),
+            ], "Inventory", true),
+            new GroupAggregateRecord("aggregate", ["warehouse"], [
+                new("Sum", "quantity", new("units_in_stock", ColumnTypeRecord.Int64))
+            ]),
+            new CsvOutputRecord("out", "inventory-summary.csv")
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsRead.ShouldBe(6);
+        result.RowsWritten.ShouldBe(3);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/inventory-summary.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("warehouse,units_in_stock\nNorth,25\nSouth,16\nWest,12\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_LookupKeepMisses_Then_AppendsReferenceValuesAndNulls()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id,order\n1,A\n2,B\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64), new("order", ColumnTypeRecord.String)]),
+            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+                "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))], "Keep"),
+            new CsvOutputRecord("out", "enriched.csv")
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsWritten.ShouldBe(2);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/enriched.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("id,order,region\n1,A,west\n2,B,\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_LookupSkipsMisses_Then_DropsOnlyUnmatchedRows()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
+            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+                "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))], "Skip"),
+            new CsvOutputRecord("out", "enriched.csv")
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsRead.ShouldBe(2);
+        result.RowsWritten.ShouldBe(1);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/enriched.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("id,region\n1,west\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_LookupKeyIsDuplicated_Then_FailsWithoutPublishingOutput()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n1,east\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
+            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+                "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))]),
+            new CsvOutputRecord("out", "enriched.csv")
+        ]);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+
+        error.BlockId.ShouldBe("lookup");
+        error.Message.ShouldContain("not unique");
+        File.Exists(Path.Combine(_root, "output/enriched.csv")).ShouldBeFalse();
+        Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Execute_When_LookupHasNoMatchAndFails_Then_ReportsSourceRecordAndCleansTemporaryOutput()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
+            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+                "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))]),
+            new CsvOutputRecord("out", "enriched.csv")
+        ]);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+
+        error.BlockId.ShouldBe("lookup");
+        error.Message.ShouldContain("source record 2");
+        File.Exists(Path.Combine(_root, "output/enriched.csv")).ShouldBeFalse();
+        Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Execute_When_GroupCountExceedsConfiguredLimit_Then_FailsAndCleansTemporaryOutput()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/sales.csv"), "region,sales\nwest,1\neast,2\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "sales.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
+            new GroupAggregateRecord("aggregate", ["region"], [
+                new("Count", null, new("rows", ColumnTypeRecord.Int64))
+            ], 1),
+            new CsvOutputRecord("out", "summary.csv")
+        ]);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+
+        error.BlockId.ShouldBe("aggregate");
+        error.Message.ShouldContain("configured limit of 1");
+        Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Execute_When_AggregateFeedsLookup_Then_EnrichesGroupedRows()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/sales.csv"), "country,sales\nUS,10\nCA,7\nUS,5\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/owners.csv"), "code,owner\nUS,Ana\nCA,Lee\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "sales.csv", [new("country", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
+            new GroupAggregateRecord("aggregate", ["country"], [
+                new("Sum", "sales", new("total", ColumnTypeRecord.Int64))
+            ]),
+            new LookupRecord("lookup", "owners.csv", [new("code", ColumnTypeRecord.String), new("owner", ColumnTypeRecord.String)],
+                "country", "code", [new("owner", new("owner", ColumnTypeRecord.String, true))]),
+            new CsvOutputRecord("out", "summary.csv")
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsWritten.ShouldBe(2);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/summary.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("country,total,owner\nUS,15,Ana\nCA,7,Lee\n");
     }
 
     [TestMethod]

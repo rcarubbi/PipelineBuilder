@@ -24,7 +24,7 @@ function RunResult({ run }: { run: Run }) {
     <div className={`run-route route-progress-${progress}${failed ? ' has-failed' : ''}${cancelled ? ' is-cancelled' : ''}`} aria-hidden="true">
       <i className="run-stop" /><i className="run-segment" /><i className="run-stop" /><i className="run-segment" /><i className="run-stop" />
     </div>
-    <Badge variant={succeeded ? 'secondary' : failed ? 'destructive' : 'outline'}>{label}</Badge>
+    <Badge className={failed ? 'run-failure-badge' : undefined} variant={succeeded ? 'secondary' : failed ? 'destructive' : 'outline'}>{label}</Badge>
     {succeeded ? <p>Read {run.rowsRead} records · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten - (run.rowsRejected ?? 0)} · rejected {run.rowsRejected ?? 0}.</p>
       : failed ? <p>{run.error || 'No failure reason was recorded.'}</p>
         : <p>{run.status === 'Queued' ? 'Waiting for execution.' : run.status === 'Running' ? 'Execution in progress.' : 'Execution was cancelled.'}</p>}

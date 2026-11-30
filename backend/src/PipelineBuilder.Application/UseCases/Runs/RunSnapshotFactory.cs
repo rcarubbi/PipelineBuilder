@@ -140,6 +140,25 @@ internal static partial class RunSnapshotFactory
                     ExcelInputRecord input => input with { Path = input.PathExpression is null ? Resolve(input.Path) : Evaluate(input.PathExpression, 0), Sheet = Resolve(input.Sheet), HasHeader = ResolveBoolean(input.HasHeader, input.HasHeaderVariable), HasHeaderVariable = null, Schema = input.Schema.Select(ResolveColumn).ToArray(), PathExpression = null },
                     ExcelOutputRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), Sheet = Resolve(output.Sheet), HasHeader = ResolveBoolean(output.HasHeader, output.HasHeaderVariable), HasHeaderVariable = null, PathExpression = null },
                     MapRecord map => map with { Mappings = map.Mappings.Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target), Format = m.Format is null ? null : Resolve(m.Format) }).ToArray() },
+                    GroupAggregateRecord aggregate => aggregate with
+                    {
+                        GroupBy = aggregate.GroupBy.Select(Resolve).ToArray(),
+                        Aggregations = aggregate.Aggregations.Select(item => item with
+                        {
+                            Source = item.Source is null ? null : Resolve(item.Source),
+                            Target = ResolveColumn(item.Target)
+                        }).ToArray()
+                    },
+                    LookupRecord lookup => lookup with
+                    {
+                        Path = lookup.PathExpression is null ? Resolve(lookup.Path) : Evaluate(lookup.PathExpression, 0),
+                        PathExpression = null,
+                        Delimiter = Resolve(lookup.Delimiter),
+                        Key = Resolve(lookup.Key),
+                        LookupKey = Resolve(lookup.LookupKey),
+                        Schema = lookup.Schema.Select(ResolveColumn).ToArray(),
+                        Columns = lookup.Columns.Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
+                    },
                     ApiInputRecord api => api with
                     {
                         Url = Resolve(api.Url), Method = Resolve(api.Method), Format = Resolve(api.Format),

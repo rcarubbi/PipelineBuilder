@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="../../src/PipelineBuilder.Infrastructure/PipelineBuilder.Infrastructure.csproj" />
+    <None Include="../../../data/input/inventory.xlsx" Link="Fixtures/inventory.xlsx" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="ExcelReader.NET" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Testcontainers.PostgreSql" />

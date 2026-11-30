@@ -8,8 +8,8 @@ const lightTheme = Blockly.Theme.defineTheme('pipeline-light', {
   base: Blockly.Themes.Zelos,
   componentStyles: {
     workspaceBackgroundColour: '#F1F4EE',
-    toolboxBackgroundColour: '#18363A',
-    toolboxForegroundColour: '#F1F4EE',
+    toolboxBackgroundColour: '#FAFBF7',
+    toolboxForegroundColour: '#18363A',
     flyoutBackgroundColour: '#FAFBF7',
     flyoutForegroundColour: '#18363A',
     scrollbarColour: '#8CA7A0',

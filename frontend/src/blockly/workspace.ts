@@ -1,7 +1,7 @@
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
-import { columnTypes, type Column, type Definition, type Mapping, type Predicate, type Step, type ComparisonOperator, type TextExpression } from '../pipeline/types';
+import { columnTypes, type Column, type Definition, type Mapping, type Predicate, type Step, type ComparisonOperator, type TextExpression, type Aggregation } from '../pipeline/types';
 
 // Blockly's locale types include a synthetic default export; the ESM locale contains named strings.
 Blockly.setLocale(Object.fromEntries(Object.entries(En).filter((entry): entry is [string, string] => typeof entry[1] === 'string')));
@@ -14,6 +14,8 @@ Blockly.common.defineBlocksWithJsonArray([
   { type: 'pipeline_map', message0: 'Map / Convert columns', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Select this block to configure its output columns.' },
   { type: 'pipeline_filter', message0: 'Keep rows where %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230 },
   { type: 'pipeline_validateRows', message0: 'Validate rows: %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 20 },
+  { type: 'pipeline_groupAggregate', message0: 'Group & aggregate rows', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Group rows and calculate Count, Sum, Min or Max.' },
+  { type: 'pipeline_lookup', message0: 'Lookup from CSV %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Enrich rows from a bounded reference CSV.' },
   { type: 'pipeline_parquet', message0: 'Write Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_csvOutput', message0: 'Write CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
@@ -61,7 +63,7 @@ Blockly.common.defineBlocksWithJsonArray([
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
     { kind: 'category', name: 'Input', colour: '165', contents: ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
@@ -69,7 +71,12 @@ export const toolbox = {
   ],
 };
 
-export function getBlockData(block: Blockly.Block): { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string } {
+export function getBlockData(block: Blockly.Block): {
+  schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
+  hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
+  groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; columns?: Mapping[];
+  key?: string; lookupKey?: string; onMissing?: 'Fail' | 'Keep' | 'Skip'; delimiter?: string;
+} {
   const data = block.data ? JSON.parse(block.data) : {};
   if (!data || typeof data !== 'object') throw new Error('Invalid block configuration.');
   return data;
@@ -84,6 +91,14 @@ export function schemaBefore(block: Blockly.Block): Column[] {
   for (const cursor of previous) {
     if (['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].includes(cursor.type)) schema = getBlockData(cursor).schema ?? [];
     if (cursor.type === 'pipeline_map') schema = (getBlockData(cursor).mappings ?? []).map(m => m.target);
+    if (cursor.type === 'pipeline_groupAggregate') {
+      const data = getBlockData(cursor);
+      schema = [
+        ...(data.groupBy ?? []).flatMap((name: string) => { const column = schema.find(c => c.name === name); return column ? [column] : []; }),
+        ...(data.aggregations ?? []).map((aggregation: Aggregation) => aggregation.target),
+      ];
+    }
+    if (cursor.type === 'pipeline_lookup') schema = [...schema, ...(getBlockData(cursor).columns ?? []).map((m: Mapping) => m.target)];
   }
   return schema;
 }
@@ -169,6 +184,29 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
         const data = getBlockData(block);
         steps.push({ type: 'validateRows', id: block.id, rules: [{ name: String(data.ruleName || 'Valid row'), criteria: compilePredicate(block.getInputTargetBlock('CRITERIA'), 0) }],
           onInvalid: data.onInvalid === 'Skip' ? 'Skip' : 'Fail' });
+        break;
+      }
+      case 'pipeline_groupAggregate': {
+        const data = getBlockData(block);
+        const groupBy = data.groupBy ?? [];
+        const aggregations = data.aggregations ?? [];
+        if (!Array.isArray(groupBy) || !Array.isArray(aggregations) || !aggregations.length ||
+            !aggregations.every((item: Aggregation) => item && ['Count', 'Sum', 'Min', 'Max'].includes(item.operation) && validColumn(item.target)))
+          throw new Error('Configure at least one valid aggregation.');
+        steps.push({ type: 'groupAggregate', id: block.id, groupBy, aggregations, maxGroups: Number(data.maxGroups ?? 10000) });
+        break;
+      }
+      case 'pipeline_lookup': {
+        const data = getBlockData(block);
+        const schema = data.schema;
+        const columns = data.columns;
+        if (!schema?.length || !schema.every(validColumn) || !columns?.length ||
+            !columns.every((m: Mapping) => m && typeof m.source === 'string' && validColumn(m.target)))
+          throw new Error('Configure a reference schema and at least one lookup output column.');
+        steps.push({ type: 'lookup', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')),
+          schema, key: String(data.key ?? ''), lookupKey: String(data.lookupKey ?? ''), columns,
+          onMissing: data.onMissing === 'Keep' || data.onMissing === 'Skip' ? data.onMissing : 'Fail',
+          delimiter: String(data.delimiter ?? ',') });
         break;
       }
       case 'pipeline_parquet': steps.push({ type: 'parquet', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')) }); break;
@@ -415,6 +453,11 @@ export function definitionToWorkspace(definition: Definition): Record<string, un
     else if (step.type === 'validateRows') {
       block.inputs = { CRITERIA: { block: predicateBlock(step.rules[0].criteria) } };
       block.data = JSON.stringify({ ruleName: step.rules[0].name, onInvalid: step.onInvalid });
+    }
+    else if (step.type === 'groupAggregate') block.data = JSON.stringify({ groupBy: step.groupBy, aggregations: step.aggregations, maxGroups: step.maxGroups });
+    else if (step.type === 'lookup') {
+      block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
+      block.data = JSON.stringify({ schema: step.schema, key: step.key, lookupKey: step.lookupKey, columns: step.columns, onMissing: step.onMissing, delimiter: step.delimiter });
     }
     else if (step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput') {
       block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };

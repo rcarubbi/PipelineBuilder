@@ -20,6 +20,13 @@ public sealed record FilterStep(string Id, IRowPredicate Criteria) : PipelineSte
 public sealed record ValidationRule(string Name, IRowPredicate Criteria);
 public enum InvalidRowAction { Fail, Skip }
 public sealed record ValidateRowsStep(string Id, ValidationRule[] Rules, InvalidRowAction OnInvalid = InvalidRowAction.Fail) : PipelineStep(Id);
+public enum AggregateOperation { Count, Sum, Min, Max }
+public sealed record AggregateColumn(string? Source, Column Target, AggregateOperation Operation);
+public sealed record GroupAggregateStep(string Id, string[] GroupBy, AggregateColumn[] Aggregations, int MaxGroups = 10000) : PipelineStep(Id);
+public enum LookupMissingAction { Fail, Keep, Skip }
+public sealed record LookupMapping(string Source, Column Target);
+public sealed record LookupStep(string Id, string Path, Column[] Schema, string Key, string LookupKey, LookupMapping[] Columns,
+    LookupMissingAction OnMissing = LookupMissingAction.Fail, string Delimiter = ",") : PipelineStep(Id);
 public sealed record ParquetStep(string Id, string Path) : PipelineStep(Id);
 public sealed record CsvOutputStep(string Id, string Path, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
 public sealed record ExcelOutputStep(string Id, string Path, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
@@ -72,6 +79,86 @@ public static class PipelineValidation
                     }
                     if (!Enum.IsDefined(validate.OnInvalid)) issues.Add(new(step.Id, "Choose Fail or Skip for invalid rows."));
                     break;
+                case GroupAggregateStep aggregate:
+                {
+                    if (aggregate.GroupBy is null || aggregate.Aggregations is not { Length: > 0 } || aggregate.MaxGroups is < 1 or > 50000)
+                        issues.Add(new(step.Id, "Add aggregations and set the group limit between 1 and 50000."));
+                    var groupNames = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var name in aggregate.GroupBy ?? [])
+                    {
+                        if (string.IsNullOrWhiteSpace(name) || !groupNames.Add(name))
+                            issues.Add(new(step.Id, "Group columns must be present and unique."));
+                        if (!current.Any(c => c.Name == name)) issues.Add(new(step.Id, $"Unknown group column '{name}'."));
+                    }
+                    var outputNames = new HashSet<string>(groupNames, StringComparer.Ordinal);
+                    foreach (var item in aggregate.Aggregations ?? [])
+                    {
+                        if (item is null || !Enum.IsDefined(item.Operation)) { issues.Add(new(step.Id, "Choose a supported aggregate operation.")); continue; }
+                        if (item.Operation == AggregateOperation.Count)
+                        {
+                            if (item.Source is not null || item.Target.Type != ColumnType.Int64 || item.Target.Nullable)
+                                issues.Add(new(step.Id, "Count counts rows and must produce a non-null Int64 column."));
+                        }
+                        else
+                        {
+                            var source = current.FirstOrDefault(c => c.Name == item.Source);
+                            if (source is null) issues.Add(new(step.Id, $"Unknown aggregate source column '{item.Source}'."));
+                            else if (item.Operation == AggregateOperation.Sum && source.Type is not (ColumnType.Int64 or ColumnType.Decimal or ColumnType.Double))
+                                issues.Add(new(step.Id, "Sum requires an Int64, Decimal or Double source."));
+                            else if (item.Operation is AggregateOperation.Min or AggregateOperation.Max &&
+                                source.Type is ColumnType.Boolean)
+                                issues.Add(new(step.Id, "Min and Max do not support Boolean columns."));
+                            else if (source.Type != item.Target.Type)
+                                issues.Add(new(step.Id, "Aggregate output type must match its source column."));
+                            if (source is not null && item.Target.Nullable != source.Nullable)
+                                issues.Add(new(step.Id, "Aggregate output nullability must match its source column."));
+                        }
+                        if (!outputNames.Add(item.Target.Name)) issues.Add(new(step.Id, $"Duplicate aggregate output column '{item.Target.Name}'."));
+                    }
+                    current = [
+                        ..(aggregate.GroupBy ?? []).Where(name => current.Any(c => c.Name == name)).Select(name => current.First(c => c.Name == name)),
+                        ..(aggregate.Aggregations ?? []).Where(item => item is not null).Select(item => item.Target)
+                    ];
+                    break;
+                }
+                case LookupStep lookup:
+                {
+                    var referenceSchema = lookup.Schema ?? [];
+                    if (string.IsNullOrWhiteSpace(lookup.Path)) issues.Add(new(step.Id, "Lookup reference CSV path is required."));
+                    if (lookup.Delimiter.Length != 1 || lookup.Delimiter is "\r" or "\n" or "\"")
+                        issues.Add(new(step.Id, "Choose one valid lookup CSV delimiter."));
+                    if (!Enum.IsDefined(lookup.OnMissing)) issues.Add(new(step.Id, "Choose Fail, Keep or Skip for lookup misses."));
+                    if (lookup.Schema is not { Length: >= 1 and <= 200 } ||
+                        lookup.Schema.Any(column => column is null || string.IsNullOrWhiteSpace(column.Name)) ||
+                        lookup.Schema.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count() != lookup.Schema.Length)
+                        issues.Add(new(step.Id, "Lookup reference schema needs 1 to 200 uniquely named columns."));
+                    foreach (var column in referenceSchema)
+                    {
+                        if (!Enum.IsDefined(column.Type)) issues.Add(new(step.Id, $"Unknown lookup column type for '{column.Name}'."));
+                        if (column.Type == ColumnType.Decimal && (column.Precision is < 1 or > 28 || column.Scale < 0 || column.Scale > column.Precision))
+                            issues.Add(new(step.Id, $"Invalid decimal precision or scale for lookup column '{column.Name}'."));
+                    }
+                    var inputKey = current.FirstOrDefault(c => c.Name == lookup.Key);
+                    var referenceKey = referenceSchema.FirstOrDefault(c => c.Name == lookup.LookupKey);
+                    if (inputKey is null) issues.Add(new(step.Id, $"Unknown lookup key column '{lookup.Key}'."));
+                    if (referenceKey is null) issues.Add(new(step.Id, $"Unknown reference key column '{lookup.LookupKey}'."));
+                    else if (inputKey is not null && inputKey.Type != referenceKey.Type)
+                        issues.Add(new(step.Id, "Lookup key columns must have the same type."));
+                    var outputNames = new HashSet<string>(current.Select(c => c.Name), StringComparer.Ordinal);
+                    foreach (var mapping in lookup.Columns ?? [])
+                    {
+                        var source = referenceSchema.FirstOrDefault(column => column.Name == mapping?.Source);
+                        if (mapping is null || source is null)
+                            issues.Add(new(step.Id, $"Unknown lookup source column '{mapping?.Source}'."));
+                        if (mapping is not null && source is not null && source.Type != mapping.Target.Type)
+                            issues.Add(new(step.Id, "Lookup output type must match its reference column."));
+                        if (mapping is not null && (!mapping.Target.Nullable || !outputNames.Add(mapping.Target.Name)))
+                            issues.Add(new(step.Id, "Lookup outputs must be nullable and have new, unique names."));
+                    }
+                    if (lookup.Columns is not { Length: > 0 }) issues.Add(new(step.Id, "Select at least one lookup output column."));
+                    current = [..current, ..(lookup.Columns ?? []).Where(m => m is not null).Select(m => m.Target)];
+                    break;
+                }
                 case ParquetStep parquet:
                     if (index != definition.Steps.Length - 1) issues.Add(new(step.Id, "Parquet output must be last and unique."));
                     if (string.IsNullOrWhiteSpace(parquet.Path)) issues.Add(new(step.Id, "Output path is required."));

@@ -30,6 +30,8 @@ public sealed record TextUtcRecord(string Id, string Format, TextExpressionRecor
 [JsonDerivedType(typeof(MapRecord), "map")]
 [JsonDerivedType(typeof(FilterRecord), "filter")]
 [JsonDerivedType(typeof(ValidateRowsRecord), "validateRows")]
+[JsonDerivedType(typeof(GroupAggregateRecord), "groupAggregate")]
+[JsonDerivedType(typeof(LookupRecord), "lookup")]
 [JsonDerivedType(typeof(ParquetRecord), "parquet")]
 [JsonDerivedType(typeof(CsvOutputRecord), "csvOutput")]
 [JsonDerivedType(typeof(ParquetInputRecord), "parquetInput")]
@@ -43,6 +45,10 @@ public sealed record MapRecord(string Id, MappingRecord[] Mappings) : StepRecord
 public sealed record FilterRecord(string Id, PredicateRecord Criteria) : StepRecord(Id);
 public sealed record ValidationRuleRecord(string Name, PredicateRecord Criteria);
 public sealed record ValidateRowsRecord(string Id, ValidationRuleRecord[] Rules, string OnInvalid = "Fail") : StepRecord(Id);
+public sealed record AggregationRecord(string Operation, string? Source, ColumnRecord Target);
+public sealed record GroupAggregateRecord(string Id, string[] GroupBy, AggregationRecord[] Aggregations, int MaxGroups = 10000) : StepRecord(Id);
+public sealed record LookupRecord(string Id, string Path, ColumnRecord[] Schema, string Key, string LookupKey, MappingRecord[] Columns,
+    string OnMissing = "Fail", string Delimiter = ",", TextExpressionRecord? PathExpression = null) : StepRecord(Id);
 public sealed record ParquetRecord(string Id, string Path, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
 public sealed record CsvOutputRecord(string Id, string Path, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
 public sealed record ParquetInputRecord(string Id, string Path, ColumnRecord[] Schema, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
@@ -97,6 +103,12 @@ public static class DefinitionMapping
         FilterRecord filter => new FilterStep(filter.Id, filter.Criteria.MapTo()),
         ValidateRowsRecord validate => new ValidateRowsStep(validate.Id, validate.Rules.Select(r => new ValidationRule(r.Name, r.Criteria.MapTo())).ToArray(),
             Enum.Parse<InvalidRowAction>(validate.OnInvalid, true)),
+        GroupAggregateRecord aggregate => new GroupAggregateStep(aggregate.Id, aggregate.GroupBy,
+            aggregate.Aggregations.Select(a => new AggregateColumn(a.Source, a.Target.MapTo(), Enum.Parse<AggregateOperation>(a.Operation, true))).ToArray(),
+            aggregate.MaxGroups),
+        LookupRecord lookup => new LookupStep(lookup.Id, lookup.Path, lookup.Schema.Select(MapTo).ToArray(), lookup.Key, lookup.LookupKey,
+            lookup.Columns.Select(m => new LookupMapping(m.Source, m.Target.MapTo())).ToArray(),
+            Enum.Parse<LookupMissingAction>(lookup.OnMissing, true), lookup.Delimiter),
         ParquetRecord parquet => new ParquetStep(parquet.Id, parquet.Path),
         CsvOutputRecord csv => new CsvOutputStep(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputStep(parquet.Id, parquet.Path, parquet.Schema.Select(MapTo).ToArray()),

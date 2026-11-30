@@ -5,6 +5,8 @@ export interface Column {
   typeVariable?: string; nullableVariable?: string; precisionVariable?: string; scaleVariable?: string;
 }
 export interface Mapping { source: string; target: Column; format?: string | null }
+export type AggregateOperation = 'Count' | 'Sum' | 'Min' | 'Max';
+export interface Aggregation { operation: AggregateOperation; source?: string; target: Column }
 export type ComparisonOperator = 'equal' | 'notEqual' | 'greater' | 'greaterOrEqual' | 'less' | 'lessOrEqual';
 export type Predicate =
   | { kind: 'compare'; column: string; operator: ComparisonOperator; value: string; columnExpression?: TextExpression; valueExpression?: TextExpression; operatorVariable?: string }
@@ -24,6 +26,8 @@ export type Step =
   | { type: 'map'; id: string; mappings: Mapping[] }
   | { type: 'filter'; id: string; criteria: Predicate }
   | { type: 'validateRows'; id: string; rules: { name: string; criteria: Predicate }[]; onInvalid: 'Fail' | 'Skip' }
+  | { type: 'groupAggregate'; id: string; groupBy: string[]; aggregations: Aggregation[]; maxGroups: number }
+  | { type: 'lookup'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; key: string; lookupKey: string; columns: Mapping[]; onMissing: 'Fail' | 'Keep' | 'Skip'; delimiter: string }
   | { type: 'parquet'; id: string; path: string; pathExpression?: TextExpression }
   | { type: 'csvOutput'; id: string; path: string; pathExpression?: TextExpression; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { type: 'excelOutput'; id: string; path: string; pathExpression?: TextExpression; sheet: string; hasHeader: boolean; hasHeaderVariable?: string };
@@ -59,6 +63,11 @@ export function inferSchemas(definition: Definition): Analysis['schemas'] {
     const input = current;
     if (step.type === 'csv' || step.type === 'parquetInput' || step.type === 'excelInput' || step.type === 'apiInput' || step.type === 'postgresInput') current = step.schema;
     if (step.type === 'map') current = step.mappings.map(m => m.target);
+    if (step.type === 'groupAggregate') current = [
+      ...step.groupBy.flatMap(name => { const column = current.find(c => c.name === name); return column ? [column] : []; }),
+      ...step.aggregations.map(aggregation => aggregation.target),
+    ];
+    if (step.type === 'lookup') current = [...current, ...step.columns.map(mapping => mapping.target)];
     if (step.type === 'validateRows') { /* validation preserves schema */ }
     return { blockId: step.id, input, output: step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput' ? [] : current };
   });

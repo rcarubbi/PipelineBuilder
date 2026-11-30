@@ -26,6 +26,9 @@ const paths = {
   unlink: 'M9 15 15 9M8 12l-2 2a3 3 0 0 0 4 4l2-2M16 12l2-2a3 3 0 0 0-4-4l-2 2M4 4l16 16',
   import: 'M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4',
   export: 'M12 15V3m-5 5 5-5 5 5M4 17v4h16v-4',
+  database: 'M4 5c0-1.1 3.6-2 8-2s8 .9 8 2-3.6 2-8 2-8-.9-8-2Zm0 0v7c0 1.1 3.6 2 8 2s8-.9 8-2V5m-16 7v7c0 1.1 3.6 2 8 2s8-.9 8-2v-7',
+  table: 'M3 4h18v16H3ZM3 10h18M9 4v16M15 4v16',
+  globe: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm-9-10h18M12 2a15 15 0 0 1 0 20m0-20a15 15 0 0 0 0 20',
 };
 type IconName = keyof typeof paths | 'and' | 'or' | 'not' | 'null';
 

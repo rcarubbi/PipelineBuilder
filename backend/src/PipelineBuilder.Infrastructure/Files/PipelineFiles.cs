@@ -124,9 +124,36 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             string outputPath;
             try { outputPath = paths.Output(outputPathExpression); }
             catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, output.Id, ex); }
-            temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
             var outputSchema = analysis.Schemas[^1].Input;
-            long read = 0, written = 0, rejected = 0;
+            long written = 0;
+            var state = new RunState();
+            async IAsyncEnumerable<PipelineRow> Source([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+            {
+                activeBlock = input.Id;
+                await foreach (var row in PipelineInputReader.Read(input, inputPath, postgresResilience, token))
+                {
+                    token.ThrowIfCancellationRequested();
+                    state.Read++;
+                    if (state.Read % BatchSize == 0 && await isCancelled(token)) throw new OperationCanceledException("Run cancelled.");
+                    yield return new(row, state.Read);
+                }
+            }
+            IAsyncEnumerable<PipelineRow> rows = Source(ct);
+            for (var i = 1; i < pipeline.Steps.Length - 1; i++)
+            {
+                var step = pipeline.Steps[i];
+                activeBlock = step.Id;
+                if (step is LookupStep lookup)
+                {
+                    var reference = await LoadLookup(lookup, paths.Input(lookup.Path), ct);
+                    rows = ApplyLookup(rows, lookup, reference, isCancelled, ct);
+                }
+                else if (step is GroupAggregateStep aggregate)
+                    rows = ApplyAggregate(rows, aggregate, isCancelled, ct);
+                else
+                    rows = ApplyRowTransform(rows, step, analysis.Schemas[i].Input, state, isCancelled, ct);
+            }
+            temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
             {
                 var parquetSchema = output is ParquetStep ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
@@ -143,57 +170,21 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                     await csvOutput!.NextRecordAsync();
                 }
                 List<Dictionary<string, object?>> batch = [];
-                await foreach (var inputRow in PipelineInputReader.Read(input, inputPath, postgresResilience, ct))
+                await foreach (var entry in rows)
                 {
                     ct.ThrowIfCancellationRequested();
-                    activeBlock = input.Id;
-                    if (read % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
-                    read++;
-                    var row = inputRow;
-                    var keep = true;
-                    for (var i = 1; i < pipeline.Steps.Length - 1; i++)
+                    activeBlock = output.Id;
+                    var row = entry.Values;
+                    if (csvOutput is not null)
                     {
-                        activeBlock = pipeline.Steps[i].Id;
-                        switch (pipeline.Steps[i])
-                        {
-                            case MapStep map:
-                                row = map.Mappings.ToDictionary(m => m.Target.Name, m => ConvertValue(ValueConversion.Format(row[m.Source]), m.Target, m.Format, read, map.Id), StringComparer.Ordinal);
-                                break;
-                            case FilterStep filter:
-                                keep = filter.Criteria.Evaluate(row, analysis.Schemas[i].Input);
-                                break;
-                            case ValidateRowsStep validate:
-                                var failed = validate.Rules.FirstOrDefault(rule => !rule.Criteria.Evaluate(row, analysis.Schemas[i].Input));
-                                if (failed is not null)
-                                {
-                                    if (validate.OnInvalid == InvalidRowAction.Fail)
-                                        throw new PipelineDataException($"Validation rule '{failed.Name}' failed at source record {read}.", validate.Id);
-                                    rejected++;
-                                    keep = false;
-                                }
-                                break;
-                        }
-                        if (!keep) break;
+                        foreach (var column in outputSchema) csvOutput.WriteField(ValueConversion.Format(row[column.Name]));
+                        await csvOutput.NextRecordAsync();
                     }
-                    if (keep)
-                    {
-                        if (csvOutput is not null)
-                        {
-                            activeBlock = output.Id;
-                            foreach (var column in outputSchema) csvOutput.WriteField(ValueConversion.Format(row[column.Name]));
-                            await csvOutput.NextRecordAsync();
-                        }
-                        else if (excelWriter is not null)
-                        {
-                            activeBlock = output.Id;
-                            excelWriter.Write(outputSchema.Select(column => row[column.Name]));
-                        }
-                        else batch.Add(row);
-                        written++;
-                    }
+                    else if (excelWriter is not null) excelWriter.Write(outputSchema.Select(column => row[column.Name]));
+                    else batch.Add(row);
+                    written++;
                     if (batch.Count == BatchSize)
                     {
-                        activeBlock = output.Id;
                         await ParquetBatchWriter.Write(writer!, parquetSchema!, outputSchema, batch, ct);
                         batch.Clear();
                     }
@@ -207,7 +198,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             paths.Output(outputPathExpression);
             File.Move(temporary, outputPath, overwrite: false);
             temporary = null;
-            return new(read, written, rejected);
+            return new(state.Read, written, state.Rejected);
         }
         catch (PipelineDataException ex) when (ex.BlockId is null)
         {
@@ -235,6 +226,200 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             if (temporary is not null && File.Exists(temporary)) File.Delete(temporary);
         }
     }
+
+    private sealed record PipelineRow(Dictionary<string, object?> Values, long RecordNumber);
+    private sealed class RunState { public long Read; public long Rejected; }
+    private sealed class AggregateGroup(object?[] keys, long rows, object?[] values)
+    {
+        public object?[] Keys { get; } = keys;
+        public long Rows { get; set; } = rows;
+        public object?[] Values { get; } = values;
+    }
+    private sealed record LookupIndex(Dictionary<object, Dictionary<string, object?>> Rows);
+    private const long MaxLookupBytes = 50 * 1024 * 1024;
+    private const int MaxLookupRows = 100_000;
+
+    private static async IAsyncEnumerable<PipelineRow> ApplyRowTransform(IAsyncEnumerable<PipelineRow> rows, PipelineStep step,
+        Column[] schema, RunState state, Func<CancellationToken, Task<bool>> isCancelled,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        long processed = 0;
+        await foreach (var entry in rows)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            var row = entry.Values;
+            switch (step)
+            {
+                case MapStep map:
+                    row = map.Mappings.ToDictionary(m => m.Target.Name,
+                        m => ConvertValue(ValueConversion.Format(row[m.Source]), m.Target, m.Format, entry.RecordNumber, map.Id),
+                        StringComparer.Ordinal);
+                    break;
+                case FilterStep filter when !filter.Criteria.Evaluate(row, schema):
+                    continue;
+                case ValidateRowsStep validate:
+                    var failed = validate.Rules.FirstOrDefault(rule => !rule.Criteria.Evaluate(row, schema));
+                    if (failed is not null)
+                    {
+                        if (validate.OnInvalid == InvalidRowAction.Fail)
+                            throw new PipelineDataException($"Validation rule '{failed.Name}' failed at source record {entry.RecordNumber}.", validate.Id);
+                        state.Rejected++;
+                        continue;
+                    }
+                    break;
+            }
+            yield return new(row, entry.RecordNumber);
+        }
+    }
+
+    private static async Task<LookupIndex> LoadLookup(LookupStep lookup, string path, CancellationToken ct)
+    {
+        try
+        {
+            if (new FileInfo(path).Length > MaxLookupBytes)
+                throw new PipelineDataException("Lookup CSV exceeds the 50 MiB limit.", lookup.Id);
+            using var reader = new StreamReader(path, new UTF8Encoding(false, true));
+            using var csv = new CsvReader(reader, Configuration(lookup.Delimiter, true));
+            if (!await csv.ReadAsync()) throw new PipelineDataException("Lookup CSV header is missing.", lookup.Id);
+            csv.ReadHeader();
+            var headers = csv.HeaderRecord!;
+            if (headers.Length != lookup.Schema.Length || headers.Distinct(StringComparer.Ordinal).Count() != headers.Length ||
+                !lookup.Schema.All(column => headers.Contains(column.Name, StringComparer.Ordinal)))
+                throw new PipelineDataException("Lookup CSV columns do not match the configured schema.", lookup.Id);
+            var index = new Dictionary<object, Dictionary<string, object?>>();
+            long rowNumber = 0;
+            while (await csv.ReadAsync())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (++rowNumber > MaxLookupRows) throw new PipelineDataException("Lookup CSV exceeds the 100000 record limit.", lookup.Id);
+                if (csv.Parser.Count != lookup.Schema.Length) throw new PipelineDataException($"Lookup CSV record {rowNumber} has an unexpected number of fields.", lookup.Id);
+                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                foreach (var column in lookup.Schema)
+                    row[column.Name] = ConvertValue(csv.GetField(column.Name), column, null, rowNumber, lookup.Id);
+                var key = row[lookup.LookupKey];
+                if (key is null) throw new PipelineDataException($"Lookup key is null at reference record {rowNumber}.", lookup.Id);
+                if (!index.TryAdd(key, row)) throw new PipelineDataException($"Lookup key is not unique at reference record {rowNumber}.", lookup.Id);
+            }
+            return new(index);
+        }
+        catch (PipelineDataException) { throw; }
+        catch (Exception ex) when (ex is CsvHelperException or IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            throw new PipelineDataException("Lookup CSV could not be read. Check its UTF-8 encoding, access and field structure.", lookup.Id, ex);
+        }
+    }
+
+    private static async IAsyncEnumerable<PipelineRow> ApplyLookup(IAsyncEnumerable<PipelineRow> rows, LookupStep lookup,
+        LookupIndex reference, Func<CancellationToken, Task<bool>> isCancelled,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        long processed = 0;
+        await foreach (var entry in rows)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            var key = entry.Values[lookup.Key];
+            if (key is null || !reference.Rows.TryGetValue(key, out var found))
+            {
+                if (lookup.OnMissing == LookupMissingAction.Fail)
+                    throw new PipelineDataException($"No lookup match at source record {entry.RecordNumber}.", lookup.Id);
+                if (lookup.OnMissing == LookupMissingAction.Skip) continue;
+                var missing = new Dictionary<string, object?>(entry.Values, StringComparer.Ordinal);
+                foreach (var mapping in lookup.Columns) missing[mapping.Target.Name] = null;
+                yield return new(missing, entry.RecordNumber);
+                continue;
+            }
+            var enriched = new Dictionary<string, object?>(entry.Values, StringComparer.Ordinal);
+            foreach (var mapping in lookup.Columns) enriched[mapping.Target.Name] = found[mapping.Source];
+            yield return new(enriched, entry.RecordNumber);
+        }
+    }
+
+    private static async IAsyncEnumerable<PipelineRow> ApplyAggregate(IAsyncEnumerable<PipelineRow> rows, GroupAggregateStep step,
+        Func<CancellationToken, Task<bool>> isCancelled,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var groups = new Dictionary<string, AggregateGroup>(StringComparer.Ordinal);
+        var ordered = new List<AggregateGroup>();
+        long processed = 0;
+        try
+        {
+            await foreach (var entry in rows)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+                var keys = step.GroupBy.Select(name => entry.Values[name]).ToArray();
+                var groupKey = string.Join("", step.GroupBy.Select(name =>
+                {
+                    var value = entry.Values[name];
+                    if (value is null) return "-1:";
+                    var formatted = ValueConversion.Format(value) ?? "";
+                    return $"{formatted.Length}:{formatted}";
+                }));
+                if (!groups.TryGetValue(groupKey, out var group))
+                {
+                    if (groups.Count >= step.MaxGroups) throw new PipelineDataException($"Group count exceeds the configured limit of {step.MaxGroups}.", step.Id);
+                    group = new(keys, 0, new object?[step.Aggregations.Length]);
+                    groups.Add(groupKey, group);
+                    ordered.Add(group);
+                }
+                group.Rows = checked(group.Rows + 1);
+                for (var i = 0; i < step.Aggregations.Length; i++)
+                {
+                    var aggregate = step.Aggregations[i];
+                    if (aggregate.Operation == AggregateOperation.Count) continue;
+                    var value = entry.Values[aggregate.Source!];
+                    if (value is null) continue;
+                    var current = group.Values[i];
+                    group.Values[i] = aggregate.Operation switch
+                    {
+                        AggregateOperation.Sum => Add(current, value),
+                        AggregateOperation.Min => current is null || Compare(value, current) < 0 ? value : current,
+                        AggregateOperation.Max => current is null || Compare(value, current) > 0 ? value : current,
+                        _ => current,
+                    };
+                }
+            }
+            if (step.GroupBy.Length == 0 && ordered.Count == 0)
+            {
+                var empty = new AggregateGroup([], 0, new object?[step.Aggregations.Length]);
+                ordered.Add(empty);
+            }
+        }
+        catch (OverflowException ex) { throw new PipelineDataException("Aggregate value exceeded its output type range.", step.Id, ex); }
+
+        long outputRecord = 0;
+        foreach (var group in ordered)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++outputRecord % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var i = 0; i < step.GroupBy.Length; i++) result[step.GroupBy[i]] = group.Keys[i];
+            for (var i = 0; i < step.Aggregations.Length; i++)
+            {
+                var aggregate = step.Aggregations[i];
+                var value = aggregate.Operation == AggregateOperation.Count ? group.Rows : group.Values[i];
+                result[aggregate.Target.Name] = ConvertValue(ValueConversion.Format(value), aggregate.Target, null, outputRecord, step.Id);
+            }
+            yield return new(result, outputRecord);
+        }
+    }
+
+    private static object Add(object? current, object value) => value switch
+    {
+        long number => checked((long)(current ?? 0L) + number),
+        decimal number => checked((decimal)(current ?? 0m) + number),
+        double number => (double)(current ?? 0d) + number,
+        _ => throw new InvalidOperationException("Unsupported Sum type.")
+    };
+
+    private static int Compare(object left, object right) => (left, right) switch
+    {
+        (string a, string b) => StringComparer.Ordinal.Compare(a, b),
+        (IComparable a, _) => a.CompareTo(right),
+        _ => throw new InvalidOperationException("Unsupported Min/Max type.")
+    };
 
     internal static object? ConvertValue(string? text, Column column, string? format, long row, string blockId)
     {

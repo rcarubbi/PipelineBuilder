@@ -23,6 +23,8 @@ public sealed record DefinitionModel([property: JsonRequired] int FormatVersion,
 [JsonDerivedType(typeof(MapModel), "map")]
 [JsonDerivedType(typeof(FilterModel), "filter")]
 [JsonDerivedType(typeof(ValidateRowsModel), "validateRows")]
+[JsonDerivedType(typeof(GroupAggregateModel), "groupAggregate")]
+[JsonDerivedType(typeof(LookupModel), "lookup")]
 [JsonDerivedType(typeof(ParquetModel), "parquet")]
 [JsonDerivedType(typeof(CsvOutputModel), "csvOutput")]
 [JsonDerivedType(typeof(ParquetInputModel), "parquetInput")]
@@ -39,6 +41,11 @@ public abstract record StepModel(string Id)
         MapRecord map => new MapModel(map.Id, map.Mappings.Select(m => new MappingModel(m.Source, ColumnModel.MapFrom(m.Target), m.Format)).ToArray()),
         FilterRecord filter => new FilterModel(filter.Id, PredicateModel.MapFrom(filter.Criteria)),
         ValidateRowsRecord validate => new ValidateRowsModel(validate.Id, validate.Rules.Select(r => new ValidationRuleModel(r.Name, PredicateModel.MapFrom(r.Criteria))).ToArray(), validate.OnInvalid),
+        GroupAggregateRecord aggregate => new GroupAggregateModel(aggregate.Id, aggregate.GroupBy,
+            aggregate.Aggregations.Select(item => new AggregationModel(item.Operation, ColumnModel.MapFrom(item.Target), item.Source)).ToArray(), aggregate.MaxGroups),
+        LookupRecord lookup => new LookupModel(lookup.Id, lookup.Path, lookup.Schema.Select(ColumnModel.MapFrom).ToArray(), lookup.Key, lookup.LookupKey,
+            lookup.Columns.Select(mapping => new MappingModel(mapping.Source, ColumnModel.MapFrom(mapping.Target))).ToArray(),
+            lookup.OnMissing, lookup.Delimiter, lookup.PathExpression),
         ParquetRecord parquet => new ParquetModel(parquet.Id, parquet.Path, parquet.PathExpression),
         CsvOutputRecord csv => new CsvOutputModel(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputModel(parquet.Id, parquet.Path, parquet.Schema.Select(ColumnModel.MapFrom).ToArray(), parquet.PathExpression),
@@ -152,6 +159,18 @@ public sealed record AnalysisResponse(IssueModel[] Issues, SchemaModel[] Schemas
 {
     public static AnalysisResponse MapFrom(AnalysisRecord analysis) => new(analysis.Issues.Select(i => new IssueModel(i.BlockId, i.Message)).ToArray(),
         analysis.Schemas.Select(s => new SchemaModel(s.BlockId, s.Input.Select(ColumnModel.MapFrom).ToArray(), s.Output.Select(ColumnModel.MapFrom).ToArray())).ToArray());
+}
+public sealed record AggregationModel(string Operation, ColumnModel Target, string? Source = null);
+public sealed record GroupAggregateModel(string Id, string[] GroupBy, AggregationModel[] Aggregations, int MaxGroups = 10000) : StepModel(Id)
+{
+    public override StepRecord MapTo() => new GroupAggregateRecord(Id, GroupBy,
+        Aggregations?.Select(item => new AggregationRecord(item.Operation, item.Source, item.Target.MapTo())).ToArray()!, MaxGroups);
+}
+public sealed record LookupModel(string Id, string Path, ColumnModel[] Schema, string Key, string LookupKey, MappingModel[] Columns,
+    string OnMissing = "Fail", string Delimiter = ",", TextExpressionRecord? PathExpression = null) : StepModel(Id)
+{
+    public override StepRecord MapTo() => new LookupRecord(Id, Path, Schema?.Select(column => column.MapTo()).ToArray()!, Key, LookupKey,
+        Columns?.Select(mapping => new MappingRecord(mapping.Source, mapping.Target.MapTo())).ToArray()!, OnMissing, Delimiter, PathExpression);
 }
 public sealed record ValidationRuleModel(string Name, PredicateModel Criteria);
 public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, string OnInvalid = "Fail") : StepModel(Id)

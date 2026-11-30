@@ -14,6 +14,7 @@ describe('BlockEditor selection', () => {
   beforeEach(() => {
     addChangeListener.mockClear();
     vi.mocked(Blockly.inject).mockReturnValue({
+      setTheme: vi.fn(),
       addChangeListener,
       removeChangeListener: vi.fn(),
       dispose: vi.fn(),
