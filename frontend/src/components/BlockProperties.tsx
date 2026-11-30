@@ -186,8 +186,8 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       const addAggregation = () => data({ aggregations: [...aggregations, { operation: 'Count', target: { name: `count${aggregations.length ? aggregations.length + 1 : ''}`, type: 'int64', nullable: false } }] });
       return <>
         <fieldset><legend>Group by</legend>
-          {inputSchema.map(column => <label className="inline" key={column.name}><input type="checkbox" checked={groupBy.includes(column.name)}
-            onChange={event => data({ groupBy: event.target.checked ? [...groupBy, column.name] : groupBy.filter(name => name !== column.name) })} />{column.name}</label>)}
+          {inputSchema.map(column => <label className="group-by-option" key={column.name}><input type="checkbox" checked={groupBy.includes(column.name)}
+            onChange={event => data({ groupBy: event.target.checked ? [...groupBy, column.name] : groupBy.filter(name => name !== column.name) })} /><span>{column.name}</span></label>)}
           {!inputSchema.length && <p className="muted">Connect an input to choose group columns.</p>}
         </fieldset>
         <label>Maximum groups<Input type="number" min={1} max={50000} value={Number(configuration.maxGroups ?? 10000)}
