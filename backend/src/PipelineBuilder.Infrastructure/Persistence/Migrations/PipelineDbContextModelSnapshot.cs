@@ -357,6 +357,11 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.Property<long>("RowsRead")
                         .HasColumnType("bigint");
 
+                    b.Property<long>("RowsRejected")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L);
+
                     b.Property<long>("RowsWritten")
                         .HasColumnType("bigint");
 

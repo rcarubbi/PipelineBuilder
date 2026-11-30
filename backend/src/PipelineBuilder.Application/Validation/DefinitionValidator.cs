@@ -25,6 +25,13 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
                 case FilterRecord filter:
                     if (!ValidPredicate(filter.Criteria, 0)) context.AddFailure("Use a valid typed filter expression (maximum depth 12).");
                     break;
+                case ValidateRowsRecord validate:
+                    if (validate.Rules is not { Length: > 0 } || validate.Rules.Any(rule =>
+                        rule is null || string.IsNullOrWhiteSpace(rule.Name) || rule.Name.Length > 100 || !ValidPredicate(rule.Criteria, 0)) ||
+                        validate.Rules.Select(rule => rule.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != validate.Rules.Length ||
+                        validate.OnInvalid is not ("Fail" or "Skip"))
+                        context.AddFailure("Use named validation rules with valid predicates and choose Fail or Skip.");
+                    break;
                 case ParquetRecord parquet:
                     if (parquet.Path is null) context.AddFailure("Output path is required.");
                     break;

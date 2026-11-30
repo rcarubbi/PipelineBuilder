@@ -13,6 +13,7 @@ Blockly.common.defineBlocksWithJsonArray([
   ], nextStatement: 'Pipeline', colour: 165, tooltip: 'Select this block to edit or discover its schema.' },
   { type: 'pipeline_map', message0: 'Map / Convert columns', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Select this block to configure its output columns.' },
   { type: 'pipeline_filter', message0: 'Keep rows where %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230 },
+  { type: 'pipeline_validateRows', message0: 'Validate rows: %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_parquet', message0: 'Write Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_csvOutput', message0: 'Write CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
@@ -60,7 +61,7 @@ Blockly.common.defineBlocksWithJsonArray([
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
     { kind: 'category', name: 'Input', colour: '165', contents: ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
@@ -68,7 +69,7 @@ export const toolbox = {
   ],
 };
 
-export function getBlockData(block: Blockly.Block): { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown> } {
+export function getBlockData(block: Blockly.Block): { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string } {
   const data = block.data ? JSON.parse(block.data) : {};
   if (!data || typeof data !== 'object') throw new Error('Invalid block configuration.');
   return data;
@@ -164,6 +165,12 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
         break;
       }
       case 'pipeline_filter': steps.push({ type: 'filter', id: block.id, criteria: compilePredicate(block.getInputTargetBlock('CRITERIA'), 0) }); break;
+      case 'pipeline_validateRows': {
+        const data = getBlockData(block);
+        steps.push({ type: 'validateRows', id: block.id, rules: [{ name: String(data.ruleName || 'Valid row'), criteria: compilePredicate(block.getInputTargetBlock('CRITERIA'), 0) }],
+          onInvalid: data.onInvalid === 'Skip' ? 'Skip' : 'Fail' });
+        break;
+      }
       case 'pipeline_parquet': steps.push({ type: 'parquet', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')) }); break;
       case 'pipeline_csvOutput': steps.push({ type: 'csvOutput', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')), delimiter: block.getFieldValue('DELIMITER'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}) }); break;
       case 'pipeline_excelOutput': steps.push({ type: 'excelOutput', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')), sheet: block.getFieldValue('SHEET'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}) }); break;
@@ -405,6 +412,10 @@ export function definitionToWorkspace(definition: Definition): Record<string, un
       if (step.type === 'excelInput') block.fields = { SHEET: step.sheet, HEADER: step.hasHeader ? 'TRUE' : 'FALSE' };
     } else if (step.type === 'map') block.data = JSON.stringify({ mappings: step.mappings });
     else if (step.type === 'filter') block.inputs = { CRITERIA: { block: predicateBlock(step.criteria) } };
+    else if (step.type === 'validateRows') {
+      block.inputs = { CRITERIA: { block: predicateBlock(step.rules[0].criteria) } };
+      block.data = JSON.stringify({ ruleName: step.rules[0].name, onInvalid: step.onInvalid });
+    }
     else if (step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput') {
       block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
       if (step.type === 'csvOutput') { block.fields = { DELIMITER: step.delimiter, HEADER: step.hasHeader ? 'TRUE' : 'FALSE' }; block.data = JSON.stringify({ hasHeaderVariable: step.hasHeaderVariable ?? '' }); }

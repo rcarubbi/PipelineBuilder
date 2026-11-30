@@ -126,7 +126,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, output.Id, ex); }
             temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
             var outputSchema = analysis.Schemas[^1].Input;
-            long read = 0, written = 0;
+            long read = 0, written = 0, rejected = 0;
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
             {
                 var parquetSchema = output is ParquetStep ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
@@ -161,6 +161,16 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                                 break;
                             case FilterStep filter:
                                 keep = filter.Criteria.Evaluate(row, analysis.Schemas[i].Input);
+                                break;
+                            case ValidateRowsStep validate:
+                                var failed = validate.Rules.FirstOrDefault(rule => !rule.Criteria.Evaluate(row, analysis.Schemas[i].Input));
+                                if (failed is not null)
+                                {
+                                    if (validate.OnInvalid == InvalidRowAction.Fail)
+                                        throw new PipelineDataException($"Validation rule '{failed.Name}' failed at source record {read}.", validate.Id);
+                                    rejected++;
+                                    keep = false;
+                                }
                                 break;
                         }
                         if (!keep) break;
@@ -197,7 +207,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             paths.Output(outputPathExpression);
             File.Move(temporary, outputPath, overwrite: false);
             temporary = null;
-            return new(read, written);
+            return new(read, written, rejected);
         }
         catch (PipelineDataException ex) when (ex.BlockId is null)
         {

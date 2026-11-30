@@ -160,6 +160,7 @@ internal static partial class RunSnapshotFactory
                         Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray()
                     },
                     FilterRecord filter => filter with { Criteria = ResolvePredicate(filter.Criteria) },
+                    ValidateRowsRecord validate => validate with { Rules = validate.Rules.Select(rule => rule with { Criteria = ResolvePredicate(rule.Criteria) }).ToArray() },
                     _ => step
                 }).ToArray()
             };

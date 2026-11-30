@@ -39,7 +39,7 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
   expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Run history');
   expect(screen.getByText('OK').closest('.run-result')).toHaveClass('run-ok');
-  expect(screen.getByText('Read 10 records · written 7 · filtered 3.')).toBeInTheDocument();
+  expect(screen.getByText('Read 10 records · written 7 · filtered 3 · rejected 0.')).toBeInTheDocument();
   expect(screen.getAllByText('Customers')).toHaveLength(3);
   expect(screen.getAllByText('pipeline-1')).toHaveLength(3);
   expect(screen.getByText('Failure').closest('.run-result')).toHaveClass('run-failure');

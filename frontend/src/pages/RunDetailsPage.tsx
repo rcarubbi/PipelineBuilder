@@ -76,7 +76,7 @@ export function RunDetailsPage({ runId }: { runId: string }) {
           <div><dt>Created</dt><dd><time dateTime={run.createdAt}>{formatDateTime(run.createdAt)}</time></dd></div>
           {run.startedAt && <div><dt>Started</dt><dd><time dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time></dd></div>}
           {run.finishedAt && <div><dt>Finished</dt><dd><time dateTime={run.finishedAt}>{formatDateTime(run.finishedAt)}</time></dd></div>}
-          {run.status === 'Succeeded' && <div><dt>Records</dt><dd>Read {run.rowsRead} · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten}</dd></div>}
+          {run.status === 'Succeeded' && <div><dt>Records</dt><dd>Read {run.rowsRead} · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten - (run.rowsRejected ?? 0)} · rejected {run.rowsRejected ?? 0}</dd></div>}
         </dl>
         </section>
         {(run.status === 'Failed' || run.status === 'Interrupted') &&
@@ -92,7 +92,7 @@ export function RunDetailsPage({ runId }: { runId: string }) {
 function stepLabel(step: Step) {
   const labels: Record<Step['type'], string> = {
     csv: 'CSV input', parquetInput: 'Parquet input', excelInput: 'Excel input', apiInput: 'API input',
-    postgresInput: 'PostgreSQL input', map: 'Map / convert', filter: 'Filter',
+    postgresInput: 'PostgreSQL input', map: 'Map / convert', filter: 'Filter', validateRows: 'Validate rows',
     parquet: 'Parquet output', csvOutput: 'CSV output', excelOutput: 'Excel output',
   };
   return labels[step.type];

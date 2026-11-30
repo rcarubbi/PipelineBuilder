@@ -25,7 +25,7 @@ function RunResult({ run }: { run: Run }) {
       <i className="run-stop" /><i className="run-segment" /><i className="run-stop" /><i className="run-segment" /><i className="run-stop" />
     </div>
     <Badge variant={succeeded ? 'secondary' : failed ? 'destructive' : 'outline'}>{label}</Badge>
-    {succeeded ? <p>Read {run.rowsRead} records · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten}.</p>
+    {succeeded ? <p>Read {run.rowsRead} records · written {run.rowsWritten} · filtered {run.rowsRead - run.rowsWritten - (run.rowsRejected ?? 0)} · rejected {run.rowsRejected ?? 0}.</p>
       : failed ? <p>{run.error || 'No failure reason was recorded.'}</p>
         : <p>{run.status === 'Queued' ? 'Waiting for execution.' : run.status === 'Running' ? 'Execution in progress.' : 'Execution was cancelled.'}</p>}
     {failed && run.blockId && <p>Block: <code>{run.blockId}</code></p>}

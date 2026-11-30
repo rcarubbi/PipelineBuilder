@@ -48,6 +48,34 @@ public sealed class PipelineValidationTests
     }
 
     [TestMethod]
+    public void Analyze_When_ValidateRowsUsesCurrentSchema_Then_PreservesSchema()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "in.csv", [new("age", ColumnType.Int64)]),
+            new ValidateRowsStep("validate", [new("adult", new ComparisonPredicate("age", ComparisonOperator.GreaterOrEqual, "18"))]),
+            new ParquetStep("out", "out.parquet")
+        ]);
+
+        var result = PipelineValidation.Analyze(_sut);
+
+        result.Issues.ShouldBeEmpty();
+        result.Schemas[1].Input.ShouldBe([new Column("age", ColumnType.Int64)]);
+        result.Schemas[1].Output.ShouldBe([new Column("age", ColumnType.Int64)]);
+    }
+
+    [TestMethod]
+    public void Analyze_When_ValidationRuleUsesUnknownColumn_Then_RejectsDefinition()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "in.csv", [new("age", ColumnType.Int64)]),
+            new ValidateRowsStep("validate", [new("adult", new NullPredicate("missing", true))]),
+            new ParquetStep("out", "out.parquet")
+        ]);
+
+        PipelineValidation.Analyze(_sut).Issues.ShouldContain(issue => issue.BlockId == "validate" && issue.Message.Contains("Unknown filter column"));
+    }
+
+    [TestMethod]
     public void Analyze_When_ApiInputUsesServerSecretReference_Then_AcceptsApiSource()
     {
         var pipeline = new PipelineDefinition(1, [

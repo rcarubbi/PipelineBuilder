@@ -22,6 +22,7 @@ public sealed record DefinitionModel([property: JsonRequired] int FormatVersion,
 [JsonDerivedType(typeof(CsvModel), "csv")]
 [JsonDerivedType(typeof(MapModel), "map")]
 [JsonDerivedType(typeof(FilterModel), "filter")]
+[JsonDerivedType(typeof(ValidateRowsModel), "validateRows")]
 [JsonDerivedType(typeof(ParquetModel), "parquet")]
 [JsonDerivedType(typeof(CsvOutputModel), "csvOutput")]
 [JsonDerivedType(typeof(ParquetInputModel), "parquetInput")]
@@ -37,6 +38,7 @@ public abstract record StepModel(string Id)
         CsvRecord csv => new CsvModel(csv.Id, csv.Path, csv.Schema.Select(ColumnModel.MapFrom).ToArray(), csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         MapRecord map => new MapModel(map.Id, map.Mappings.Select(m => new MappingModel(m.Source, ColumnModel.MapFrom(m.Target), m.Format)).ToArray()),
         FilterRecord filter => new FilterModel(filter.Id, PredicateModel.MapFrom(filter.Criteria)),
+        ValidateRowsRecord validate => new ValidateRowsModel(validate.Id, validate.Rules.Select(r => new ValidationRuleModel(r.Name, PredicateModel.MapFrom(r.Criteria))).ToArray(), validate.OnInvalid),
         ParquetRecord parquet => new ParquetModel(parquet.Id, parquet.Path, parquet.PathExpression),
         CsvOutputRecord csv => new CsvOutputModel(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputModel(parquet.Id, parquet.Path, parquet.Schema.Select(ColumnModel.MapFrom).ToArray(), parquet.PathExpression),
@@ -151,6 +153,11 @@ public sealed record AnalysisResponse(IssueModel[] Issues, SchemaModel[] Schemas
     public static AnalysisResponse MapFrom(AnalysisRecord analysis) => new(analysis.Issues.Select(i => new IssueModel(i.BlockId, i.Message)).ToArray(),
         analysis.Schemas.Select(s => new SchemaModel(s.BlockId, s.Input.Select(ColumnModel.MapFrom).ToArray(), s.Output.Select(ColumnModel.MapFrom).ToArray())).ToArray());
 }
+public sealed record ValidationRuleModel(string Name, PredicateModel Criteria);
+public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, string OnInvalid = "Fail") : StepModel(Id)
+{
+    public override StepRecord MapTo() => new ValidateRowsRecord(Id, Rules.Select(r => new ValidationRuleRecord(r.Name, r.Criteria.MapTo())).ToArray(), OnInvalid);
+}
 public sealed record ValidateEnvironmentRequest(DocumentModel Document, string Environment);
 public sealed record ValidateEnvironmentResponse(bool Valid);
 public sealed record DiscoverSchemaRequest(string Path = "", string Delimiter = ",", bool HasHeader = true, string Format = "csv", string? Sheet = null,
@@ -160,9 +167,9 @@ public sealed record StartRunRequest([property: JsonRequired] Guid PipelineId, [
 public sealed record RunHistoryResponse(RunResponse[] Runs, int Page, bool HasMore, int TotalCount, string? PipelineName = null);
 public sealed record RunResponse(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId, string Trigger,
-    string? PipelineName = null, string? TriggeredBy = null)
+    string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0)
 {
     public static RunResponse MapFrom(RunRecord run) => new(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status,
         run.CreatedAt, run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger,
-        run.PipelineName, run.TriggeredBy);
+        run.PipelineName, run.TriggeredBy, run.RowsRejected);
 }

@@ -17,6 +17,9 @@ public sealed record PostgresInputStep(string Id, string Host, string Port, stri
     string SslMode, string Query, Column[] Schema) : PipelineStep(Id);
 public sealed record MapStep(string Id, ColumnMapping[] Mappings) : PipelineStep(Id);
 public sealed record FilterStep(string Id, IRowPredicate Criteria) : PipelineStep(Id);
+public sealed record ValidationRule(string Name, IRowPredicate Criteria);
+public enum InvalidRowAction { Fail, Skip }
+public sealed record ValidateRowsStep(string Id, ValidationRule[] Rules, InvalidRowAction OnInvalid = InvalidRowAction.Fail) : PipelineStep(Id);
 public sealed record ParquetStep(string Id, string Path) : PipelineStep(Id);
 public sealed record CsvOutputStep(string Id, string Path, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
 public sealed record ExcelOutputStep(string Id, string Path, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
@@ -57,6 +60,17 @@ public static class PipelineValidation
                     break;
                 case FilterStep filter:
                     filter.Criteria.Validate(current, issues, step.Id, 0);
+                    break;
+                case ValidateRowsStep validate:
+                    if (validate.Rules is not { Length: > 0 }) issues.Add(new(step.Id, "Add at least one validation rule."));
+                    var ruleNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var rule in validate.Rules ?? [])
+                    {
+                        if (string.IsNullOrWhiteSpace(rule.Name) || rule.Name.Length > 100 || !ruleNames.Add(rule.Name))
+                            issues.Add(new(step.Id, "Validation rule names must be present, unique and at most 100 characters."));
+                        rule.Criteria.Validate(current, issues, step.Id, 0);
+                    }
+                    if (!Enum.IsDefined(validate.OnInvalid)) issues.Add(new(step.Id, "Choose Fail or Skip for invalid rows."));
                     break;
                 case ParquetStep parquet:
                     if (index != definition.Steps.Length - 1) issues.Add(new(step.Id, "Parquet output must be last and unique."));

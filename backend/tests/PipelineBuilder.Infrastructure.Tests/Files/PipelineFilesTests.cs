@@ -65,6 +65,43 @@ public sealed class PipelineFilesTests
     }
 
     [TestMethod]
+    public async Task Execute_When_InvalidRowsAreSkipped_Then_SeparatesRejectedFromFilteredCounts()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age\n21\n17\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "data.csv", [new("age", ColumnTypeRecord.Int64)]),
+            new ValidateRowsRecord("validate", [new("adult", new ComparisonRecord("age", "greaterOrEqual", "18"))], "Skip"),
+            new CsvOutputRecord("out", "result.csv")
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsRead.ShouldBe(2);
+        result.RowsWritten.ShouldBe(1);
+        result.RowsRejected.ShouldBe(1);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/result.csv"), _ct)).Replace("\r\n", "\n").ShouldBe("age\n21\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_InvalidRowsFailRun_Then_ReportsRuleAndRecordWithoutPublishingOutput()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age\n21\n17\n", _ct);
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "data.csv", [new("age", ColumnTypeRecord.Int64)]),
+            new ValidateRowsRecord("validate", [new("adult", new ComparisonRecord("age", "greaterOrEqual", "18"))]),
+            new CsvOutputRecord("out", "result.csv")
+        ]);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+
+        error.Message.ShouldContain("adult");
+        error.Message.ShouldContain("source record 2");
+        error.BlockId.ShouldBe("validate");
+        File.Exists(Path.Combine(_root, "output/result.csv")).ShouldBeFalse();
+        Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
     public async Task DiscoverParquet_When_FileHasPrimitiveFields_Then_UsesParquetMetadata()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n", _ct);

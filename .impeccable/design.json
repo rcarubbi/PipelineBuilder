@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-27T12:51:31.842Z",
+  "generatedAt": "2026-11-30T12:00:00.000Z",
   "title": "Design System: Pipeline Builder",
   "extensions": {
     "colorMeta": {
@@ -216,7 +216,7 @@
       "name": "Run Result",
       "kind": "custom",
       "description": "A status result with route progress, a text badge, and supporting detail.",
-      "html": "<section class=\"ds-result ds-result-ok\"><div class=\"ds-progress ds-progress-success\" aria-hidden=\"true\"><span></span><i></i><span></span><i></i><span></span></div><span class=\"ds-badge\">OK</span><p>Read 3 records · written 2 · filtered 1.</p></section>",
+      "html": "<section class=\"ds-result ds-result-ok\"><div class=\"ds-progress ds-progress-success\" aria-hidden=\"true\"><span></span><i></i><span></span><i></i><span></span></div><span class=\"ds-badge\">OK</span><p>Read 3 records · written 2 · filtered 1 · rejected 0.</p></section>",
       "css": ".ds-result { min-width: 240px; padding: 12px 14px; border: 1px solid #BDCBC2; border-radius: 5px; color: #415B5C; background: #EDF2EE; font: 400 1rem/1.5 \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; } .ds-result p { margin: 8px 0 0; } .ds-result-ok { border-color: #8DB9A4; color: #145B4C; background: #E8F2EA; } .ds-result-failure { border-color: #D69C8E; color: #8C3428; background: #F8E9E4; } .ds-progress { display: flex; align-items: center; width: min(100%, 210px); margin-bottom: 10px; } .ds-progress span { width: 9px; height: 9px; flex: none; border: 2px solid #91AAA0; border-radius: 50%; background: #FAFBF7; } .ds-progress i { height: 2px; flex: 1; min-width: 10px; background: #91AAA0; } .ds-progress-success span, .ds-progress-success i, .ds-progress-failure span:first-child, .ds-progress-failure i:first-of-type, .ds-progress-running span:first-child, .ds-progress-running span:nth-of-type(2), .ds-progress-running i:first-of-type { border-color: #087E83; background: #087E83; } .ds-progress-failure span:last-child, .ds-progress-failure i:last-of-type { border-color: #D75B43; background: #D75B43; } .ds-badge { display: inline-flex; align-items: center; padding: 2px 10px; border: 1px solid transparent; border-radius: 999px; background: hsl(141 22% 89%); color: hsl(191 41% 16%); font: 600 0.75rem/1rem \"Atkinson Hyperlegible\", ui-sans-serif, system-ui, sans-serif; transition: color 150ms ease, background-color 150ms ease; } @media (prefers-reduced-motion: reduce) { .ds-result, .ds-progress, .ds-badge { transition: none; } }"
     }
   ],

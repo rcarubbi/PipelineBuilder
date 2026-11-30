@@ -93,6 +93,7 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
         await db.Runs.Where(r => r.Id == id && r.Status == "Running").ExecuteUpdateAsync(set => set
             .SetProperty(r => r.Status, status).SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)
             .SetProperty(r => r.RowsRead, result == null ? 0 : result.RowsRead).SetProperty(r => r.RowsWritten, result == null ? 0 : result.RowsWritten)
+            .SetProperty(r => r.RowsRejected, result == null ? 0 : result.RowsRejected)
             .SetProperty(r => r.Error, error).SetProperty(r => r.BlockId, blockId), ct);
 
     public Task<bool> IsCancellationRequested(Guid id, CancellationToken ct) => db.Runs.AsNoTracking().AnyAsync(r => r.Id == id && r.CancellationRequested, ct);

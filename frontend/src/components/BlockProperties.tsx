@@ -14,7 +14,7 @@ interface Props { block: Blockly.Block; inputSchema: Column[]; onChange: () => v
 
 export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Props) {
   function field(name: string, value: string) { block.setFieldValue(value, name); onChange(); }
-  function data(changes: { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown> }) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
+  function data(changes: { schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>; hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string }) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
   const configuration = getBlockData(block);
   const mappings = configuration.mappings ?? [];
   const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
@@ -186,5 +186,12 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
     </>}
     {block.type === 'predicate_logic' && <label>Operator<Select value={block.getFieldValue('OP')} onChange={e => field('OP', e.target.value)}><option value="and">AND</option><option value="or">OR</option></Select></label>}
     {block.type === 'pipeline_filter' && <p>Attach criteria blocks on the canvas. Select the expression to edit its column and constant.</p>}
+    {block.type === 'pipeline_validateRows' && <>
+      <label>Rule name<Input value={String(configuration.ruleName ?? 'Valid row')} onChange={e => data({ ruleName: e.target.value })} /></label>
+      <label>Invalid row action<Select value={String(configuration.onInvalid ?? 'Fail')} onChange={e => data({ onInvalid: e.target.value })}>
+        <option value="Fail">Fail run (default)</option><option value="Skip">Skip invalid row</option>
+      </Select></label>
+      <p className="muted">Attach criteria blocks. A false result fails or rejects the row; schema remains unchanged.</p>
+    </>}
   </section>;
 }

@@ -5,6 +5,7 @@ import { compileEnvironments, compileWorkspace, getBlockData, resolveWorkspaceTe
 import { BlockProperties } from './components/BlockProperties';
 import { Icon, IconButton, IconLink } from './components/Icon';
 import { PageHeader } from './components/PageHeader';
+import { JsonCode } from './components/JsonCode';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Loading } from './components/Loading';
 import { Input } from './components/ui/input';
@@ -307,7 +308,7 @@ export function App({ pipelineId, initialPipeline }: { pipelineId?: string; init
               onReady={() => { if (pipelineId) savedSignature.current = signature(); refresh(); }} />
           </TabsContent>
           <TabsContent value="json" forceMount id="designer-json" className="json-panel" role="tabpanel" aria-label="Pipeline JSON" hidden={view !== 'json'}>
-            <pre className="json-view" tabIndex={0} aria-readonly="true">{definition ? JSON.stringify({ ...definition, environments: workspaceEnvironments }, null, 2) : `Pipeline is incomplete: ${designError}`}</pre>
+            <pre className="json-view" tabIndex={0} aria-readonly="true"><code><JsonCode value={definition ? JSON.stringify({ ...definition, environments: workspaceEnvironments }, null, 2) : `Pipeline is incomplete: ${designError}`} /></code></pre>
           </TabsContent>
           </Tabs>
         </section>

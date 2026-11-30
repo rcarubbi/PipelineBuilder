@@ -29,6 +29,7 @@ public sealed record TextUtcRecord(string Id, string Format, TextExpressionRecor
 [JsonDerivedType(typeof(CsvRecord), "csv")]
 [JsonDerivedType(typeof(MapRecord), "map")]
 [JsonDerivedType(typeof(FilterRecord), "filter")]
+[JsonDerivedType(typeof(ValidateRowsRecord), "validateRows")]
 [JsonDerivedType(typeof(ParquetRecord), "parquet")]
 [JsonDerivedType(typeof(CsvOutputRecord), "csvOutput")]
 [JsonDerivedType(typeof(ParquetInputRecord), "parquetInput")]
@@ -40,6 +41,8 @@ public abstract record StepRecord(string Id);
 public sealed record CsvRecord(string Id, string Path, ColumnRecord[] Schema, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
 public sealed record MapRecord(string Id, MappingRecord[] Mappings) : StepRecord(Id);
 public sealed record FilterRecord(string Id, PredicateRecord Criteria) : StepRecord(Id);
+public sealed record ValidationRuleRecord(string Name, PredicateRecord Criteria);
+public sealed record ValidateRowsRecord(string Id, ValidationRuleRecord[] Rules, string OnInvalid = "Fail") : StepRecord(Id);
 public sealed record ParquetRecord(string Id, string Path, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
 public sealed record CsvOutputRecord(string Id, string Path, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
 public sealed record ParquetInputRecord(string Id, string Path, ColumnRecord[] Schema, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
@@ -71,10 +74,10 @@ public sealed record SavedPipelineRecord(Guid Id, int Revision, DocumentRecord D
 public sealed record PipelineSummaryRecord(Guid Id, string Name, int Revision, string[] Environments);
 public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId,
-    string Trigger = RunTriggers.Manual, string? PipelineName = null, string? TriggeredBy = null);
+    string Trigger = RunTriggers.Manual, string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0);
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables,
     string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null);
-public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten);
+public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten, long RowsRejected = 0);
 
 public static class RunTriggers
 {
@@ -92,6 +95,8 @@ public static class DefinitionMapping
         CsvRecord csv => new CsvStep(csv.Id, csv.Path, csv.Schema.Select(MapTo).ToArray(), csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
         MapRecord map => new MapStep(map.Id, map.Mappings.Select(m => new ColumnMapping(m.Source, m.Target.MapTo(), m.Format)).ToArray()),
         FilterRecord filter => new FilterStep(filter.Id, filter.Criteria.MapTo()),
+        ValidateRowsRecord validate => new ValidateRowsStep(validate.Id, validate.Rules.Select(r => new ValidationRule(r.Name, r.Criteria.MapTo())).ToArray(),
+            Enum.Parse<InvalidRowAction>(validate.OnInvalid, true)),
         ParquetRecord parquet => new ParquetStep(parquet.Id, parquet.Path),
         CsvOutputRecord csv => new CsvOutputStep(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputStep(parquet.Id, parquet.Path, parquet.Schema.Select(MapTo).ToArray()),

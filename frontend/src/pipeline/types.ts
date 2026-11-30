@@ -23,6 +23,7 @@ export type Step =
   | { type: 'postgresInput'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[] }
   | { type: 'map'; id: string; mappings: Mapping[] }
   | { type: 'filter'; id: string; criteria: Predicate }
+  | { type: 'validateRows'; id: string; rules: { name: string; criteria: Predicate }[]; onInvalid: 'Fail' | 'Skip' }
   | { type: 'parquet'; id: string; path: string; pathExpression?: TextExpression }
   | { type: 'csvOutput'; id: string; path: string; pathExpression?: TextExpression; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { type: 'excelOutput'; id: string; path: string; pathExpression?: TextExpression; sheet: string; hasHeader: boolean; hasHeaderVariable?: string };
@@ -43,7 +44,7 @@ export interface Analysis {
 export interface Run {
   id: string; pipelineId: string; pipelineName?: string | null; revision: number; environment: string;
   status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Interrupted';
-  rowsRead: number; rowsWritten: number; error: string | null; blockId: string | null;
+  rowsRead: number; rowsWritten: number; rowsRejected?: number; error: string | null; blockId: string | null;
   createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string; triggeredBy?: string | null;
 }
 export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
@@ -58,6 +59,7 @@ export function inferSchemas(definition: Definition): Analysis['schemas'] {
     const input = current;
     if (step.type === 'csv' || step.type === 'parquetInput' || step.type === 'excelInput' || step.type === 'apiInput' || step.type === 'postgresInput') current = step.schema;
     if (step.type === 'map') current = step.mappings.map(m => m.target);
+    if (step.type === 'validateRows') { /* validation preserves schema */ }
     return { blockId: step.id, input, output: step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput' ? [] : current };
   });
 }

@@ -30,6 +30,7 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         run.ToTable("Runs");
         run.HasKey(r => r.Id);
         run.Property(r => r.Snapshot).HasColumnType("jsonb");
+        run.Property(r => r.RowsRejected).HasDefaultValue(0L);
         run.HasIndex(r => new { r.Status, r.CreatedAt });
         run.HasOne<PipelineEntity>().WithMany().HasForeignKey(r => r.PipelineId).OnDelete(DeleteBehavior.Restrict);
         var schedule = modelBuilder.Entity<ScheduleEntity>();
@@ -108,10 +109,11 @@ internal sealed class RunEntity
     public DateTimeOffset? FinishedAt { get; set; }
     public long RowsRead { get; set; }
     public long RowsWritten { get; set; }
+    public long RowsRejected { get; set; }
     public string? Error { get; set; }
     public string? BlockId { get; set; }
     public RunRecord MapTo() => new(Id, PipelineId, Revision, Environment, Status, CreatedAt, StartedAt, FinishedAt,
-        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy);
+        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy, RowsRejected: RowsRejected);
 }
 
 internal sealed class ScheduleEntity
