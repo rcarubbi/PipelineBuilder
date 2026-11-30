@@ -8,6 +8,7 @@
 .env
 data/output/*
 !data/output/.gitkeep
+data/input/managed/
 *.user
 *.log
 frontend/public/blockly/

@@ -39,6 +39,18 @@ public sealed class PipelineFilesTests
     [TestCleanup]
     public void Cleanup() => Directory.Delete(_root, true);
 
+    [TestMethod]
+    public void ManagedPaths_WhenGivenRunAndInputIds_ThenUseCatalogStorageLocations()
+    {
+        var paths = new ServerPaths(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }),
+            new TestEnvironment { ContentRootPath = _root });
+        var inputId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+
+        paths.Input($"managed:{inputId:N}.csv").ShouldBe(Path.Combine(_root, "input", "managed", $"{inputId:N}.csv"));
+        paths.ManagedOutput(runId, "../result.csv").ShouldBe(Path.Combine(_root, "output", "runs", runId.ToString("N"), "result.csv"));
+    }
+
     private static DefinitionRecord Definition() => new(1, [
         new CsvRecord("csv", "data.csv", [new("age", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)]),
         new MapRecord("map", [new("age", new("age", ColumnTypeRecord.Int64)), new("name", new("full_name", ColumnTypeRecord.String))]),

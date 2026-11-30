@@ -18,6 +18,7 @@ import { PageHeader } from './components/PageHeader';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { ActivateAccountPage } from './pages/ActivateAccountPage';
 import type { PipelineTemplate } from './pipeline/templates';
+import { FilesPage } from './pages/FilesPage';
 
 const Designer = lazy(() => import('./App').then(module => ({ default: module.App })));
 
@@ -69,6 +70,7 @@ export function Router() {
   } else {
     if (parameters.get('page') === 'run' && parameters.has('run')) page = <RunDetailsPage runId={parameters.get('run')!} />;
     else if (parameters.get('page') === 'logs') page = <ExecutionLogsPage />;
+    else if (parameters.get('page') === 'files') page = <FilesPage />;
     else if (parameters.get('page') === 'schedules') page = <SchedulesPage />;
     else if (parameters.get('page') === 'password') page = <PasswordPage />;
     else if (parameters.get('page') === 'reset') page = <ResetPasswordPage />;

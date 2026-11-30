@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CalendarClock, ClipboardList, History, House, KeyRound, LogOut, PanelLeftClose, PanelLeftOpen, UsersRound, Workflow } from 'lucide-react';
+import { CalendarClock, ClipboardList, Files, History, House, KeyRound, LogOut, PanelLeftClose, PanelLeftOpen, UsersRound, Workflow } from 'lucide-react';
 import { useSession } from '../auth/SessionContext';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -8,6 +8,7 @@ const links = [
   { label: 'Pipelines', href: '/?page=pipelines', page: 'Pipelines', icon: Workflow },
   { label: 'Schedules', href: '/?page=schedules', page: 'Schedules', icon: CalendarClock },
   { label: 'Run history', href: '/?page=logs', page: 'Execution logs', icon: History },
+  { label: 'Files', href: '/?page=files', page: 'Files', icon: Files },
 ];
 
 export function PageHeader({ page }: { page: string }) {

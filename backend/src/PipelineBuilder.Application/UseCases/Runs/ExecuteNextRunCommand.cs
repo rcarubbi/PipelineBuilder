@@ -6,7 +6,7 @@ namespace PipelineBuilder.Application.UseCases.Runs;
 
 public sealed record ExecuteNextRunInput : IInput;
 public sealed record ExecuteNextRunOutput(bool Executed);
-public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository, IPipelineFiles files, ILogger<ExecuteNextRunCommand> logger) : IUseCase<ExecuteNextRunInput, ExecuteNextRunOutput>
+public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository, IPipelineFiles files, IManagedFileCatalog catalog, ILogger<ExecuteNextRunCommand> logger) : IUseCase<ExecuteNextRunInput, ExecuteNextRunOutput>
 {
     public async Task<ErrorOr<ExecuteNextRunOutput>> Handle(ExecuteNextRunInput input, CancellationToken ct)
     {
@@ -14,7 +14,8 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         if (run is null) return new ExecuteNextRunOutput(false);
         try
         {
-            var result = await files.Execute(run.Snapshot.Definition, token => repository.IsCancellationRequested(run.Id, token), ct);
+            var result = await files.Execute(run.Id, run.Snapshot.Definition, token => repository.IsCancellationRequested(run.Id, token), ct);
+            await catalog.PublishOutputs(run.Id, ct);
             await repository.Complete(run.Id, "Succeeded", result, null, null, ct);
         }
         catch (PipelineDataException ex)

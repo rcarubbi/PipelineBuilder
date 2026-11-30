@@ -184,8 +184,9 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
                  <IconButton icon="clock" label={`Schedule ${pipeline.name}`} aria-expanded={expandedScheduleId === pipeline.id} disabled={busy}
                    onClick={() => startScheduling(pipeline)} />
                 <IconButton icon="export" label={`Export ${pipeline.name} as JSON`} disabled={busy} onClick={() => void exportPipeline(pipeline.id)} />
-                <IconLink icon="logs" label={`View logs for ${pipeline.name}`} href={`?page=logs&pipeline=${pipeline.id}`} />
-                <IconLink icon="edit" label={`Open ${pipeline.name} in designer`} href={`?page=designer&pipeline=${pipeline.id}`} onClick={event => {
+                 <IconLink icon="logs" label={`View logs for ${pipeline.name}`} href={`?page=logs&pipeline=${pipeline.id}`} />
+                 <IconLink icon="folder" label={`View files for ${pipeline.name}`} href={`?page=files&pipeline=${encodeURIComponent(pipeline.id)}`} />
+                 <IconLink icon="edit" label={`Open ${pipeline.name} in designer`} href={`?page=designer&pipeline=${pipeline.id}`} onClick={event => {
                   if (onOpenDesigner && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenDesigner(pipeline.id); }
                 }} />
                 <IconButton icon="trash" label={`Delete ${pipeline.name}`} className="danger" disabled={busy} onClick={() => setDeleting(pipeline)} />

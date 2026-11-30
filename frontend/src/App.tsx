@@ -196,10 +196,11 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       return;
     }
     const path = selected.getInputTargetBlock('PATH');
-    if (!path || path.type !== 'value_literal') throw new Error('Schema discovery requires a literal file path.');
+    const selectedPath = getBlockData(selected).managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
+    if (!selectedPath) throw new Error('Choose an uploaded input file first.');
     const format = selected.type === 'pipeline_csv' || selected.type === 'pipeline_lookup' ? 'csv' : selected.type === 'pipeline_parquetInput' ? 'parquet' : 'excel';
     const delimiter = selected.type === 'pipeline_lookup' ? String(getBlockData(selected).delimiter ?? ',') : selected.type === 'pipeline_csv' ? selected.getFieldValue('DELIMITER') : ',';
-    const result = await api.discover(path.getFieldValue('VALUE'), delimiter, selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE', format, selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
+    const result = await api.discover(selectedPath, delimiter, selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE', format, selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
     selected.data = JSON.stringify(selected.type === 'pipeline_lookup' ? { ...getBlockData(selected), schema: result.schema } : { schema: result.schema }); refresh();
     setMessage(format === 'parquet' ? 'Loaded Parquet metadata. Review and save the proposed schema.' : `Sampled up to ${result.sampleLimit} records. Review and save the proposed schema.`);
   }
@@ -359,7 +360,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         <aside id="designer-properties" aria-label="Properties" aria-hidden={!propertiesOpen} inert={!propertiesOpen}>
           {selected ? <>
             <div className="properties-content">
-            <BlockProperties block={selected} inputSchema={selectedSchema?.input ?? []} onChange={refresh} onDiscover={() => void perform(discover)} />
+              <BlockProperties block={selected} inputSchema={selectedSchema?.input ?? []} pipelineId={id} onChange={refresh} onDiscover={() => void perform(discover)} />
             {selected.type === 'pipeline_filter' && <div className="actions">
               <IconButton icon="and" label="Add AND criterion" onClick={() => extendFilter('and')} /><IconButton icon="or" label="Add OR criterion" onClick={() => extendFilter('or')} />
               <IconButton icon="not" label="Negate criteria" onClick={() => extendFilter('not')} /><IconButton icon="null" label="Add AND null check" onClick={() => extendFilter('and', true)} />

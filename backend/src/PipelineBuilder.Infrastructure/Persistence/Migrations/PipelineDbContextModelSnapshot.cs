@@ -237,6 +237,19 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.ToTable("EmailOutbox", (string)null);
                 });
 
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ManagedInputEntity", b =>
+                {
+                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
+                    b.Property<DateTimeOffset>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(255).HasColumnType("character varying(255)");
+                    b.Property<Guid?>("PipelineId").HasColumnType("uuid");
+                    b.Property<Guid?>("RunId").HasColumnType("uuid");
+                    b.Property<long>("Size").HasColumnType("bigint");
+                    b.HasKey("Id");
+                    b.HasIndex("PipelineId", "CreatedAt");
+                    b.ToTable("ManagedInputs", (string)null);
+                });
+
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.PipelineEntity", b =>
                 {
                     b.Property<Guid>("Id")

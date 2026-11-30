@@ -5,6 +5,7 @@ const paths = {
   add: 'M12 5v14M5 12h14',
   play: 'm8 5 11 7-11 7Z',
   logs: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
+  folder: 'M3 6h7l2 2h9v11H3zM3 10h18',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
   edit: 'm15 4 5 5M4 20l5-1L21 7l-5-5L4 14Z',
   list: 'M4 5h16v14H4ZM4 10h16M9 5v14',

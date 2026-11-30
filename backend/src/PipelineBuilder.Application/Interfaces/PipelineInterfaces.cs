@@ -39,7 +39,21 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> DiscoverExcel(string path, string sheet, bool hasHeader, CancellationToken ct);
     Task<ApiSchemaDiscoveryRecord> DiscoverApi(ApiInputStep api, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct);
-    Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct);
+    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct);
+}
+
+public sealed record ManagedInputRecord(Guid Id, string Name, Guid? PipelineId, long Size, DateTimeOffset CreatedAt, Guid? RunId);
+public sealed record ManagedOutputRecord(Guid RunId, Guid PipelineId, string PipelineName, DateTimeOffset CreatedAt, string FileName, long Size);
+public sealed record ManagedFileDownload(string Path, string FileName);
+public interface IManagedFileCatalog
+{
+    Task<ManagedInputRecord[]> ListInputs(CancellationToken ct);
+    Task<ManagedInputRecord> Upload(Stream content, string name, Guid? pipelineId, CancellationToken ct);
+    Task<ManagedFileDownload?> GetInput(Guid id, CancellationToken ct);
+    Task<bool> Delete(Guid id, CancellationToken ct);
+    Task PublishOutputs(Guid runId, CancellationToken ct);
+    Task<ManagedOutputRecord[]> ListOutputs(CancellationToken ct);
+    Task<ManagedFileDownload?> GetOutput(Guid runId, string fileName, CancellationToken ct);
 }
 
 public sealed record ApiSchemaDiscoveryRecord(ColumnRecord[] Schema, string[] DataPaths);

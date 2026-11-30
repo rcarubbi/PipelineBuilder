@@ -95,7 +95,7 @@ public sealed class DesignerQueriesTests
     }
 
     [TestMethod]
-    public async Task GetRuns_When_OutputAlreadyExists_Then_RecordsFailedAttemptWithoutOverwriting()
+    public async Task GetRuns_When_OutputNameAlreadyExists_Then_PublishesUnderRunSpecificPath()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "input"));
@@ -103,10 +103,11 @@ public sealed class DesignerQueriesTests
         try
         {
             using var host = new HostBuilder().UseContentRoot(root).Build();
-            var files = new PipelineFiles(new ServerPaths(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }), host.Services.GetRequiredService<IHostEnvironment>()), ResiliencePipeline.Empty);
+            var paths = new ServerPaths(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }), host.Services.GetRequiredService<IHostEnvironment>());
+            var files = new PipelineFiles(paths, ResiliencePipeline.Empty);
             await File.WriteAllTextAsync(Path.Combine(root, "input/in.csv"), "age\n32\n", _ct);
-            var output = Path.Combine(root, "output/existing.parquet");
-            await File.WriteAllTextAsync(output, "preserve existing file", _ct);
+            var existing = Path.Combine(root, "output/existing.parquet");
+            await File.WriteAllTextAsync(existing, "preserve existing file", _ct);
             var repository = new PipelineRepository(_db);
             var pipelineId = Guid.NewGuid();
             var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]);
@@ -122,16 +123,15 @@ public sealed class DesignerQueriesTests
                 await transaction.Commit(_ct);
             }
 
-            await new ExecuteNextRunCommand(repository, files, NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
+            await new ExecuteNextRunCommand(repository, files, new ManagedFileCatalog(_db, paths), NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
 
             var logged = (await _sut.GetRuns(0, 25, null, _ct)).Single();
             logged.Id.ShouldBe(runId);
-            logged.Status.ShouldBe("Failed");
-            logged.Error.ShouldBe("Output already exists; choose a different filename.");
-            logged.BlockId.ShouldBe("out");
+            logged.Status.ShouldBe("Succeeded");
             logged.FinishedAt.ShouldNotBeNull();
-            (await File.ReadAllTextAsync(output, _ct)).ShouldBe("preserve existing file");
-            Directory.GetFiles(Path.Combine(root, "output")).ShouldHaveSingleItem();
+            (await File.ReadAllTextAsync(existing, _ct)).ShouldBe("preserve existing file");
+            var published = Path.Combine(root, "output", "runs", runId.ToString("N"), "existing.parquet");
+            File.Exists(published).ShouldBeTrue();
         }
         finally { Directory.Delete(root, true); }
     }

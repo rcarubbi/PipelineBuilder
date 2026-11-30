@@ -110,7 +110,7 @@ public sealed class ExecutePipelineJobTests
         {
             await using var scope = _app!.Services.CreateAsyncScope();
             var runs = await scope.ServiceProvider.GetRequiredService<IDesignerQueries>().GetRuns(0, 25, _pipelineId, limit.Token);
-            if (runs.Length == count && runs.All(run => run.Status == "Failed")) return runs;
+            if (runs.Length == count && runs.All(run => run.Status is "Succeeded" or "Failed")) return runs;
             await Task.Delay(TimeSpan.FromMilliseconds(25), limit.Token);
         }
     }
@@ -135,7 +135,9 @@ public sealed class ExecutePipelineJobTests
 
         runs.ShouldAllBe(run => run.StartedAt.HasValue && (run.StartedAt.Value - run.CreatedAt).TotalSeconds < 2);
         (runs.Max(run => run.StartedAt)!.Value - runs.Min(run => run.StartedAt)!.Value).TotalSeconds.ShouldBeLessThan(1);
-        runs.ShouldAllBe(run => run.Error == "Output already exists; choose a different filename.");
+        runs.ShouldAllBe(run => run.Status == "Succeeded" && run.Error == null);
+        foreach (var run in runs)
+            File.Exists(Path.Combine(_root, "output", "runs", run.Id.ToString("N"), "existing.parquet")).ShouldBeTrue();
         await _sut.Execute(_timeout.Token); // A second dashboard invocation must not create another pump.
         _worker.IsRunning.ShouldBeTrue();
         await Task.Delay(TimeSpan.FromSeconds(2), _timeout.Token);
@@ -173,7 +175,9 @@ public sealed class ExecutePipelineJobTests
             (await scope.ServiceProvider.GetRequiredService<IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>>().Handle(new(scheduleId), _timeout.Token)).Value.Queued.ShouldBe(1);
         var run = (await WaitForRuns(1)).Single();
         run.Trigger.ShouldBe($"Scheduled: {alias}");
-        run.Error.ShouldBe("Output already exists; choose a different filename.");
+        run.Status.ShouldBe("Succeeded");
+        run.Error.ShouldBeNull();
+        File.Exists(Path.Combine(_root, "output", "runs", run.Id.ToString("N"), "existing.parquet")).ShouldBeTrue();
 
         await using (var scope = _app.Services.CreateAsyncScope())
             (await scope.ServiceProvider.GetRequiredService<IUseCase<SaveScheduleInput, SaveScheduleOutput>>().Handle(new(scheduleId, 1, alias, "*/5 * * * *", false), _timeout.Token)).IsError.ShouldBeFalse();

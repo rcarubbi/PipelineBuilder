@@ -76,6 +76,7 @@ export function getBlockData(block: Blockly.Block): {
   hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
   groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; columns?: Mapping[];
   key?: string; lookupKey?: string; onMissing?: 'Fail' | 'Keep' | 'Skip'; delimiter?: string;
+  managedInputPath?: string; managedInputName?: string; managedInputId?: string;
 } {
   const data = block.data ? JSON.parse(block.data) : {};
   if (!data || typeof data !== 'object') throw new Error('Invalid block configuration.');
@@ -117,20 +118,26 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
       if (block.type !== 'variables_set') throw new Error('Only variable assignments can be connected together.');
   compileEnvironments(workspace);
   const steps: Step[] = [];
+  const inputPathExpression = (block: Blockly.Block) => {
+    const managedPath = getBlockData(block).managedInputPath;
+    return managedPath
+      ? { kind: 'literal' as const, id: `${block.id}-managed-path`, value: managedPath }
+      : compileText(block.getInputTargetBlock('PATH'));
+  };
   let block: Blockly.Block | null = pipelines[0];
   while (block) {
     switch (block.type) {
       case 'pipeline_csv': {
         const schema = getBlockData(block).schema;
         if (!schema?.length || !schema.every(validColumn)) throw new Error('Define or discover the CSV schema first.');
-        steps.push({ type: 'csv', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')), delimiter: block.getFieldValue('DELIMITER'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}), schema });
+        steps.push({ type: 'csv', id: block.id, path: 'expression', pathExpression: inputPathExpression(block), delimiter: block.getFieldValue('DELIMITER'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}), schema });
         break;
       }
       case 'pipeline_parquetInput':
       case 'pipeline_excelInput': {
         const schema = getBlockData(block).schema;
         if (!schema?.length || !schema.every(validColumn)) throw new Error('Define the input schema first.');
-        const common = { id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')), schema };
+        const common = { id: block.id, path: 'expression', pathExpression: inputPathExpression(block), schema };
         if (block.type === 'pipeline_parquetInput') steps.push({ type: 'parquetInput', ...common });
         else steps.push({ type: 'excelInput', ...common, sheet: block.getFieldValue('SHEET'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}) });
         break;
@@ -203,7 +210,7 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
         if (!schema?.length || !schema.every(validColumn) || !columns?.length ||
             !columns.every((m: Mapping) => m && typeof m.source === 'string' && validColumn(m.target)))
           throw new Error('Configure a reference schema and at least one lookup output column.');
-        steps.push({ type: 'lookup', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')),
+        steps.push({ type: 'lookup', id: block.id, path: 'expression', pathExpression: inputPathExpression(block),
           schema, key: String(data.key ?? ''), lookupKey: String(data.lookupKey ?? ''), columns,
           onMissing: data.onMissing === 'Keep' || data.onMissing === 'Skip' ? data.onMissing : 'Fail',
           delimiter: String(data.delimiter ?? ',') });

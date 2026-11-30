@@ -6,8 +6,35 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvironment environment)
 {
-    public string Input(string path) => Resolve(options.Value.InputRoot, path, true);
+    public string Input(string path)
+    {
+        if (path.StartsWith("managed:", StringComparison.Ordinal))
+        {
+            var parts = path["managed:".Length..].Split(':', 2);
+            if (parts.Length == 2 && Guid.TryParse(Path.GetFileNameWithoutExtension(parts[1]), out var id))
+            {
+                var pipelineId = Guid.TryParse(parts[0], out var parsed) ? parsed : (Guid?)null;
+                var extension = Path.GetExtension(parts[1]);
+                if (extension.Length <= 128) return ManagedInput(id, extension, pipelineId);
+            }
+        }
+        return Resolve(options.Value.InputRoot, path, true);
+    }
+
     public string Output(string path) => Resolve(options.Value.OutputRoot, path, false);
+    public string ManagedInput(Guid id, string extension, Guid? pipelineId = null) =>
+        Path.Combine(Root(options.Value.InputRoot), "managed", pipelineId?.ToString("N") ?? "shared", id.ToString("N") + extension);
+    public string ManagedOutput(Guid runId, string path)
+    {
+        var name = Path.GetFileName(path);
+        if (string.IsNullOrWhiteSpace(name)) throw new PipelineDataException("Output filename is required.");
+        var directory = Path.Combine(Root(options.Value.OutputRoot), "runs", runId.ToString("N"));
+        Directory.CreateDirectory(directory);
+        return Path.Combine(directory, name);
+    }
+    public string OutputDirectory => Path.Combine(Root(options.Value.OutputRoot), "runs");
+
+    private string Root(string configuredRoot) => Path.GetFullPath(configuredRoot, environment.ContentRootPath);
 
     private string Resolve(string configuredRoot, string path, bool input)
     {

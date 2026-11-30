@@ -22,6 +22,10 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
   } catch {
     throw new Error('Cannot reach the server. Check that it is running and try again.');
   }
+  if (response.status === 204) {
+    if (path === 'auth/login' || path === 'auth/logout') csrfToken = undefined;
+    return undefined as T;
+  }
   let result: unknown;
   try { result = await response.json(); }
   catch {
@@ -72,6 +76,23 @@ export const api = {
   run: (pipelineId: string, revision: number, environment: string) => request<Run>('runs', 'POST', { pipelineId, revision, environment }),
   getRun: (id: string) => request<Run>(`runs/${id}`),
   history: (page: number, pipelineId?: string, pageSize = 25) => request<RunHistory>(`runs?page=${page}&pageSize=${pageSize}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
+  inputFiles: () => request<{ id: string; name: string; pipelineId: string | null; size: number; createdAt: string; runId: string | null }[]>('files/inputs'),
+  outputFiles: () => request<{ runId: string; pipelineId: string; pipelineName: string; createdAt: string; fileName: string; size: number }[]>('files/outputs'),
+  async uploadInput(file: File, pipelineId: string | null) {
+    if (!csrfToken) {
+      const response = await fetch('/api/v1/auth/csrf');
+      if (!response.ok) throw new Error('Could not initialize request security. Reload the page and try again.');
+      csrfToken = (await response.json() as { requestToken: string }).requestToken;
+    }
+    const body = new FormData();
+    body.set('file', file);
+    body.set('folder', pipelineId ?? 'shared');
+    const response = await fetch('/api/v1/files/inputs', { method: 'POST', body, headers: { 'X-CSRF-TOKEN': csrfToken } });
+    const result = await response.json().catch(() => ({})) as { title?: string };
+    if (!response.ok) throw new Error(result.title || `Upload failed (${response.status}).`);
+    return result;
+  },
+  deleteInput: (id: string) => request<void>(`files/inputs/${encodeURIComponent(id)}`, 'DELETE'),
   cancel: (id: string) => request<{ cancellationRequested: boolean }>(`runs/${id}/cancel`, 'POST'),
   schedules: () => request<{ schedules: Schedule[] }>('schedules'),
   saveSchedule: (id: string, expectedRevision: number, schedule: { alias: string; cronExpression: string; isEnabled: boolean }) =>

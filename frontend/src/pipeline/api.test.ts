@@ -20,6 +20,16 @@ it('turns network failures into a recoverable message', async () => {
   await expect(api.schedules()).rejects.toThrow('Cannot reach the server. Check that it is running and try again.');
 });
 
+it('treats an empty 204 delete response as success', async () => {
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(null, { status: 204 })));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await expect(api.deleteInput('file-1')).resolves.toBeUndefined();
+  await expect(api.logout()).resolves.toBeUndefined();
+});
+
 it('starts a run from an explicit saved revision and environment', async () => {
   const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
     ? csrfResponse()

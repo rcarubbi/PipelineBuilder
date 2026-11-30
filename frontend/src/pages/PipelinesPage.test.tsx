@@ -40,6 +40,7 @@ it('lists pipelines with accessible icon actions and navigation hints', async ()
   expect(screen.getByRole('link', { name: 'Create new pipeline' })).toHaveAttribute('href', '?page=designer');
   expect(screen.getByRole('link', { name: 'Open Customers in designer' })).toHaveAttribute('href', '?page=designer&pipeline=pipeline-1');
   expect(screen.getByRole('link', { name: 'View logs for Customers' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
+  expect(screen.getByRole('link', { name: 'View files for Customers' })).toHaveAttribute('href', '?page=files&pipeline=pipeline-1');
   expect(screen.getByRole('table', { name: 'Saved pipelines' })).toBeInTheDocument();
   expect(screen.getByText('Customers').closest('.pipeline-name')).toHaveTextContent(/Input\s*·\s*Transform\s*·\s*Output/);
   expect(screen.queryByText(/Saved pipelines — page/)).not.toBeInTheDocument();

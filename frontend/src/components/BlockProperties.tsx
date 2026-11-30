@@ -9,16 +9,21 @@ import { Input } from './ui/input';
 import { Select } from './ui/select';
 import { Textarea } from './ui/textarea';
 import { SwitchField } from './ui/switch-field';
+import { useEffect, useState } from 'react';
+import { api } from '../pipeline/api';
 
-interface Props { block: Blockly.Block; inputSchema: Column[]; onChange: () => void; onDiscover: () => void }
+interface Props { block: Blockly.Block; inputSchema: Column[]; pipelineId?: string; onChange: () => void; onDiscover: () => void }
 type BlockDataChanges = {
   schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
   hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
   groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; key?: string; lookupKey?: string;
   columns?: Mapping[]; onMissing?: string; delimiter?: string;
+  managedInputPath?: string; managedInputName?: string; managedInputId?: string;
 };
 
 export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Props) {
+  const [inputFiles, setInputFiles] = useState<{ id: string; name: string; pipelineId: string | null; runId: string | null }[]>([]);
+  useEffect(() => { void api.inputFiles().then(setInputFiles).catch(() => setInputFiles([])); }, [block.id]);
   function field(name: string, value: string) { block.setFieldValue(value, name); onChange(); }
   function data(changes: BlockDataChanges) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
   const configuration = getBlockData(block);
@@ -32,11 +37,37 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       onCheckedChange={checked => field('HEADER', checked ? 'TRUE' : 'FALSE')} />
   </VariableModeField>;
   function mapping(index: number, changes: Partial<Mapping>) { data({ mappings: mappings.map((m, i) => i === index ? { ...m, ...changes } : m) }); }
+  function selectInput(id: string) {
+    if (!id) return;
+    const selected = inputFiles.find(file => file.id === id);
+    if (!selected) return;
+    const extension = selected.name.slice(selected.name.lastIndexOf('.'));
+    const value = `managed:${selected.pipelineId ?? 'shared'}:${selected.id}${extension}`;
+    const input = block.getInput('PATH');
+    if (!input) return;
+    const current = block.getInputTargetBlock('PATH');
+    if (current?.type === 'value_literal') current.setFieldValue(selected.name, 'VALUE');
+    else {
+      current?.dispose();
+      const literal = block.workspace.newBlock('value_literal');
+      literal.setFieldValue(selected.name, 'VALUE');
+      if (input.connection && literal.outputConnection) input.connection.connect(literal.outputConnection);
+    }
+    data({ managedInputPath: value, managedInputName: selected.name, managedInputId: selected.id });
+  }
 
   return <section aria-label="Block properties">
     <h2>{block.type.replace('pipeline_', '').replace('predicate_', '')} properties</h2>
     {['pipeline_csv', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) &&
       <p>Connect a text expression to set the server file path.</p>}
+    {['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_lookup'].includes(block.type) && <>
+      <label>Uploaded input<Select aria-label="Uploaded input file" value={String(configuration.managedInputId ?? '')} onChange={event => selectInput(event.target.value)}>
+        <option value="">Choose an uploaded file</option>
+        {inputFiles.filter(file => block.type === 'pipeline_lookup' || block.type === 'pipeline_csv' ? /\.csv$/i.test(file.name)
+            : block.type === 'pipeline_parquetInput' ? /\.parquet$/i.test(file.name) : /\.(xlsx|xls)$/i.test(file.name))
+          .map(file => <option key={file.id} value={file.id}>{file.name}{file.pipelineId ? ` · ${file.runId ? 'Pipeline output' : 'Pipeline file'}` : ' · Shared'}</option>)}
+      </Select></label>
+    </>}
     {['pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) && <>
       <label>Sheet name<Input value={block.getFieldValue('SHEET')} onChange={e => field('SHEET', e.target.value)} /></label>
       {headerOption()}

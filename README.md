@@ -8,6 +8,7 @@ Build and run visual, linear data pipelines. Create workflows with Blockly, vali
 - Transform rows with map, filter, validation, grouping, and CSV lookup steps.
 - Write CSV, Parquet, or Excel output.
 - Save pipelines, run them immediately or on a schedule, and review run results.
+- Upload shared or pipeline-specific inputs; browse and download completed outputs.
 - Manage local accounts and roles. Login and account-recovery pages support light and dark themes.
 
 ## Quick start
@@ -27,6 +28,7 @@ Open <http://localhost:5173> and sign in with the credentials you created. For l
 | Pipelines | <http://localhost:5173/?page=pipelines> |
 | Designer | <http://localhost:5173/?page=designer> |
 | Run history | <http://localhost:5173/?page=logs> |
+| Files | <http://localhost:5173/?page=files> |
 | API / Swagger | <http://localhost:5050/swagger> |
 | TickerQ dashboard (Development only) | <http://localhost:5050/tickerq-dashboard> |
 | Local email inbox | <http://localhost:8080> |

@@ -16,6 +16,7 @@ export function RunDetailsPage({ runId }: { runId: string }) {
   const [busy, setBusy] = useState(false);
   const [failedStep, setFailedStep] = useState('');
   const [pipelineName, setPipelineName] = useState('');
+  const [outputs, setOutputs] = useState<{ fileName: string; size: number }[]>([]);
 
   useEffect(() => {
     let disposed = false;
@@ -28,6 +29,10 @@ export function RunDetailsPage({ runId }: { runId: string }) {
         setError('');
         setFailedStep('');
         setPipelineName(result.pipelineName ?? '');
+        if (result.status === 'Succeeded') {
+          try { setOutputs((await api.outputFiles()).filter(file => file.runId === result.id).map(file => ({ fileName: file.fileName, size: file.size }))); }
+          catch { setOutputs([]); }
+        }
         if ((result.status === 'Failed' || result.status === 'Interrupted') && result.blockId) {
           try {
             const pipeline = await api.load(result.pipelineId);
@@ -83,10 +88,18 @@ export function RunDetailsPage({ runId }: { runId: string }) {
           <Alert role="alert" variant="destructive">{run.error || 'No failure reason was recorded.'}{run.blockId &&
             <> <span>Failing step: {failedStep || <code>{run.blockId}</code>}</span></>}</Alert>}
         {activeStatuses.has(run.status) && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
+        {outputs.length > 0 && <section className="run-output-files" aria-label="Output files">
+          <h3>Output files</h3>
+          {outputs.map(file => <p key={file.fileName}><a href={`/api/v1/files/outputs/${run.id}/${encodeURIComponent(file.fileName)}`} download>{file.fileName}</a> · {formatBytes(file.size)}</p>)}
+        </section>}
         <p><a href={`?page=logs&pipeline=${encodeURIComponent(run.pipelineId)}`}>Execution history</a></p>
       </>}
     </main>
   </>;
+}
+
+function formatBytes(bytes: number) {
+  return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function stepLabel(step: Step) {

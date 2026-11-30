@@ -10,12 +10,13 @@ namespace PipelineBuilder.Infrastructure.Persistence;
 public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> options)
     : IdentityDbContext<PipelineUser, IdentityRole<Guid>, Guid>(options)
 {
-    internal DbSet<PipelineEntity> Pipelines => Set<PipelineEntity>();
-    internal DbSet<RunEntity> Runs => Set<RunEntity>();
+    public DbSet<PipelineEntity> Pipelines => Set<PipelineEntity>();
+    public DbSet<RunEntity> Runs => Set<RunEntity>();
     internal DbSet<ScheduleEntity> Schedules => Set<ScheduleEntity>();
     internal DbSet<ScheduledPipelineEntity> ScheduledPipelines => Set<ScheduledPipelineEntity>();
     internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
     internal DbSet<EmailOutboxEntity> EmailOutbox => Set<EmailOutboxEntity>();
+    public DbSet<ManagedInputEntity> ManagedInputs => Set<ManagedInputEntity>();
 
     public Task Initialize(CancellationToken ct) => Database.MigrateAsync(ct);
 
@@ -54,7 +55,22 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         email.Property(entry => entry.To).HasMaxLength(320);
         email.Property(entry => entry.Subject).HasMaxLength(998);
         email.Property(entry => entry.LastError).HasMaxLength(2000);
+        var managedInput = modelBuilder.Entity<ManagedInputEntity>();
+        managedInput.ToTable("ManagedInputs");
+        managedInput.HasKey(entry => entry.Id);
+        managedInput.HasIndex(entry => new { entry.PipelineId, entry.CreatedAt });
+        managedInput.Property(entry => entry.Name).HasMaxLength(255);
     }
+}
+
+public sealed class ManagedInputEntity
+{
+    public Guid Id { get; set; }
+    public Guid? PipelineId { get; set; }
+    public string Name { get; set; } = "";
+    public long Size { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public Guid? RunId { get; set; }
 }
 
 internal sealed class AuditEventEntity
@@ -84,7 +100,7 @@ internal sealed class EmailOutboxEntity
     public string? LastError { get; set; }
 }
 
-internal sealed class PipelineEntity
+public sealed class PipelineEntity
 {
     public Guid Id { get; set; }
     public int Revision { get; set; }
@@ -93,7 +109,7 @@ internal sealed class PipelineEntity
     public SavedPipelineRecord MapTo() => new(Id, Revision, JsonSerializer.Deserialize<DocumentRecord>(Document, StoredJson.Options)!);
 }
 
-internal sealed class RunEntity
+public sealed class RunEntity
 {
     public Guid Id { get; set; }
     public Guid PipelineId { get; set; }

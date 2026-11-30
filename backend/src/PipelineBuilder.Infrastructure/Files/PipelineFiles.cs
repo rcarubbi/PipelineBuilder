@@ -15,6 +15,8 @@ namespace PipelineBuilder.Infrastructure.Files;
 public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience) : IPipelineFiles
 {
     private const int BatchSize = 1024;
+    public Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
+        Execute(Guid.Empty, definition, isCancelled, ct);
 
     public async Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct)
     {
@@ -103,7 +105,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
 
     public Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct) => PostgresInputReader.Discover(postgres, postgresResilience, ct);
 
-    public async Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
+    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         var pipeline = definition.MapTo();
         var analysis = PipelineValidation.Analyze(pipeline);
@@ -122,7 +124,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         {
             var inputPath = input is ApiInputStep or PostgresInputStep ? inputPathExpression : paths.Input(inputPathExpression);
             string outputPath;
-            try { outputPath = paths.Output(outputPathExpression); }
+            try { outputPath = runId == Guid.Empty ? paths.Output(outputPathExpression) : paths.ManagedOutput(runId, outputPathExpression); }
             catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, output.Id, ex); }
             var outputSchema = analysis.Schemas[^1].Input;
             long written = 0;
@@ -195,7 +197,6 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             }
             ct.ThrowIfCancellationRequested();
             if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
-            paths.Output(outputPathExpression);
             File.Move(temporary, outputPath, overwrite: false);
             temporary = null;
             return new(state.Read, written, state.Rejected);
