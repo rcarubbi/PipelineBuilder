@@ -149,10 +149,16 @@ button.dialog-danger { color: white; background: #a52c21; border-color: #a52c21;
 button.dialog-danger:hover { background: #842318; }
 .error { background: #fff0ef; border-color: #a52c21; }
 /* Fixed-height designer: the properties panel scrolls instead of stretching the row past the canvas. */
-.designer { display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: minmax(0, 1fr);
+.designer { display: grid; grid-template-columns: minmax(0, 1fr) 8px var(--properties-width, 340px); grid-template-rows: minmax(0, 1fr);
   min-height: 0; border: 1px solid #b6c1d6; border-radius: 8px; overflow: hidden; background: white;
   transition: grid-template-columns 320ms cubic-bezier(.2, .8, .2, 1); }
-.designer.properties-collapsed { grid-template-columns: minmax(0, 1fr) 0px; }
+.designer.properties-collapsed { grid-template-columns: minmax(0, 1fr) 0px 0px; }
+.designer.is-resizing { transition: none; user-select: none; }
+.properties-resize-handle { position: relative; z-index: 2; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
+.properties-resize-handle::after { position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: transparent; content: ""; }
+.properties-resize-handle:hover::after, .properties-resize-handle:focus-visible::after, .designer.is-resizing .properties-resize-handle::after { background: #087e83; }
+.properties-resize-handle:focus-visible { outline: 2px solid #087e83; outline-offset: -2px; }
+.properties-collapsed .properties-resize-handle { visibility: hidden; pointer-events: none; }
 .designer aside { min-width: 0; overflow-x: hidden; overflow-y: auto; transition: padding 320ms ease, opacity 220ms ease, border-color 320ms ease, transform 320ms ease; }
 .properties-content { display: grid; gap: .75rem; }
 .properties-content > section, .properties-content fieldset { min-width: 0; }
@@ -293,6 +299,7 @@ ul.compact, ol.compact { margin: 0; padding-left: 1.1rem; }
 @media (max-width: 1000px) { main { padding: 1rem; } .designer, .schedule-layout { grid-template-columns: minmax(0, 1fr); }
   .designer { grid-template-rows: minmax(0, 1fr) auto; } .canvas-panel, .json-panel { flex: 1; }
   .designer.properties-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .properties-resize-handle { display: none; }
   .designer aside { max-height: min(70vh, 800px); transition: max-height 320ms ease, padding 320ms ease, opacity 220ms ease, border-color 320ms ease; }
   .designer.properties-collapsed aside { max-height: 0; border-width: 0; }
   aside { border-left: 0; border-top: 1px solid #b6c1d6; } header { padding: 1rem; flex-wrap: wrap; } }
@@ -508,6 +515,11 @@ label { color: #314f50; font-weight: 600; }
 .designer-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .designer { border: 1px solid #aabdb2; border-radius: 6px; background: #fafbf7; }
 .designer aside { border-left-color: #bdcbc2; background: #f8faf6; }
+.properties-resize-handle::after { background: #bdcbc2; }
+.properties-resize-handle:hover::after, .properties-resize-handle:focus-visible::after, .designer.is-resizing .properties-resize-handle::after { background: #087e83; }
+:root[data-theme="dark"] .properties-resize-handle::after { background: #405b52; }
+:root[data-theme="dark"] .properties-resize-handle:hover::after, :root[data-theme="dark"] .properties-resize-handle:focus-visible::after,
+:root[data-theme="dark"] .designer.is-resizing .properties-resize-handle::after { background: #58c5b0; }
 .designer.properties-collapsed aside { border-left-color: transparent; }
 .view-switch { background: #fafbf7; }
 .inferred-schemas { border-top-color: #bdcbc2; }

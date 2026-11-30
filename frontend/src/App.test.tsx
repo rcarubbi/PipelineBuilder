@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as Blockly from 'blockly/core';
 import { App } from './App';
@@ -58,6 +58,31 @@ it('collapses and expands properties without replacing the canvas', async () => 
   await user.click(screen.getByRole('button', { name: 'Expand properties' }));
   expect(document.getElementById('designer-properties')).toHaveAttribute('aria-hidden', 'false');
   expect(screen.getByLabelText('Test block editor')).toBe(canvas);
+});
+
+it('resizes the properties panel by dragging its divider', async () => {
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByText('Revision 4 · saved');
+  const divider = screen.getByRole('separator', { name: 'Resize properties panel' });
+  Object.defineProperty(divider.parentElement, 'clientWidth', { configurable: true, value: 1000 });
+
+  fireEvent.pointerDown(divider, { pointerId: 1, clientX: 660 });
+  fireEvent.pointerMove(divider, { pointerId: 1, clientX: 620 });
+  expect(divider).toHaveAttribute('aria-valuenow', '380');
+  fireEvent.pointerUp(divider, { pointerId: 1 });
+  expect(divider.parentElement).not.toHaveClass('is-resizing');
+});
+
+it('supports keyboard resizing of the properties panel divider', async () => {
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByText('Revision 4 · saved');
+  const divider = screen.getByRole('separator', { name: 'Resize properties panel' });
+  Object.defineProperty(divider.parentElement, 'clientWidth', { configurable: true, value: 1000 });
+
+  fireEvent.keyDown(divider, { key: 'ArrowLeft' });
+  expect(divider).toHaveAttribute('aria-valuenow', '356');
+  fireEvent.keyDown(divider, { key: 'Home' });
+  expect(divider).toHaveAttribute('aria-valuenow', '260');
 });
 
 it('opens a preloaded pipeline without requesting it again', async () => {

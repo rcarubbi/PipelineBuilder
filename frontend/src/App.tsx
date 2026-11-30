@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import * as Blockly from 'blockly/core';
 import { BlockEditor, type EditorHandle } from './blockly/BlockEditor';
 import { compileEnvironments, compileWorkspace, definitionToWorkspace, getBlockData, resolveWorkspaceText, restoreEnvironmentBlocks, schemaBefore } from './blockly/workspace';
@@ -19,8 +19,11 @@ import { inferSchemas, type Analysis, type Definition, type Run, type SavedPipel
 import type { PipelineTemplate } from './pipeline/templates';
 
 export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?: string; initialPipeline?: SavedPipeline; initialDraft?: PipelineTemplate | null }) {
+  const minimumPropertiesWidth = 260;
+  const maximumPropertiesWidth = 520;
   const editor = useRef<EditorHandle>(null);
   const designer = useRef<HTMLDivElement>(null);
+  const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const [id] = useState(pipelineId ?? crypto.randomUUID());
   const [revision, setRevision] = useState(initialPipeline?.revision ?? 0);
   const [name, setName] = useState(initialPipeline?.document.name ?? initialDraft?.name ?? 'New pipeline');
@@ -35,6 +38,8 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<'canvas' | 'json'>('canvas');
   const [propertiesOpen, setPropertiesOpen] = useState(true);
+  const [propertiesWidth, setPropertiesWidth] = useState(340);
+  const [resizingProperties, setResizingProperties] = useState(false);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [busy, setBusy] = useState(false);
@@ -74,6 +79,26 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const active = run?.status === 'Queued' || run?.status === 'Running';
   const signature = () => JSON.stringify({ name, workspace: Blockly.serialization.workspaces.save(editor.current!.workspace()) });
   const dirty = revision === 0 || (!!editor.current && signature() !== savedSignature.current);
+  const maximumAvailablePropertiesWidth = () => Math.max(minimumPropertiesWidth,
+    Math.min(maximumPropertiesWidth, (designer.current?.clientWidth ?? 900) - 328));
+
+  function resizeProperties(event: PointerEvent<HTMLDivElement>) {
+    if (!resizeStart.current) return;
+    const maximum = maximumAvailablePropertiesWidth();
+    const width = resizeStart.current.width + resizeStart.current.x - event.clientX;
+    setPropertiesWidth(Math.round(Math.max(minimumPropertiesWidth, Math.min(maximum, width))));
+  }
+
+  function handleResizeKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const maximum = maximumAvailablePropertiesWidth();
+    const next = event.key === 'ArrowLeft' ? propertiesWidth + 16
+      : event.key === 'ArrowRight' ? propertiesWidth - 16
+        : event.key === 'Home' ? minimumPropertiesWidth
+          : event.key === 'End' ? maximum : null;
+    if (next === null) return;
+    event.preventDefault();
+    setPropertiesWidth(Math.max(minimumPropertiesWidth, Math.min(maximum, next)));
+  }
 
   useEffect(() => {
     if (!pipelineId || initialPipeline) return;
@@ -292,7 +317,8 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
       {runNotice && <Toast key={`run:${runNotice}`}>Run {runNotice} queued. <a className="toast-link" href={`?page=run&run=${encodeURIComponent(runNotice)}`}>Track this execution</a> or <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(id)}`}>view history</a>.</Toast>}
       </Toaster>}
-      <div ref={designer} className={`designer${propertiesOpen ? '' : ' properties-collapsed'}`}>
+      <div ref={designer} className={`designer${propertiesOpen ? '' : ' properties-collapsed'}${resizingProperties ? ' is-resizing' : ''}`}
+        style={{ '--properties-width': `${propertiesWidth}px` } as CSSProperties}>
         <section className="workspace">
           <Tabs className="designer-tabs" value={view} onValueChange={value => setView(value as 'canvas' | 'json')}>
             <div className="view-switch">
@@ -315,6 +341,21 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
           </TabsContent>
           </Tabs>
         </section>
+        <div className="properties-resize-handle" role="separator" aria-label="Resize properties panel"
+          aria-controls="designer-properties" aria-orientation="vertical" aria-valuemin={minimumPropertiesWidth}
+          aria-valuemax={maximumAvailablePropertiesWidth()} aria-valuenow={propertiesWidth} aria-valuetext={`${propertiesWidth} pixels`}
+          aria-hidden={!propertiesOpen} tabIndex={propertiesOpen ? 0 : -1}
+          onPointerDown={event => {
+            event.preventDefault();
+            resizeStart.current = { x: event.clientX, width: propertiesWidth };
+            if (event.currentTarget.setPointerCapture) event.currentTarget.setPointerCapture(event.pointerId);
+            setResizingProperties(true);
+          }}
+          onPointerMove={resizeProperties}
+          onPointerUp={() => { resizeStart.current = null; setResizingProperties(false); }}
+          onPointerCancel={() => { resizeStart.current = null; setResizingProperties(false); }}
+          onLostPointerCapture={() => { resizeStart.current = null; setResizingProperties(false); }}
+          onKeyDown={handleResizeKeyDown} />
         <aside id="designer-properties" aria-label="Properties" aria-hidden={!propertiesOpen} inert={!propertiesOpen}>
           {selected ? <>
             <div className="properties-content">
