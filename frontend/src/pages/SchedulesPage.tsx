@@ -12,7 +12,7 @@ import { ToastFeedback } from '../components/Toast';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { SwitchField } from '../components/ui/switch-field';
 import { formatDateTime } from '../lib/date';
-import type { Schedule, ScheduledPipeline } from '../pipeline/types';
+import type { Schedule } from '../pipeline/types';
 import {
   defaultSettings, describe, formatTime, fromCron, maxDayOfMonth, minuteIntervals, toCron, validateSettings, weekdays,
   type Frequency, type ScheduleSettings,
@@ -97,18 +97,12 @@ export function SchedulesPage() {
     void perform(async () => { await api.deleteSchedule(schedule.id, schedule.revision); if (draft.id === schedule.id) setDraft(newDraft()); return `Deleted schedule ${schedule.alias}.`; });
   };
 
-  const detach = (schedule: Schedule, link: ScheduledPipeline) =>
-    void perform(async () => {
-      await api.detachSchedule(schedule.alias, link.pipelineId, link.environment);
-      return `Removed ${link.pipelineName} (${link.environment}) from ${schedule.alias}.`;
-    });
-
   const { settings } = draft;
   const editing = draft.revision > 0;
   return <>
     <PageHeader page="Schedules" />
     <main>
-      <div className="screen-heading"><h2>Schedules</h2><p>Set when attached pipelines run. Times are UTC.</p></div>
+      <div className="screen-heading"><h2>Schedules</h2><p>Define reusable schedule triggers for pipelines. Times are UTC.</p></div>
       <Card className="page-toolbar" aria-label="Schedule actions">
         <IconButton icon="refresh" label="Refresh schedules" loading={loading} disabled={loading || busy} onClick={() => setRefresh(n => n + 1)} />
         <p className="muted">Runs missed while the server is offline are skipped.</p>
@@ -173,7 +167,7 @@ export function SchedulesPage() {
           {schedules?.length === 0 && <p>No schedules yet. Create one with the editor.</p>}
           {!!schedules?.length && <div className="history-table schedules-table"><Table>
             <TableCaption>Schedules</TableCaption>
-            <TableHeader><TableRow><TableHead scope="col">Alias</TableHead><TableHead scope="col">When</TableHead><TableHead scope="col">Next runs</TableHead><TableHead scope="col">Pipelines</TableHead><TableHead scope="col">Actions</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead scope="col">Alias</TableHead><TableHead scope="col">When</TableHead><TableHead scope="col">Next runs</TableHead><TableHead scope="col">Used by</TableHead><TableHead scope="col">Actions</TableHead></TableRow></TableHeader>
             <TableBody>{schedules.map(schedule => <TableRow key={schedule.id}>
               <TableCell><strong>{schedule.alias}</strong><p className="muted"><Badge variant={schedule.isEnabled ? 'secondary' : 'outline'}>{schedule.isEnabled ? 'Enabled' : 'Disabled'}</Badge></p></TableCell>
               <TableCell>{describe(schedule.cronExpression)}<p><code>{schedule.cronExpression}</code></p></TableCell>
@@ -181,12 +175,11 @@ export function SchedulesPage() {
                 : <span className="muted">{schedule.isEnabled ? 'Not scheduled: no pipelines' : 'Paused'}</span>}</TableCell>
               <TableCell>{schedule.pipelines.length === 0 ? <span className="muted">None</span> : <ul className="compact">{schedule.pipelines.map(p => <li key={`${p.pipelineId}/${p.environment}`} className="chip">
                 {p.pipelineName} <span className="muted">({p.environment})</span>
-                <IconButton icon="unlink" label={`Remove ${p.pipelineName} (${p.environment}) from ${schedule.alias}`} disabled={busy} onClick={() => detach(schedule, p)} />
-              </li>)}</ul>}</TableCell>
+               </li>)}</ul>}</TableCell>
               <TableCell><div className="actions">
                 <IconButton icon="edit" label={`Edit ${schedule.alias}`} disabled={busy} onClick={() => edit(schedule)} />
-                <IconButton icon="trash" label={`Delete ${schedule.alias}`} className="danger" disabled={busy || schedule.pipelines.length > 0}
-                  title={schedule.pipelines.length > 0 ? 'Remove attached pipelines before deleting' : undefined} onClick={() => setDeleting(schedule)} />
+                 <IconButton icon="trash" label={`Delete ${schedule.alias}`} className="danger" disabled={busy || schedule.pipelines.length > 0}
+                   title={schedule.pipelines.length > 0 ? 'Remove schedule trigger blocks from pipelines before deleting' : undefined} onClick={() => setDeleting(schedule)} />
               </div></TableCell>
             </TableRow>)}</TableBody>
           </Table></div>}

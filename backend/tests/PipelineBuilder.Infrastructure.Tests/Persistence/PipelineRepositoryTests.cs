@@ -78,6 +78,42 @@ public sealed class PipelineRepositoryTests
     }
 
     [TestMethod]
+    public async Task Retry_When_RunFailed_Then_QueuesSameSnapshotAndLinksNewAttempt()
+    {
+        var pipeline = await CreatePipeline("Retry snapshot");
+        var original = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new() { ["INPUT"] = "fixed.csv" }, "1.0.0"), _ct);
+        var claimed = await _sut.ClaimNext(_ct);
+        await _sut.Complete(claimed!.Id, "Failed", null, "Input unavailable.", "csv", _ct);
+
+        var retried = await _sut.Retry(original.Value.Id, "operator@example.test", _ct);
+
+        retried.IsError.ShouldBeFalse(retried.IsError ? $"{retried.FirstError.Code}: {retried.FirstError.Description}" : null);
+        retried.Value.ParentRunId.ShouldBe(original.Value.Id);
+        retried.Value.Status.ShouldBe("Queued");
+        retried.Value.Trigger.ShouldBe(RunTriggers.Retry);
+        retried.Value.TriggeredBy.ShouldBe("operator@example.test");
+        var next = await _sut.ClaimNext(_ct);
+        next!.Id.ShouldBe(retried.Value.Id);
+        next.Snapshot.Environment.ShouldBe("test");
+        next.Snapshot.Variables["INPUT"].ShouldBe("fixed.csv");
+        ((CsvRecord)next.Snapshot.Definition.Steps[0]).Path.ShouldBe("in.csv");
+    }
+
+    [TestMethod]
+    public async Task Retry_When_RunIsNotFailedOrInterrupted_Then_ReturnsConflict()
+    {
+        var pipeline = await CreatePipeline("Retry queued");
+        var run = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+
+        var retried = await _sut.Retry(run.Value.Id, null, _ct);
+
+        retried.IsError.ShouldBeTrue();
+        retried.FirstError.Code.ShouldBe("Run.NotRetryable");
+    }
+
+    [TestMethod]
     public async Task Enqueue_When_TriggeredByIsSet_Then_PreservesActorInRunHistory()
     {
         var pipeline = await CreatePipeline("Actor attribution");
@@ -310,9 +346,9 @@ public sealed class PipelineRepositoryTests
             DROP TABLE "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";
             DROP TABLE "EmailOutbox", "AuditEvents";
             DROP TABLE "RunSteps";
+            DROP TABLE "FileTriggerObservations";
             ALTER TABLE "Runs" DROP COLUMN "TriggeredBy";
             ALTER TABLE "Schedules" DROP COLUMN "LastFiredAt";
-            ALTER TABLE "ScheduledPipelines" DROP COLUMN "AttachedAt";
             ALTER TABLE "ManagedInputs" DROP COLUMN "RunId";
             """, _ct);
 

@@ -12,17 +12,16 @@ namespace PipelineBuilder.Application.Tests.UseCases.Pipelines;
 public sealed class DeletePipelineCommandTests
 {
     private readonly Mock<IPipelineRepository> _repository = new();
-    private readonly Mock<IScheduleQueries> _schedules = new();
-    private readonly Mock<IScheduleTriggers> _triggers = new();
+    private readonly Mock<IDesignerQueries> _queries = new();
     private DeletePipelineCommand _sut = null!;
     private readonly CancellationToken _ct = new CancellationTokenSource().Token;
     public DeletePipelineCommandTests() => CreateSut();
 
     private void CreateSut()
     {
-        _repository.Reset(); _schedules.Reset(); _triggers.Reset();
-        _schedules.Setup(s => s.GetSchedules(_ct)).ReturnsAsync([]);
-        _sut = new(_repository.Object, _schedules.Object, _triggers.Object);
+        _repository.Reset(); _queries.Reset();
+        _queries.Setup(q => q.GetAllPipelines(_ct)).ReturnsAsync([]);
+        _sut = new(_repository.Object, _queries.Object);
     }
 
     [TestMethod]
@@ -34,7 +33,6 @@ public sealed class DeletePipelineCommandTests
         var result = await _sut.Handle(new(id, 3), _ct);
 
         result.FirstError.Code.ShouldBe("Pipeline.ActiveRuns");
-        _triggers.VerifyNoOtherCalls();
     }
 
     [TestMethod]
@@ -49,19 +47,19 @@ public sealed class DeletePipelineCommandTests
     }
 
     [TestMethod]
-    public async Task Handle_When_PipelineWasScheduled_Then_ReappliesAffectedSchedules()
+    public async Task Handle_When_PipelineIsReferencedByCompletionTrigger_Then_RejectsDeletion()
     {
         var id = Guid.NewGuid();
-        var before = new ScheduleRecord(Guid.NewGuid(), "daily", "0 8 * * *", true, 1, [new(id, "Customers", "test")]);
-        var after = before with { Pipelines = [] };
-        _schedules.Setup(s => s.GetSchedules(_ct)).ReturnsAsync([before, new ScheduleRecord(Guid.NewGuid(), "other", "0 9 * * *", true, 1, [])]);
-        _schedules.Setup(s => s.GetSchedule(before.Id, _ct)).ReturnsAsync(after);
-        _repository.Setup(r => r.Delete(id, 3, _ct)).ReturnsAsync(true);
+        var watcher = Guid.NewGuid();
+        var document = new DocumentRecord("Watcher", new(1, []), System.Text.Json.JsonSerializer.SerializeToElement(new { }),
+            new Dictionary<string, Dictionary<string, string>>(), [
+                new PipelineCompletionTriggerRecord("completion", id.ToString(), "Any", "Success", ["test"])]);
+        _queries.Setup(q => q.GetAllPipelines(_ct)).ReturnsAsync([new(watcher, 1, document)]);
 
-        await _sut.Handle(new(id, 3), _ct);
+        var result = await _sut.Handle(new(id, 3), _ct);
 
-        _triggers.Verify(t => t.Apply(after, _ct), Times.Once);
-        _triggers.VerifyNoOtherCalls();
+        result.FirstError.Code.ShouldBe("Pipeline.HasTriggers");
+        _repository.Verify(r => r.Delete(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [TestMethod]

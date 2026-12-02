@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.UseCases.Schedules;
@@ -13,7 +14,7 @@ using TickerQ.Utilities.Models.Ticker;
 
 namespace PipelineBuilder.Infrastructure.JobHandlers;
 
-public sealed class JobInitializer(IServiceScopeFactory scopeFactory) : IHostedService
+public sealed partial class JobInitializer(IServiceScopeFactory scopeFactory, ILogger<JobInitializer> logger) : IHostedService
 {
     public async Task StartAsync(CancellationToken ct)
     {
@@ -43,11 +44,19 @@ public sealed class JobInitializer(IServiceScopeFactory scopeFactory) : IHostedS
         await scope.ServiceProvider.GetRequiredService<PipelineWorkerState>().Started.WaitAsync(TimeSpan.FromSeconds(10), ct);
         // TickerQ storage is in-memory: rebuild cron registrations from persisted schedules. Missed occurrences are not replayed.
         var synced = await scope.ServiceProvider.GetRequiredService<IUseCase<SyncScheduleTriggersInput, SyncScheduleTriggersOutput>>().Handle(new(), ct);
-        if (synced.IsError) throw new InvalidOperationException($"Could not restore schedules: {synced.FirstError.Description}");
+        if (synced.IsError)
+            Log.ScheduleSyncFailed(logger, synced.FirstError.Description);
         var scheduleQueries = scope.ServiceProvider.GetRequiredService<IScheduleQueries>();
         var triggerSchedule = scope.ServiceProvider.GetRequiredService<IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>>();
         var now = DateTimeOffset.UtcNow;
-        foreach (var schedule in await scheduleQueries.GetSchedules(ct))
+        ScheduleRecord[] schedules;
+        try { schedules = await scheduleQueries.GetSchedules(ct); }
+        catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+        {
+            Log.ScheduleLoadFailed(logger, exception);
+            return;
+        }
+        foreach (var schedule in schedules)
             if (schedule.IsActive)
                 await triggerSchedule.Handle(new(schedule.Id, now), ct);
     }
@@ -56,5 +65,14 @@ public sealed class JobInitializer(IServiceScopeFactory scopeFactory) : IHostedS
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         scope.ServiceProvider.GetRequiredService<ITickerHost>().Stop();
+    }
+
+    private static partial class Log
+    {
+        [LoggerMessage(Level = LogLevel.Error, Message = "Could not restore schedule triggers: {Message}")]
+        public static partial void ScheduleSyncFailed(ILogger logger, string message);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Could not load persisted schedules during startup; schedule processing is disabled until the next restart.")]
+        public static partial void ScheduleLoadFailed(ILogger logger, Exception exception);
     }
 }

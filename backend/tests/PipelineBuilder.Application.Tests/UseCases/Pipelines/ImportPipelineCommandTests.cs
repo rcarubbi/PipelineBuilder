@@ -14,6 +14,7 @@ public sealed class ImportPipelineCommandTests
 {
     private readonly Mock<IPipelineRepository> _repository = new();
     private readonly Mock<IDesignerQueries> _queries = new();
+    private readonly Mock<IScheduleQueries> _schedules = new();
     private ImportPipelineCommand _sut = null!;
     private DocumentRecord _document = null!;
     private readonly CancellationToken _ct = new CancellationTokenSource().Token;
@@ -21,12 +22,12 @@ public sealed class ImportPipelineCommandTests
 
     private void CreateSut()
     {
-        _repository.Reset(); _queries.Reset();
+        _repository.Reset(); _queries.Reset(); _schedules.Reset();
         _document = new(" Customers ", new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
             JsonSerializer.SerializeToElement(new { blocks = new { } }), new() { ["test"] = new() { ["INPUT"] = "in.csv" } });
         _repository.Setup(r => r.Save(It.IsAny<Guid>(), 0, It.IsAny<DocumentRecord>(), _ct))
             .ReturnsAsync((Guid id, int _, DocumentRecord document, CancellationToken _) => new SavedPipelineRecord(id, 1, document));
-        _sut = new(_repository.Object, _queries.Object);
+        _sut = new(_repository.Object, _queries.Object, _schedules.Object);
     }
 
     [TestMethod]

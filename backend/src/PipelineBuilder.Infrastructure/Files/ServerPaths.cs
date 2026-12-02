@@ -20,6 +20,7 @@ public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvi
         }
         return Resolve(options.Value.InputRoot, path, true);
     }
+    public string WatchInput(string path) => Resolve(options.Value.InputRoot, path, true, requireExists: false);
 
     public string Output(string path) => Resolve(options.Value.OutputRoot, path, false);
     public string ManagedInput(Guid id, string extension, Guid? pipelineId = null) =>
@@ -36,7 +37,7 @@ public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvi
 
     private string Root(string configuredRoot) => Path.GetFullPath(configuredRoot, environment.ContentRootPath);
 
-    private string Resolve(string configuredRoot, string path, bool input)
+    private string Resolve(string configuredRoot, string path, bool input, bool requireExists = true)
     {
         try
         {
@@ -50,7 +51,7 @@ public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvi
                 if ((File.Exists(entry) || Directory.Exists(entry)) && File.GetAttributes(entry).HasFlag(FileAttributes.ReparsePoint))
                     throw new PipelineDataException("Symbolic links and reparse points are not allowed in data paths.");
             }
-            if (input && !File.Exists(full)) throw new PipelineDataException("Input file does not exist in the input directory.");
+            if (input && requireExists && !File.Exists(full)) throw new PipelineDataException("Input file does not exist in the input directory.");
             if (!input && !Directory.Exists(Path.GetDirectoryName(full))) throw new PipelineDataException("Output directory does not exist.");
             if (!input && (File.Exists(full) || Directory.Exists(full))) throw new PipelineDataException("Output already exists; choose a different filename.");
             return full;

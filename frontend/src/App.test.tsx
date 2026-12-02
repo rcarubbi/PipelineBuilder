@@ -21,9 +21,9 @@ vi.mock('./blockly/BlockEditor', async () => {
       return () => workspace.dispose();
     }, []);
     return <div aria-label="Test block editor" data-environments={JSON.stringify(Object.fromEntries(
-      workspace.getTopBlocks(false).filter(block => block.type === 'define_environment').map(block => [
-        `${block.getFieldValue('ENVIRONMENT')}.${block.getFieldValue('NAME')}`, block.getFieldValue('VALUE'),
-      ])))}/>;
+     workspace.getTopBlocks(false).filter(block => block.type === 'define_environment').map(block => [
+       `${block.getFieldValue('ENVIRONMENT')}.${block.getFieldValue('NAME')}`, block.getFieldValue('VALUE'),
+     ])))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}/>;
   }) };
 });
 
@@ -43,6 +43,26 @@ beforeEach(() => {
   vi.mocked(api.validateEnvironment).mockReset().mockResolvedValue({ valid: true });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it('does not show an empty destructive toast after loading a new pipeline', async () => {
+  render(<App />);
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument());
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('shows the loading status and spinner while opening a saved pipeline', async () => {
+  let resolveLoad!: (value: SavedPipeline) => void;
+  vi.mocked(api.load).mockReturnValueOnce(new Promise(resolve => { resolveLoad = resolve; }));
+  render(<App pipelineId="pipeline-1" />);
+
+  expect(screen.getByRole('status')).toHaveTextContent('Loading pipeline');
+  expect(document.querySelector('.loading-spinner')).toBeInTheDocument();
+
+  resolveLoad(saved);
+  await screen.findByText('Revision 4 · saved');
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
 
 it('collapses and expands properties without replacing the canvas', async () => {
   const user = userEvent.setup();
@@ -264,6 +284,7 @@ it('does not replace a failed load with an editable new pipeline', async () => {
 it('creates a new draft without loading a saved pipeline or showing old header content', async () => {
   render(<App />);
   expect(await screen.findByLabelText('Pipeline name')).toHaveValue('New pipeline');
+  await waitFor(() => expect(screen.getByLabelText('Test block editor').getAttribute('data-block-types')?.split(',')).not.toContain('trigger_play'));
   expect(api.load).not.toHaveBeenCalled();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();

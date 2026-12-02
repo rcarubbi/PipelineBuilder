@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import * as Blockly from 'blockly/core';
 import { BlockEditor, type EditorHandle } from './blockly/BlockEditor';
-import { compileEnvironments, compileWorkspace, definitionToWorkspace, getBlockData, resolveWorkspaceText, restoreEnvironmentBlocks, schemaBefore } from './blockly/workspace';
+import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, getBlockData, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, setTriggerBlockOptions } from './blockly/workspace';
 import { BlockProperties } from './components/BlockProperties';
 import { Icon, IconButton, IconLink } from './components/Icon';
 import { PageHeader } from './components/PageHeader';
@@ -28,11 +28,17 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const [revision, setRevision] = useState(initialPipeline?.revision ?? 0);
   const [name, setName] = useState(initialPipeline?.document.name ?? initialDraft?.name ?? 'New pipeline');
   const [initialWorkspace, setInitialWorkspace] = useState<Record<string, unknown> | undefined>(() =>
-    initialPipeline ? restoreEnvironmentBlocks(initialPipeline.document.workspace, initialPipeline.document.environments)
-      : initialDraft ? definitionToWorkspace(initialDraft.definition) : pipelineId ? undefined : { blocks: { languageVersion: 0, blocks: [] } });
+    initialPipeline ? restoreTriggerBlocks(
+      restoreEnvironmentBlocks(initialPipeline.document.workspace, initialPipeline.document.environments),
+      initialPipeline.document.triggers,
+    )
+      : initialDraft ? definitionToWorkspace(initialDraft.definition) : undefined);
   const [loading, setLoading] = useState(!!pipelineId && !initialPipeline);
   const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? {})[0] ?? 'development');
   const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>({});
+  const [triggerSchedules, setTriggerSchedules] = useState<string[]>([]);
+  const [sourcePipelines, setSourcePipelines] = useState<{ id: string; name: string; environments: string[] }[]>([]);
+  const [triggerOptionsLoaded, setTriggerOptionsLoaded] = useState(false);
   const [definition, setDefinition] = useState<Definition | null>(null);
   const [designError, setDesignError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -56,13 +62,16 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     setChangeNumber(n => n + 1);
     setAnalysis(null);
     try {
-      const workspace = editor.current!.workspace();
+      const workspace = editor.current?.workspace();
+      if (!workspace) return;
       const currentEnvironments = compileEnvironments(workspace);
       setWorkspaceEnvironments(currentEnvironments);
       setDefinition(compileWorkspace(workspace)); setDesignError('');
+      setTriggerBlockOptions(workspace, triggerSchedules, sourcePipelines, id,
+        Object.keys(currentEnvironments).length ? Object.keys(currentEnvironments) : ['development']);
     }
     catch (ex) { setDefinition(null); setDesignError((ex as Error).message); }
-  }, []);
+  }, [triggerSchedules, sourcePipelines, id, workspaceEnvironments]);
   const environmentNames = Object.keys(workspaceEnvironments);
   const availableEnvironments = environmentNames.length ? environmentNames : ['development'];
   useEffect(() => {
@@ -107,11 +116,41 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       if (disposed) return;
       setName(result.document.name); setRevision(result.revision);
       setEnvironment(Object.keys(result.document.environments)[0] ?? 'development');
-      setInitialWorkspace(restoreEnvironmentBlocks(result.document.workspace, result.document.environments));
+        setInitialWorkspace(restoreTriggerBlocks(
+          restoreEnvironmentBlocks(result.document.workspace, result.document.environments), result.document.triggers,
+        ));
     }).catch(ex => { if (!disposed) setError(ex instanceof Error ? ex.message : 'Could not load pipeline.'); })
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
   }, [pipelineId, initialPipeline]);
+
+  useEffect(() => {
+    let disposed = false;
+    void (async () => {
+      try {
+        const [scheduleResult, firstPage] = await Promise.all([api.schedules(), api.pipelines(1)]);
+        const pipelines = [...firstPage.pipelines];
+        let page = 1;
+        while (firstPage.hasMore && pipelines.length < firstPage.totalCount) {
+          const nextPage = await api.pipelines(++page);
+          pipelines.push(...nextPage.pipelines);
+          if (!nextPage.hasMore) break;
+        }
+        if (disposed) return;
+        setTriggerSchedules(scheduleResult.schedules.map(schedule => schedule.alias));
+        setSourcePipelines(pipelines.map(pipeline => ({
+          id: pipeline.id, name: pipeline.name, environments: pipeline.environments,
+        })));
+        setTriggerBlockOptions(editor.current!.workspace(), scheduleResult.schedules.map(schedule => schedule.alias),
+          pipelines.map(pipeline => ({ id: pipeline.id, name: pipeline.name, environments: pipeline.environments })), id);
+      } catch {
+        // Existing selections remain available as "Missing" values when the lookup fails.
+      } finally {
+        if (!disposed) setTriggerOptionsLoaded(true);
+      }
+    })();
+    return () => { disposed = true; };
+  }, []);
 
   async function perform(action: () => Promise<void>) {
     setBusy(true); setError(''); setMessage(''); setRunNotice(null);
@@ -126,7 +165,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     const environments = compileEnvironments(workspace);
     const currentSignature = JSON.stringify({ name, workspace: workspaceState });
     if (revision > 0 && currentSignature === savedSignature.current) return { id, revision };
-    const result = await api.save(id, revision, { name, definition: compileWorkspace(workspace), workspace: workspaceState, environments });
+    const result = await api.save(id, revision, { name, definition: compileWorkspace(workspace), workspace: workspaceState, environments, triggers: compileTriggers(workspace) });
     savedSignature.current = currentSignature;
     setRevision(result.revision); setChangeNumber(n => n + 1);
     history.replaceState(null, '', `?page=designer&pipeline=${id}`);
@@ -141,6 +180,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       definition: compileWorkspace(workspace),
       workspace: Blockly.serialization.workspaces.save(workspace),
       environments: compileEnvironments(workspace),
+      triggers: compileTriggers(workspace),
     };
   }
 
@@ -266,31 +306,16 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     return () => document.removeEventListener('click', listener);
   }, [dirty]);
 
-  useLayoutEffect(() => {
-    const element = designer.current;
-    const main = element?.closest('main');
-    if (!element || !main) return;
-    const resize = () => {
-      const bottomPadding = Number.parseFloat(getComputedStyle(main).paddingBottom) || 0;
-      element.style.height = `${Math.max(0, window.innerHeight - element.getBoundingClientRect().top - bottomPadding - 16)}px`;
-    };
-    resize();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
-    observer?.observe(main);
-    window.addEventListener('resize', resize);
-    return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
-  }, [loading, initialWorkspace]);
-
-  if (loading || pipelineId && !initialWorkspace) return <>
+  if (loading || pipelineId && !initialWorkspace || !triggerOptionsLoaded) return <>
     <PageHeader page="Designer" />
     <main><IconLink icon="list" label="Back to pipelines" href="/?page=pipelines" />
-      {loading ? <Loading label="Loading pipeline…" /> : <Toaster><Toast key={`load-error:${error}`} variant="destructive">{error}</Toast></Toaster>}
+      {loading ? <Loading label="Loading pipeline…" /> : error && <Toaster><Toast key={`load-error:${error}`} variant="destructive">{error}</Toast></Toaster>}
     </main>
   </>;
 
   return <>
     <PageHeader page="Designer" />
-    <main>
+    <main className="designer-page">
       <div className="screen-heading"><h2>Designer</h2><p>Connect an input, optional map or filter steps, and one output.</p></div>
       <Card className="designer-toolbar" aria-label="Pipeline actions">
         <div className="designer-identity">
@@ -335,7 +360,9 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
           {/* The canvas stays mounted while hidden so Blockly keeps its state. */}
           <TabsContent value="canvas" forceMount id="designer-canvas" className="canvas-panel" role="tabpanel" aria-label="Canvas" hidden={view !== 'canvas'}>
             <BlockEditor ref={editor} initialWorkspace={initialWorkspace} onChange={refresh} onSelect={setSelectedId}
-              onReady={() => { if (pipelineId) savedSignature.current = signature(); refresh(); }} />
+              scheduleAliases={triggerSchedules} sourcePipelines={sourcePipelines} currentPipelineId={id} environments={availableEnvironments}
+              onReady={() => { if (pipelineId) savedSignature.current = signature(); refresh(); }}
+              onRestoreError={message => setError(message)} />
           </TabsContent>
           <TabsContent value="json" forceMount id="designer-json" className="json-panel" role="tabpanel" aria-label="Pipeline JSON" hidden={view !== 'json'}>
             <pre className="json-view" tabIndex={0} aria-readonly="true"><code><JsonCode value={definition ? JSON.stringify({ ...definition, environments: workspaceEnvironments }, null, 2) : `Pipeline is incomplete: ${designError}`} /></code></pre>

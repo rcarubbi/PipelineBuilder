@@ -28,4 +28,5 @@ public abstract class ApiController : ControllerBase
             ["errors"] = result.Errors.Select(e => new { code = e.Code, message = e.Description }).ToArray()
         });
     }
+
 }

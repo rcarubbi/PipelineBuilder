@@ -74,94 +74,96 @@ public sealed class ScheduleRepositoryTests
     }
 
     [TestMethod]
-    public async Task Attach_When_PipelinesAdded_Then_QueriesByAliasWithNamesAndEnvironments()
+    public async Task GetSchedules_When_TriggersReferenceSchedule_Then_ListsReadOnlySubscriptions()
     {
         var id = Guid.NewGuid();
         await InTransaction(() => _sut.Save(id, 0, "Daily", "0 8 * * *", true, _ct));
-        var orders = await CreatePipeline("Orders");
-        var customers = await CreatePipeline("Customers");
-        await InTransaction(async () => { await _sut.Attach(id, orders, "test", _ct); await _sut.Attach(id, customers, "test", _ct); return true; });
-        await InTransaction(async () => { await _sut.Attach(id, orders, "test", _ct); return true; }); // re-attaching is idempotent
+        var document = new DocumentRecord("Customers",
+            new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+            JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
+            [new ScheduleTriggerRecord("schedule-block", "Daily", ["test"])]);
+        var saved = await InTransaction(() => new PipelineRepository(_db).Save(Guid.NewGuid(), 0, document, _ct));
 
-        var schedule = await new ScheduleQueries(_db).GetScheduleByAlias("dAiLy", _ct);
+        var schedule = (await new ScheduleQueries(_db).GetScheduleByAlias("dAiLy", _ct))!;
 
-        schedule!.IsActive.ShouldBeTrue();
-        schedule.Pipelines.Select(p => p.PipelineName).ShouldBe(["Customers", "Orders"]);
-        schedule.Pipelines.ShouldAllBe(p => p.Environment == "test");
+        schedule.IsActive.ShouldBeTrue();
+        schedule.Pipelines.ShouldHaveSingleItem().ShouldBe(new ScheduledPipelineRecord(saved.Value.Id, "Customers", "test"));
     }
 
     [TestMethod]
-    public async Task Delete_When_PipelinesAttached_Then_BlocksUntilDetached()
+    public async Task GetSchedules_When_StoredDocumentContainsRemovedPlayTrigger_Then_StartupScheduleSyncCanLoadIt()
     {
-        var id = Guid.NewGuid();
-        await InTransaction(() => _sut.Save(id, 0, "weekly", "0 8 * * 1", true, _ct));
-        var pipeline = await CreatePipeline("Customers");
-        await InTransaction(async () => { await _sut.Attach(id, pipeline, "test", _ct); return true; });
+        var document = new DocumentRecord("Legacy draft",
+            new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+            JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
+        var saved = await InTransaction(() => new PipelineRepository(_db).Save(Guid.NewGuid(), 0, document, _ct));
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE \"Pipelines\" SET \"Document\" = jsonb_set(\"Document\", '{{triggers}}', '[{{\"type\":\"play\",\"id\":\"trigger-play\"}}]'::jsonb) WHERE \"Id\" = {saved.Value.Id}",
+            _ct);
 
-        var blocked = await InTransaction(() => _sut.Delete(id, 1, _ct));
-        var detached = await InTransaction(() => _sut.Detach(id, pipeline, "test", _ct));
-        var deleted = await InTransaction(() => _sut.Delete(id, 1, _ct));
+        var schedules = await new ScheduleQueries(_db).GetSchedules(_ct);
 
-        blocked.FirstError.Code.ShouldBe("Schedule.HasPipelines");
-        detached.ShouldBeTrue();
-        deleted.Value.ShouldBeTrue();
-        (await new ScheduleQueries(_db).GetSchedule(id, _ct)).ShouldBeNull();
+        schedules.ShouldBeEmpty();
+
+        var loaded = await new DesignerQueries(_db).GetPipeline(saved.Value.Id, _ct);
+        loaded.ShouldNotBeNull();
+        loaded.Document.Triggers.ShouldBeEmpty();
     }
 
     [TestMethod]
-    public async Task Attach_When_SamePipelineInSeveralEnvironments_Then_KeepsEachAndDetachesIndividually()
+    public async Task GetSchedules_When_StoredDocumentContainsMalformedTrigger_Then_SkipsTriggerAndContinues()
     {
-        var id = Guid.NewGuid();
-        await InTransaction(() => _sut.Save(id, 0, "schedule-a", "0 8 * * *", true, _ct));
-        var job = await CreatePipeline("Job 1");
-        await InTransaction(async () => { await _sut.Attach(id, job, "test", _ct); await _sut.Attach(id, job, "dev", _ct); await _sut.Attach(id, job, "dev", _ct); return true; });
+        var validPipeline = await CreatePipeline("Valid");
+        var invalidPipeline = await CreatePipeline("Invalid trigger");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE \"Pipelines\" SET \"Document\" = jsonb_set(\"Document\", '{{triggers}}', '[{{\"type\":\"future\",\"id\":\"bad-trigger\"}}]'::jsonb) WHERE \"Id\" = {invalidPipeline}",
+            _ct);
 
-        var both = (await new ScheduleQueries(_db).GetSchedule(id, _ct))!.Pipelines;
-        var removedDev = await InTransaction(() => _sut.Detach(id, job, "dev", _ct));
-        var removedMissing = await InTransaction(() => _sut.Detach(id, job, "prod", _ct));
+        var schedules = await new ScheduleQueries(_db).GetSchedules(_ct);
+        var pipeline = (await new DesignerQueries(_db).GetPipeline(validPipeline, _ct))!;
+        var invalid = await new DesignerQueries(_db).GetPipeline(invalidPipeline, _ct);
 
-        both.Select(p => (p.PipelineName, p.Environment)).ShouldBe([("Job 1", "dev"), ("Job 1", "test")]);
-        removedDev.ShouldBeTrue();
-        removedMissing.ShouldBeFalse();
-        (await new ScheduleQueries(_db).GetSchedule(id, _ct))!.Pipelines.ShouldHaveSingleItem().Environment.ShouldBe("test");
+        schedules.ShouldBeEmpty();
+        pipeline.Document.Name.ShouldBe("Valid");
+        invalid.ShouldNotBeNull();
+        invalid.Document.Name.ShouldBe("Invalid trigger");
+        invalid.Document.Triggers.ShouldBeEmpty();
     }
 
     [TestMethod]
-    public async Task Initialize_When_AssociationKeyLacksEnvironment_Then_WidensKeyKeepingRows()
+    public async Task GetSchedules_When_StoredTriggerArrayContainsMalformedAndUnknownItems_Then_ContinuesStartupSync()
     {
         var id = Guid.NewGuid();
-        await InTransaction(() => _sut.Save(id, 0, "legacy", "0 8 * * *", true, _ct));
-        var job = await CreatePipeline("Job 1");
-        await InTransaction(async () => { await _sut.Attach(id, job, "test", _ct); return true; });
-        await _db.Database.ExecuteSqlRawAsync("ALTER TABLE \"ScheduledPipelines\" DROP CONSTRAINT \"PK_ScheduledPipelines\"; ALTER TABLE \"ScheduledPipelines\" ADD CONSTRAINT \"PK_ScheduledPipelines\" PRIMARY KEY (\"ScheduleId\", \"PipelineId\");", _ct);
-        await _db.Database.ExecuteSqlRawAsync(
-            """DELETE FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20261129053522_WidenScheduledPipelineKey'""", _ct);
+        await InTransaction(() => _sut.Save(id, 0, "nightly", "0 8 * * *", true, _ct));
+        var pipelineId = await CreatePipeline("Mixed triggers");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE \"Pipelines\" SET \"Document\" = jsonb_set(\"Document\", '{{triggers}}', '[null, {{\"type\":\"future\",\"id\":\"future\"}}, {{\"type\":\"schedule\",\"id\":\"bad\",\"schedule\":\"nightly\",\"environments\":[]}}, {{\"type\":\"schedule\",\"id\":\"valid\",\"schedule\":\"nightly\",\"environments\":[\"test\"]}}]'::jsonb) WHERE \"Id\" = {pipelineId}",
+            _ct);
 
-        await _db.Initialize(_ct);
-        await _db.Initialize(_ct);
-        (await _db.Database.GetAppliedMigrationsAsync(_ct)).ShouldContain("20261129053522_WidenScheduledPipelineKey");
-        var primaryKey = await _db.Database.SqlQueryRaw<string>(
-            """SELECT pg_get_constraintdef(oid) AS "Value" FROM pg_constraint WHERE conrelid = '"ScheduledPipelines"'::regclass AND contype = 'p'""")
-            .SingleAsync(_ct);
-        primaryKey.ShouldContain("Environment");
-        await InTransaction(async () => { await _sut.Attach(id, job, "dev", _ct); return true; });
+        var schedule = await new ScheduleQueries(_db).GetScheduleByAlias("nightly", _ct);
 
-        (await new ScheduleQueries(_db).GetSchedule(id, _ct))!.Pipelines.Select(p => p.Environment).ShouldBe(["dev", "test"]);
+        schedule.ShouldNotBeNull();
+        schedule.Pipelines.ShouldHaveSingleItem().ShouldBe(new ScheduledPipelineRecord(pipelineId, "Mixed triggers", "test"));
     }
 
     [TestMethod]
-    public async Task PipelineDelete_When_PipelineScheduled_Then_RemovesAssociationAndDeactivatesSchedule()
+    public async Task GetSchedules_WhenStoredPipelineJsonCannotDeserialize_ThenSkipsItsTriggersAndContinues()
     {
         var id = Guid.NewGuid();
-        await InTransaction(() => _sut.Save(id, 0, "daily", "0 8 * * *", true, _ct));
-        var pipeline = await CreatePipeline("Customers");
-        await InTransaction(async () => { await _sut.Attach(id, pipeline, "test", _ct); return true; });
+        await InTransaction(() => _sut.Save(id, 0, "nightly", "0 8 * * *", true, _ct));
+        await CreatePipeline("Valid subscription");
+        var invalidId = await CreatePipeline("Invalid payload");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE \"Pipelines\" SET \"Document\" = jsonb_set(\"Document\", '{{definition}}', '{{}}'::jsonb) WHERE \"Id\" = {invalidId}",
+            _ct);
 
-        await InTransaction(() => new PipelineRepository(_db).Delete(pipeline, 1, _ct));
+        var schedule = await new ScheduleQueries(_db).GetScheduleByAlias("nightly", _ct);
+        var invalid = await new DesignerQueries(_db).GetPipeline(invalidId, _ct);
 
-        var schedule = (await new ScheduleQueries(_db).GetSchedule(id, _ct))!;
+        schedule.ShouldNotBeNull();
         schedule.Pipelines.ShouldBeEmpty();
-        schedule.IsActive.ShouldBeFalse();
+        invalid.ShouldNotBeNull();
+        invalid.Document.Name.ShouldBe("Invalid pipeline document");
     }
 
     [TestMethod]
@@ -182,9 +184,9 @@ public sealed class ScheduleRepositoryTests
     public async Task Initialize_When_UpgradingDatabaseWithoutScheduleTables_Then_AddsThemIdempotently()
     {
         await _db.Database.ExecuteSqlRawAsync("""
-            DROP TABLE IF EXISTS "ScheduledPipelines";
             DROP TABLE IF EXISTS "Schedules";
             DROP TABLE IF EXISTS "RunSteps";
+            DROP TABLE IF EXISTS "FileTriggerObservations";
             ALTER TABLE "Runs" DROP COLUMN IF EXISTS "Trigger";
             ALTER TABLE "Runs" DROP COLUMN IF EXISTS "TriggeredBy";
             ALTER TABLE "ManagedInputs" DROP COLUMN IF EXISTS "RunId";

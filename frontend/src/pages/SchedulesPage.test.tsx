@@ -5,7 +5,7 @@ import type { Schedule } from '../pipeline/types';
 import { formatDateTime } from '../lib/date';
 import { SchedulesPage } from './SchedulesPage';
 
-vi.mock('../pipeline/api', () => ({ api: { schedules: vi.fn(), saveSchedule: vi.fn(), deleteSchedule: vi.fn(), previewSchedule: vi.fn(), detachSchedule: vi.fn() } }));
+vi.mock('../pipeline/api', () => ({ api: { schedules: vi.fn(), saveSchedule: vi.fn(), deleteSchedule: vi.fn(), previewSchedule: vi.fn() } }));
 
 const nextRun = '2026-11-16T08:30:00Z';
 const schedule: Schedule = {
@@ -18,7 +18,6 @@ beforeEach(() => {
   vi.mocked(api.previewSchedule).mockReset().mockResolvedValue({ nextRuns: [nextRun] });
   vi.mocked(api.saveSchedule).mockReset().mockResolvedValue(schedule);
   vi.mocked(api.deleteSchedule).mockReset();
-  vi.mocked(api.detachSchedule).mockReset().mockResolvedValue({ ...schedule, pipelines: [] });
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -133,15 +132,12 @@ it('edits an existing schedule with its revision and keeps custom cron expressio
   expect(api.saveSchedule).toHaveBeenCalledWith('schedule-1', 2, { alias: 'weekday-morning', cronExpression: '30 8 * * 1,2,3,4,5', isEnabled: false });
 });
 
-it('lists the same pipeline once per environment and removes only the chosen environment', async () => {
+it('lists trigger references read-only for each target environment', async () => {
   vi.mocked(api.schedules).mockResolvedValue({ schedules: [{ ...schedule, pipelines: ['dev', 'test'].map(environment => ({ pipelineId: 'pipeline-1', pipelineName: 'Customers', environment })) }] });
-  const user = userEvent.setup();
   render(<SchedulesPage />);
   await screen.findByRole('table', { name: 'Schedules' });
-  expect(screen.getByRole('button', { name: 'Remove Customers (dev) from weekday-morning' })).toBeInTheDocument();
-
-  await user.click(screen.getByRole('button', { name: 'Remove Customers (test) from weekday-morning' }));
-
-  expect(api.detachSchedule).toHaveBeenCalledExactlyOnceWith('weekday-morning', 'pipeline-1', 'test');
-  expect(await screen.findByText('Removed Customers (test) from weekday-morning.')).toBeInTheDocument();
+  expect(screen.getAllByText('Customers')).toHaveLength(2);
+  expect(screen.getByText('(dev)')).toBeInTheDocument();
+  expect(screen.getByText('(test)')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Remove Customers/ })).not.toBeInTheDocument();
 });

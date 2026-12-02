@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import * as Blockly from 'blockly/core';
-import { seedWorkspace, toolbox } from './workspace';
+import { seedWorkspace, setTriggerBlockOptions, toolbox } from './workspace';
 import { BlocklyDialogs } from './BlocklyDialogs';
 
 const lightTheme = Blockly.Theme.defineTheme('pipeline-light', {
@@ -38,13 +38,23 @@ const darkTheme = Blockly.Theme.defineTheme('pipeline-dark', {
 });
 
 export interface EditorHandle { workspace: () => Blockly.WorkspaceSvg }
-interface Props { onChange: () => void; onSelect: (id: string | null) => void; onReady?: () => void; initialWorkspace?: Record<string, unknown> }
+interface Props {
+  onChange: () => void; onSelect: (id: string | null) => void; onReady?: () => void;
+  onRestoreError?: (message: string) => void;
+  initialWorkspace?: Record<string, unknown>;
+  scheduleAliases?: string[];
+  sourcePipelines?: { id: string; name: string; environments: string[] }[];
+  currentPipelineId?: string;
+  environments?: string[];
+}
 
-export const BlockEditor = forwardRef<EditorHandle, Props>(function BlockEditor({ onChange, onSelect, onReady, initialWorkspace }, ref) {
+export const BlockEditor = forwardRef<EditorHandle, Props>(function BlockEditor({
+  onChange, onSelect, onReady, onRestoreError, initialWorkspace, scheduleAliases = [], sourcePipelines = [], currentPipelineId = '', environments = [],
+}, ref) {
   const element = useRef<HTMLDivElement>(null);
   const workspace = useRef<Blockly.WorkspaceSvg | null>(null);
-  const callbacks = useRef({ onChange, onSelect, onReady });
-  callbacks.current = { onChange, onSelect, onReady };
+  const callbacks = useRef({ onChange, onSelect, onReady, onRestoreError, scheduleAliases, sourcePipelines, currentPipelineId, environments });
+  callbacks.current = { onChange, onSelect, onReady, onRestoreError, scheduleAliases, sourcePipelines, currentPipelineId, environments };
   useImperativeHandle(ref, () => ({ workspace: () => {
     if (!workspace.current) throw new Error('Editor is not ready.');
     return workspace.current;
@@ -61,10 +71,15 @@ export const BlockEditor = forwardRef<EditorHandle, Props>(function BlockEditor(
     applyTheme();
     const themeObserver = new MutationObserver(applyTheme);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    setTriggerBlockOptions(current, scheduleAliases, sourcePipelines, currentPipelineId, environments);
     Blockly.Events.disable();
     try {
-      if (initialWorkspace) Blockly.serialization.workspaces.load(initialWorkspace, current);
-      else seedWorkspace(current);
+      if (initialWorkspace) {
+        try { Blockly.serialization.workspaces.load(initialWorkspace, current); }
+        catch {
+          callbacks.current.onRestoreError?.('This pipeline workspace contains a block the editor no longer supports. The saved pipeline was not changed.');
+        }
+      } else seedWorkspace(current);
     } finally { Blockly.Events.enable(); }
     const listener = (event: Blockly.Events.Abstract) => {
       if (event.type === Blockly.Events.SELECTED) {
@@ -72,6 +87,9 @@ export const BlockEditor = forwardRef<EditorHandle, Props>(function BlockEditor(
         // Moving focus to the properties panel deselects Blockly, but must not close the inspector.
         if (id) callbacks.current.onSelect(id);
       }
+      if (event.type === Blockly.Events.BLOCK_CHANGE && (event as Blockly.Events.BlockChange).name === 'SOURCE_PIPELINE')
+        setTriggerBlockOptions(current, callbacks.current.scheduleAliases, callbacks.current.sourcePipelines,
+          callbacks.current.currentPipelineId, callbacks.current.environments);
       if (!event.isUiEvent) callbacks.current.onChange();
     };
     current.addChangeListener(listener);

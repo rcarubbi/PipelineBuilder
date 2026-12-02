@@ -63,6 +63,7 @@ services:
       - "127.0.0.1:5050:8080"
     volumes:
       - ./data/input:/app/data/input
+      - ./data/input/managed:/app/data/input/managed
       - ./data/output:/app/data/output
       - pipeline-keys:/home/app/.aspnet/DataProtection-Keys
     depends_on:

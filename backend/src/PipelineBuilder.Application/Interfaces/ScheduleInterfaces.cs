@@ -9,8 +9,6 @@ public interface IScheduleRepository
     Task<ErrorOr<bool>> Delete(Guid id, int expectedRevision, CancellationToken ct);
     Task LockForTrigger(Guid scheduleId, CancellationToken ct);
     Task SetLastFiredAt(Guid scheduleId, DateTimeOffset occurrence, CancellationToken ct);
-    Task Attach(Guid scheduleId, Guid pipelineId, string environment, CancellationToken ct);
-    Task<bool> Detach(Guid scheduleId, Guid pipelineId, string environment, CancellationToken ct);
 }
 
 public interface IScheduleQueries

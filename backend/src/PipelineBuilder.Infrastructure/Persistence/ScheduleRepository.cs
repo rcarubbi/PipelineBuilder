@@ -39,31 +39,7 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
         var entity = await db.Schedules.SingleOrDefaultAsync(s => s.Id == id, ct);
         if (entity is null) return Error.NotFound("Schedule.NotFound", "Schedule not found.");
         if (entity.Revision != expectedRevision) return Error.Conflict("Schedule.Revision", "Schedule changed. Reload before deleting.");
-        if (await db.ScheduledPipelines.AnyAsync(l => l.ScheduleId == id, ct))
-            return Error.Conflict("Schedule.HasPipelines", "Remove the pipelines attached to this schedule before deleting it.");
         db.Schedules.Remove(entity);
-        await db.SaveChangesAsync(ct);
-        return true;
-    }
-
-    /// <summary>Adds the (pipeline, environment) association; adding an existing one is a no-op.</summary>
-    public async Task Attach(Guid scheduleId, Guid pipelineId, string environment, CancellationToken ct)
-    {
-        await Lock(scheduleId, ct);
-        if (await db.ScheduledPipelines.AnyAsync(l => l.ScheduleId == scheduleId && l.PipelineId == pipelineId && l.Environment == environment, ct)) return;
-        db.ScheduledPipelines.Add(new ScheduledPipelineEntity
-        {
-            ScheduleId = scheduleId, PipelineId = pipelineId, Environment = environment, AttachedAt = DateTimeOffset.UtcNow
-        });
-        await db.SaveChangesAsync(ct);
-    }
-
-    public async Task<bool> Detach(Guid scheduleId, Guid pipelineId, string environment, CancellationToken ct)
-    {
-        await Lock(scheduleId, ct);
-        var link = await db.ScheduledPipelines.SingleOrDefaultAsync(l => l.ScheduleId == scheduleId && l.PipelineId == pipelineId && l.Environment == environment, ct);
-        if (link is null) return false;
-        db.ScheduledPipelines.Remove(link);
         await db.SaveChangesAsync(ct);
         return true;
     }

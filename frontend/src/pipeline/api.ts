@@ -33,18 +33,19 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
     throw new Error(`${message} Try again.`);
   }
   if (!response.ok) {
-    const details = result && typeof result === 'object' ? result as { errors?: unknown; title?: string } : {};
+    const details = result && typeof result === 'object'
+      ? result as { errors?: unknown; title?: string; detail?: string }
+      : {};
     const messages = Array.isArray(details.errors)
       ? details.errors.map((e: { message?: string }) => e.message).filter(Boolean).join('\n')
-      : details.errors && typeof details.errors === 'object' ? Object.values(details.errors).flat().join('\n') : '';
-    throw new Error(messages || details.title || `Request failed (${response.status}).`);
+      : details.errors && typeof details.errors === 'object'
+        ? Object.values(details.errors).flatMap(value => Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string').join('\n')
+        : '';
+    throw new Error(messages || details.detail || details.title || `Request failed (${response.status}).`);
   }
   if (path === 'auth/login' || path === 'auth/logout') csrfToken = undefined;
   return result as T;
 }
-
-const scheduleLink = (alias: string, pipelineId: string, environment: string) =>
-  `schedules/by-alias/${encodeURIComponent(alias)}/pipelines/${encodeURIComponent(pipelineId)}/environments/${encodeURIComponent(environment)}`;
 
 export const api = {
   session: () => request<{ authenticated: boolean; email: string | null; roles: string[] }>('auth/session'),
@@ -88,19 +89,19 @@ export const api = {
     body.set('file', file);
     body.set('folder', pipelineId ?? 'shared');
     const response = await fetch('/api/v1/files/inputs', { method: 'POST', body, headers: { 'X-CSRF-TOKEN': csrfToken } });
-    const result = await response.json().catch(() => ({})) as { title?: string };
-    if (!response.ok) throw new Error(result.title || `Upload failed (${response.status}).`);
+    const result = await response.json().catch(() => ({})) as { title?: string; detail?: string; errors?: unknown };
+    const validation = result.errors && typeof result.errors === 'object'
+      ? Object.values(result.errors).flatMap(value => Array.isArray(value) ? value : [value]).filter(item => typeof item === 'string').join('\n')
+      : '';
+    if (!response.ok) throw new Error(validation || result.detail || result.title || `Upload failed (${response.status}).`);
     return result;
   },
   deleteInput: (id: string) => request<void>(`files/inputs/${encodeURIComponent(id)}`, 'DELETE'),
   cancel: (id: string) => request<{ cancellationRequested: boolean }>(`runs/${id}/cancel`, 'POST'),
+  retryRun: (id: string) => request<Run>(`runs/${id}/retry`, 'POST'),
   schedules: () => request<{ schedules: Schedule[] }>('schedules'),
   saveSchedule: (id: string, expectedRevision: number, schedule: { alias: string; cronExpression: string; isEnabled: boolean }) =>
     request<Schedule>(`schedules/${encodeURIComponent(id)}`, 'PUT', { expectedRevision, ...schedule }),
   deleteSchedule: (id: string, revision: number) => request<{ deleted: boolean }>(`schedules/${encodeURIComponent(id)}?revision=${revision}`, 'DELETE'),
   previewSchedule: (cronExpression: string) => request<{ nextRuns: string[] }>('schedules/preview', 'POST', { cronExpression }),
-  attachSchedule: (alias: string, pipelineId: string, environment: string) =>
-    request<Schedule>(scheduleLink(alias, pipelineId, environment), 'PUT'),
-  detachSchedule: (alias: string, pipelineId: string, environment: string) =>
-    request<Schedule>(scheduleLink(alias, pipelineId, environment), 'DELETE'),
 };

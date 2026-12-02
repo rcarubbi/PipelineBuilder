@@ -244,6 +244,38 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.ToTable("EmailOutbox", (string)null);
                 });
 
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.FileTriggerObservationEntity", b =>
+                {
+                    b.Property<Guid>("PipelineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TriggerId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("Change")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Fingerprint")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<long>("Sequence")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("PipelineId", "TriggerId");
+
+                    b.ToTable("FileTriggerObservations", (string)null);
+                });
+
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ManagedInputEntity", b =>
                 {
                     b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
@@ -371,6 +403,9 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("PipelineId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ParentRunId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("Revision")
                         .HasColumnType("integer");
 
@@ -406,6 +441,8 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("PipelineId");
+
+                    b.HasIndex("ParentRunId");
 
                     b.HasIndex("Status", "CreatedAt");
 
@@ -480,29 +517,6 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.ToTable("Schedules", (string)null);
                 });
 
-            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ScheduledPipelineEntity", b =>
-                {
-                    b.Property<DateTimeOffset>("AttachedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("timestamp with time zone")
-                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
-
-                    b.Property<Guid>("ScheduleId")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid>("PipelineId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("Environment")
-                        .HasColumnType("text");
-
-                    b.HasKey("ScheduleId", "PipelineId", "Environment");
-
-                    b.HasIndex("PipelineId");
-
-                    b.ToTable("ScheduledPipelines", (string)null);
-                });
-
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<System.Guid>", b =>
                 {
                     b.HasOne("Microsoft.AspNetCore.Identity.IdentityRole<System.Guid>", null)
@@ -556,6 +570,11 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.RunEntity", b =>
                 {
+                    b.HasOne("PipelineBuilder.Infrastructure.Persistence.RunEntity", null)
+                        .WithMany()
+                        .HasForeignKey("ParentRunId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("PipelineBuilder.Infrastructure.Persistence.PipelineEntity", null)
                         .WithMany()
                         .HasForeignKey("PipelineId")
@@ -572,20 +591,6 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ScheduledPipelineEntity", b =>
-                {
-                    b.HasOne("PipelineBuilder.Infrastructure.Persistence.PipelineEntity", null)
-                        .WithMany()
-                        .HasForeignKey("PipelineId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("PipelineBuilder.Infrastructure.Persistence.ScheduleEntity", null)
-                        .WithMany()
-                        .HasForeignKey("ScheduleId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-                });
 #pragma warning restore 612, 618
         }
     }

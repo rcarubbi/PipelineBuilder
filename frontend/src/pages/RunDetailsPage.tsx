@@ -17,6 +17,7 @@ export function RunDetailsPage({ runId }: { runId: string }) {
   const [failedStep, setFailedStep] = useState('');
   const [pipelineName, setPipelineName] = useState('');
   const [outputs, setOutputs] = useState<{ fileName: string; size: number }[]>([]);
+  const [retryId, setRetryId] = useState('');
 
   useEffect(() => {
     let disposed = false;
@@ -64,6 +65,19 @@ export function RunDetailsPage({ runId }: { runId: string }) {
     }
   }
 
+  async function retry() {
+    setBusy(true);
+    setError('');
+    try {
+      const nextRun = await api.retryRun(runId);
+      setRetryId(nextRun.id);
+    } catch (ex) {
+      setError(ex instanceof Error ? ex.message : 'Could not retry this execution.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <>
     <PageHeader page="Execution" />
     <main>
@@ -96,6 +110,10 @@ export function RunDetailsPage({ runId }: { runId: string }) {
             {step.error && <p>{step.error}</p>}
           </li>)}</ol>
         </section>}
+        {run.parentRunId && <p>Retry of <a href={`?page=run&run=${encodeURIComponent(run.parentRunId)}`}><code>{run.parentRunId}</code></a></p>}
+        {(run.status === 'Failed' || run.status === 'Interrupted') &&
+          <Button disabled={busy} onClick={() => void retry()}>{busy ? 'Queueing retry…' : 'Retry from beginning'}</Button>}
+        {retryId && <p role="status">Retry queued: <a href={`?page=run&run=${encodeURIComponent(retryId)}`}><code>{retryId}</code></a></p>}
         {activeStatuses.has(run.status) && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
         {outputs.length > 0 && <section className="run-output-files" aria-label="Output files">
           <h3>Output files</h3>

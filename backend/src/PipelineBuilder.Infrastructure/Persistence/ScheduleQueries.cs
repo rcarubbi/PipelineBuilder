@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
@@ -21,21 +20,22 @@ public sealed class ScheduleQueries(PipelineDbContext db) : IScheduleQueries
     private async Task<ScheduleRecord[]> Load(IQueryable<ScheduleEntity> query, CancellationToken ct)
     {
         var schedules = await query.OrderBy(s => s.NormalizedAlias).ToArrayAsync(ct);
-        var ids = schedules.Select(s => s.Id).ToArray();
-        var links = await (from link in db.ScheduledPipelines.AsNoTracking()
-                           join pipeline in db.Pipelines.AsNoTracking() on link.PipelineId equals pipeline.Id
-                           where ids.Contains(link.ScheduleId) && !pipeline.IsDeleted
-                           select new { link.ScheduleId, link.PipelineId, link.Environment, link.AttachedAt, pipeline.Document }).ToArrayAsync(ct);
-        var byschedule = links.ToLookup(l => l.ScheduleId, l => new ScheduledPipelineRecord(l.PipelineId,
-            PipelineName(l.Document), l.Environment, l.AttachedAt));
+        var pipelines = await db.Pipelines.AsNoTracking().Where(p => !p.IsDeleted).ToArrayAsync(ct);
+        var triggerSubscriptions = pipelines.SelectMany(p =>
+        {
+            var document = StoredJson.DeserializeDocument(p.Document);
+            if (document.Name == "Invalid pipeline document") return [];
+            var name = document.Name;
+            return (document.Triggers ?? []).OfType<ScheduleTriggerRecord>()
+                .SelectMany(trigger => trigger.Environments.Select(environment => new
+                {
+                    Alias = ScheduleEntity.Normalize(trigger.Schedule),
+                    Subscription = new ScheduledPipelineRecord(p.Id, name, environment)
+                }));
+        }).ToLookup(item => item.Alias, item => item.Subscription);
         return schedules.Select(s => new ScheduleRecord(s.Id, s.Alias, s.CronExpression, s.IsEnabled, s.Revision,
-            byschedule[s.Id].OrderBy(p => p.PipelineName, StringComparer.OrdinalIgnoreCase)
+            triggerSubscriptions[ScheduleEntity.Normalize(s.Alias)]
+                .OrderBy(p => p.PipelineName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(p => p.Environment, StringComparer.OrdinalIgnoreCase).ToArray(), s.LastFiredAt)).ToArray();
-    }
-
-    private static string PipelineName(string document)
-    {
-        using var json = JsonDocument.Parse(document);
-        return json.RootElement.TryGetProperty("name", out var name) ? name.GetString() ?? "" : "";
     }
 }

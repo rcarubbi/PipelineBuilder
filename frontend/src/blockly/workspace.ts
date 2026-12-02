@@ -1,11 +1,63 @@
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
-import { columnTypes, type Column, type Definition, type Mapping, type Predicate, type Step, type ComparisonOperator, type TextExpression, type Aggregation } from '../pipeline/types';
+import { columnTypes, type Column, type Definition, type Mapping, type Predicate, type Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
 
 // Blockly's locale types include a synthetic default export; the ESM locale contains named strings.
 Blockly.setLocale(Object.fromEntries(Object.entries(En).filter((entry): entry is [string, string] => typeof entry[1] === 'string')));
+let scheduleOptions: [string, string][] = [['Select schedule', '']];
+let pipelineOptions: { id: string; name: string; environments: string[] }[] = [];
+const currentOption = (options: [string, string][], value: string | null): [string, string][] => {
+  const current = value ?? '';
+  return current && !options.some(([, optionValue]) => optionValue === current)
+    ? [...options, [`Missing: ${current}`, current]] : options;
+};
+const applyOptions = (field: Blockly.FieldDropdown, options: [string, string][]) => {
+  const current = field.getValue();
+  const previous = field.getOptions(false);
+  if (previous.length === options.length && previous.every(([label, value], index) =>
+    label === options[index][0] && value === options[index][1])) return;
+  field.setOptions(currentOption(options, current));
+  if (current) field.setValue(current);
+};
+const scheduleMenu = (): [string, string][] => [['Select schedule', ''], ...scheduleOptions];
+const pipelineMenu = (): [string, string][] => [['Select pipeline', ''], ...pipelineOptions.map(item => [item.name, item.id] as [string, string])];
+let environmentNames: string[] = [];
+const targetEnvironmentMenu = (): [string, string][] => [['Select environment', ''], ...environmentNames.map(name => [name, name] as [string, string])];
+const environmentMenu = (pipelineId: string) => {
+  const source = pipelineOptions.find(item => item.id === pipelineId);
+  return [['Any environment', 'Any'] as [string, string], ...(source?.environments ?? []).map(name => [name, name] as [string, string])];
+};
+
+Blockly.Extensions.register('trigger_schedule_options', function () {
+  applyOptions(this.getField('SCHEDULE') as Blockly.FieldDropdown, scheduleMenu());
+  applyOptions(this.getField('ENVIRONMENT') as Blockly.FieldDropdown, targetEnvironmentMenu());
+});
+Blockly.Extensions.register('trigger_pipeline_options', function () {
+  const pipeline = this.getField('SOURCE_PIPELINE') as Blockly.FieldDropdown;
+  applyOptions(pipeline, pipelineMenu());
+  applyOptions(this.getField('SOURCE_ENVIRONMENT') as Blockly.FieldDropdown, environmentMenu(pipeline.getValue() ?? ''));
+  applyOptions(this.getField('ENVIRONMENT') as Blockly.FieldDropdown, targetEnvironmentMenu());
+});
+Blockly.Extensions.register('trigger_environment_options', function () {
+  applyOptions(this.getField('ENVIRONMENT') as Blockly.FieldDropdown, targetEnvironmentMenu());
+});
 Blockly.common.defineBlocksWithJsonArray([
+  { type: 'trigger_schedule', message0: 'When schedule %1 runs in environment %2', args0: [
+    { type: 'field_dropdown', name: 'SCHEDULE', options: [['Select schedule', '']] },
+    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
+  ], extensions: ['trigger_schedule_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a saved schedule and target environment.' },
+  { type: 'trigger_file', message0: 'When file %1 is %2 in environment %3', args0: [
+    { type: 'field_input', name: 'PATH', text: '' },
+    { type: 'field_dropdown', name: 'CHANGE', options: [['added', 'added'], ['updated', 'updated']] },
+    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
+  ], extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Watch a path in the backend input directory.' },
+  { type: 'trigger_pipeline', message0: 'When pipeline %1 in environment %2 finishes with %3 in environment %4', args0: [
+    { type: 'field_dropdown', name: 'SOURCE_PIPELINE', options: [['Select pipeline', '']] },
+    { type: 'field_dropdown', name: 'SOURCE_ENVIRONMENT', options: [['Any environment', 'Any']] },
+    { type: 'field_dropdown', name: 'RESULT', options: [['Success', 'Success'], ['Error', 'Error']] },
+    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
+  ], extensions: ['trigger_pipeline_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a source pipeline, source environment, and target environment.' },
   { type: 'pipeline_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
     { type: 'field_input', name: 'DELIMITER', text: ',' },
@@ -62,6 +114,7 @@ Blockly.common.defineBlocksWithJsonArray([
 
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
+    { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Input', colour: '165', contents: ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null'].map(type => ({ kind: 'block', type })) },
@@ -70,6 +123,37 @@ export const toolbox = {
     { kind: 'category', name: 'Output', colour: '20', contents: ['pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].map(type => ({ kind: 'block', type })) },
   ],
 };
+
+export function setTriggerBlockOptions(
+  workspace: Blockly.Workspace,
+  schedules: string[],
+  pipelines: { id: string; name: string; environments: string[] }[],
+  currentPipelineId: string,
+  environments: string[] = [],
+): void {
+  scheduleOptions = schedules.map(alias => [alias, alias] as [string, string]);
+  pipelineOptions = pipelines.filter(pipeline => pipeline.id !== currentPipelineId);
+  setTriggerEnvironmentOptions(workspace, environments);
+  for (const block of workspace.getAllBlocks(false)) {
+    if (block.type === 'trigger_schedule')
+      applyOptions(block.getField('SCHEDULE') as Blockly.FieldDropdown, scheduleMenu());
+    if (block.type === 'trigger_pipeline') {
+      const source = block.getField('SOURCE_PIPELINE') as Blockly.FieldDropdown;
+      applyOptions(source, pipelineMenu());
+      applyOptions(block.getField('SOURCE_ENVIRONMENT') as Blockly.FieldDropdown, environmentMenu(source.getValue() ?? ''));
+    }
+  }
+}
+
+export function setTriggerEnvironmentOptions(workspace: Blockly.Workspace, environments: string[]): void {
+  environmentNames = [...new Set(environments)];
+  for (const block of workspace.getAllBlocks(false)) {
+    if (['trigger_schedule', 'trigger_file', 'trigger_pipeline'].includes(block.type)) {
+      const field = block.getField('ENVIRONMENT') as Blockly.FieldDropdown;
+      if (field) applyOptions(field, targetEnvironmentMenu());
+    }
+  }
+}
 
 export function getBlockData(block: Blockly.Block): {
   schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
@@ -112,7 +196,8 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
   const roots = workspace.getTopBlocks(false);
   const inputTypes = ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'];
   const pipelines = roots.filter(block => inputTypes.includes(block.type));
-  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, or use variable assignment blocks.');
+  const triggerTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline'];
+  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
   for (const root of roots.filter(block => block.type === 'variables_set'))
     for (let block: Blockly.Block | null = root; block; block = block.getNextBlock())
       if (block.type !== 'variables_set') throw new Error('Only variable assignments can be connected together.');
@@ -229,6 +314,42 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
   return { formatVersion: 1, steps, variables };
 }
 
+export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[] {
+  const targetEnvironment = (block: Blockly.Block) => {
+    const value = (block.getFieldValue('ENVIRONMENT') as string).trim();
+    if (!value) throw new Error('Select an environment for every trigger.');
+    return [value];
+  };
+  const blocks = workspace.getAllBlocks(false);
+  const triggers = blocks.flatMap((block): PipelineTrigger[] => {
+      if (block.type === 'trigger_schedule') {
+        const schedule = (block.getFieldValue('SCHEDULE') as string).trim();
+        if (!schedule) throw new Error('Select a schedule for every schedule trigger.');
+        return [{ id: block.id, type: 'schedule', schedule, environments: targetEnvironment(block) }];
+      }
+      if (block.type === 'trigger_file') {
+        const path = (block.getFieldValue('PATH') as string).trim();
+        if (!path) throw new Error('Enter a file path for every file trigger.');
+        return [{ id: block.id, type: 'file', path, change: block.getFieldValue('CHANGE') as 'added' | 'updated', environments: targetEnvironment(block) }];
+      }
+      if (block.type === 'trigger_pipeline') {
+        const sourcePipelineId = (block.getFieldValue('SOURCE_PIPELINE') as string).trim();
+        const sourceEnvironment = (block.getFieldValue('SOURCE_ENVIRONMENT') as string).trim();
+        if (!sourcePipelineId || !sourceEnvironment) throw new Error('Select a source pipeline and environment for every completion trigger.');
+        return [{ id: block.id, type: 'pipeline', sourcePipelineId, sourceEnvironment, result: block.getFieldValue('RESULT') as 'Success' | 'Error', environments: targetEnvironment(block) }];
+      }
+      return [];
+    });
+  const fileWatches = new Set<string>();
+  for (const trigger of triggers) {
+    if (trigger.type !== 'file') continue;
+    const key = `${trigger.change}:${trigger.path.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').toLowerCase()}`;
+    if (fileWatches.has(key)) throw new Error(`File trigger '${trigger.path}' (${trigger.change}) is duplicated.`);
+    fileWatches.add(key);
+  }
+  return triggers;
+}
+
 export function compileVariables(workspace: Blockly.Workspace): NonNullable<Definition['variables']> {
   const roots = workspace.getTopBlocks(false);
   const assignments = workspace.getAllBlocks(false).filter(block => block.type === 'variables_set');
@@ -331,7 +452,7 @@ export function restoreEnvironmentBlocks(
   workspaceState: Record<string, unknown>,
   environments: Record<string, Record<string, string>>,
 ): Record<string, unknown> {
-  const restored = structuredClone(workspaceState);
+  const restored = sanitizeWorkspaceState(workspaceState);
   const serializedBlocks = (restored.blocks ??= { languageVersion: 0, blocks: [] }) as { languageVersion?: number; blocks?: Record<string, unknown>[] };
   serializedBlocks.languageVersion ??= 0;
   serializedBlocks.blocks ??= [];
@@ -351,6 +472,73 @@ export function restoreEnvironmentBlocks(
     declared.add(key);
     blocks.push({ type: 'define_environment', id, x: 40 + index * 20, y: 40 + index * 20,
       fields: { ENVIRONMENT: environment, NAME: name, VALUE: value } });
+  }
+  return restored;
+}
+
+const knownBlockTypes = new Set<string>([
+  'trigger_schedule', 'trigger_file', 'trigger_pipeline',
+  'pipeline_csv', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate',
+  'pipeline_lookup', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
+  'pipeline_csvOutput', 'pipeline_excelOutput', 'pipeline_apiInput', 'pipeline_postgresInput',
+  'predicate_compare', 'predicate_null', 'predicate_logic', 'predicate_not',
+  'value_literal', 'value_concat', 'value_utc', 'value_environment', 'value_current_environment',
+  'variables_get', 'variables_set', 'define_environment',
+]);
+
+function removeUnknownBlocks(blocks: unknown[]): unknown[] {
+  return blocks.flatMap(raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+    const block = raw as Record<string, unknown>;
+    if (typeof block.type !== 'string' || !knownBlockTypes.has(block.type)) return [];
+    const inputs = block.inputs && typeof block.inputs === 'object' && !Array.isArray(block.inputs)
+      ? Object.fromEntries(Object.entries(block.inputs as Record<string, unknown>).flatMap(([name, rawInput]) => {
+        if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return [];
+        const input = { ...(rawInput as Record<string, unknown>) };
+        for (const key of ['block', 'shadow']) {
+          const child = input[key];
+          if (child && typeof child === 'object' && !Array.isArray(child)) {
+            const sanitized = removeUnknownBlocks([child]);
+            if (sanitized.length) input[key] = sanitized[0];
+            else delete input[key];
+          }
+        }
+        return [[name, input]];
+      }))
+      : block.inputs;
+    const next = block.next && typeof block.next === 'object' && !Array.isArray(block.next)
+      ? removeUnknownBlocks([(block.next as Record<string, unknown>).block]).map(child => ({ block: child }))[0]
+      : undefined;
+    return [{ ...block, ...(inputs === undefined ? {} : { inputs }), ...(next ? { next } : { next: undefined }) }];
+  });
+}
+
+/** Removes blocks from older/newer workspace formats that this editor cannot instantiate. */
+export function sanitizeWorkspaceState(workspaceState: Record<string, unknown>): Record<string, unknown> {
+  const restored = structuredClone(workspaceState);
+  const serialized = restored.blocks;
+  if (!serialized || typeof serialized !== 'object' || Array.isArray(serialized)) return restored;
+  const state = serialized as Record<string, unknown>;
+  if (Array.isArray(state.blocks)) state.blocks = removeUnknownBlocks(state.blocks);
+  return restored;
+}
+
+/** Restores persisted trigger definitions into editable Blockly blocks. */
+export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, triggers?: PipelineTrigger[]): Record<string, unknown> {
+  const restored = sanitizeWorkspaceState(workspaceState);
+  const serialized = (restored.blocks ??= { languageVersion: 0, blocks: [] }) as { languageVersion?: number; blocks?: Record<string, unknown>[] };
+  serialized.languageVersion ??= 0;
+  serialized.blocks ??= [];
+  const blocks = serialized.blocks;
+  const existing = new Set(blocks.map(block => block.id).filter((id): id is string => typeof id === 'string'));
+  for (const trigger of triggers ?? []) {
+    if (existing.has(trigger.id)) continue;
+    const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: trigger.environments[0] ?? '' }
+      : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: trigger.environments[0] ?? '' }
+        : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: trigger.environments[0] ?? '' };
+    blocks.push({ type: trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file' : 'trigger_pipeline',
+      id: trigger.id, x: 30 + blocks.length * 30, y: 360 + blocks.length * 30, fields });
+    existing.add(trigger.id);
   }
   return restored;
 }
@@ -477,5 +665,7 @@ export function definitionToWorkspace(definition: Definition): Record<string, un
   const variables = (definition.variables ?? []).map((variable, index) => ({
     type: 'variables_set', x: 400, y: 30 + index * 80, fields: { VAR: { id: variableId(variable.name) } }, inputs: { VALUE: { block: textBlock(variable.value) } },
   }));
-  return { variables: [...variableIds].map(([name, id]) => ({ name, id })), blocks: { languageVersion: 0, blocks: [...blocks.slice(0, 1), ...variables] } };
+  return { variables: [...variableIds].map(([name, id]) => ({ name, id })), blocks: { languageVersion: 0, blocks: [
+    ...blocks.slice(0, 1), ...variables,
+  ] } };
 }

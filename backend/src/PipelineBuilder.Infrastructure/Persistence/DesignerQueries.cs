@@ -7,6 +7,8 @@ namespace PipelineBuilder.Infrastructure.Persistence;
 public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
 {
     public async Task<SavedPipelineRecord?> GetPipeline(Guid id, CancellationToken ct) => (await db.Pipelines.AsNoTracking().SingleOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct))?.MapTo();
+    public async Task<SavedPipelineRecord[]> GetAllPipelines(CancellationToken ct) =>
+        (await db.Pipelines.AsNoTracking().Where(p => !p.IsDeleted).ToArrayAsync(ct)).Select(p => p.MapTo()).ToArray();
 
     public async Task<PipelineSummaryRecord[]> GetPipelines(int skip, int take, CancellationToken ct)
     {
@@ -38,7 +40,7 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
     {
         var rows = await db.Database.SqlQuery<RunHistoryRow>($"""
             SELECT r."Id", r."PipelineId", r."Revision", r."Environment", r."Status", r."CreatedAt",
-                r."StartedAt", r."FinishedAt", r."RowsRead", r."RowsWritten", r."RowsRejected", r."Error", r."BlockId", r."Trigger", r."TriggeredBy",
+                r."StartedAt", r."FinishedAt", r."RowsRead", r."RowsWritten", r."RowsRejected", r."Error", r."BlockId", r."Trigger", r."TriggeredBy", r."ParentRunId",
                 p."Document" ->> 'name' AS "PipelineName"
             FROM "Runs" r JOIN "Pipelines" p ON p."Id" = r."PipelineId"
             WHERE r."PipelineId" = COALESCE({pipelineId}, r."PipelineId")
@@ -47,7 +49,7 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
             """).ToArrayAsync(ct);
         return rows.Select(run => new RunRecord(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status, run.CreatedAt,
             run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger,
-            run.PipelineName, run.TriggeredBy, run.RowsRejected)).ToArray();
+            run.PipelineName, run.TriggeredBy, run.RowsRejected, run.ParentRunId)).ToArray();
     }
 
     public Task<int> CountRuns(Guid? pipelineId, CancellationToken ct) => db.Runs.AsNoTracking()
@@ -63,5 +65,5 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
     private sealed record PipelineSummaryRow(Guid Id, string Name, int Revision, string[] Environments);
     private sealed record RunHistoryRow(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
         DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, long RowsRejected, string? Error, string? BlockId,
-        string Trigger, string? TriggeredBy, string? PipelineName);
+        string Trigger, string? TriggeredBy, Guid? ParentRunId, string? PipelineName);
 }

@@ -6,6 +6,9 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Mvc.Infrastructure;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -87,6 +90,7 @@ public sealed class ArchitectureTests
         Policy(typeof(PipelinesController), nameof(PipelinesController.Delete)).ShouldBe("PipelineAdmin");
         Policy(typeof(RunsController), nameof(RunsController.Get)).ShouldBe("PipelineRead");
         Policy(typeof(RunsController), nameof(RunsController.Start)).ShouldBe("PipelineOperator");
+        Policy(typeof(RunsController), nameof(RunsController.Retry)).ShouldBe("PipelineOperator");
         Policy(typeof(SchedulesController), nameof(SchedulesController.List)).ShouldBe("PipelineRead");
         Policy(typeof(SchedulesController), nameof(SchedulesController.Save)).ShouldBe("PipelineAdmin");
         Policy(typeof(AccountsController), nameof(AccountsController.List)).ShouldBe("PipelineAdmin");
@@ -130,6 +134,27 @@ public sealed class ArchitectureTests
         antiforgery.Cookie.SecurePolicy.ShouldBe(CookieSecurePolicy.Always);
         session.Cookie.Name.ShouldBe("__Host-PipelineBuilder");
         session.Cookie.SecurePolicy.ShouldBe(CookieSecurePolicy.Always);
+    }
+
+    [TestMethod]
+    public void ApiModelBinding_WhenPayloadIsMalformed_ThenReturnsValidationProblemDetails()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddPresentation(new ConfigurationBuilder().Build(), new TestEnvironment());
+        using var provider = services.BuildServiceProvider();
+        var factory = provider.GetRequiredService<IOptions<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>>()
+            .Value.InvalidModelStateResponseFactory!;
+        var modelState = new ModelStateDictionary();
+        modelState.AddModelError("$.document.definition.steps[0]", "The JSON value could not be converted.");
+        var actionContext = new ActionContext(new DefaultHttpContext(), new(), new ControllerActionDescriptor(), modelState);
+
+        var result = factory(actionContext).ShouldBeOfType<BadRequestObjectResult>();
+
+        var problem = result.Value.ShouldBeOfType<ValidationProblemDetails>();
+        problem.Status.ShouldBe(StatusCodes.Status400BadRequest);
+        problem.Title.ShouldBe("The request payload is invalid.");
+        problem.Errors["$.document.definition.steps[0]"].ShouldContain("The JSON value could not be converted.");
     }
 
     private sealed class TestEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment

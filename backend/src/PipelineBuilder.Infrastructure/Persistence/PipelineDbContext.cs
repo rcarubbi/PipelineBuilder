@@ -14,9 +14,9 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
     public DbSet<RunEntity> Runs => Set<RunEntity>();
     internal DbSet<RunStepEntity> RunSteps => Set<RunStepEntity>();
     internal DbSet<ScheduleEntity> Schedules => Set<ScheduleEntity>();
-    internal DbSet<ScheduledPipelineEntity> ScheduledPipelines => Set<ScheduledPipelineEntity>();
     internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
     internal DbSet<EmailOutboxEntity> EmailOutbox => Set<EmailOutboxEntity>();
+    internal DbSet<FileTriggerObservationEntity> FileTriggerObservations => Set<FileTriggerObservationEntity>();
     public DbSet<ManagedInputEntity> ManagedInputs => Set<ManagedInputEntity>();
 
     public Task Initialize(CancellationToken ct) => Database.MigrateAsync(ct);
@@ -35,6 +35,7 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         run.Property(r => r.RowsRejected).HasDefaultValue(0L);
         run.HasIndex(r => new { r.Status, r.CreatedAt });
         run.HasOne<PipelineEntity>().WithMany().HasForeignKey(r => r.PipelineId).OnDelete(DeleteBehavior.Restrict);
+        run.HasOne<RunEntity>().WithMany().HasForeignKey(r => r.ParentRunId).OnDelete(DeleteBehavior.Restrict);
         var runStep = modelBuilder.Entity<RunStepEntity>();
         runStep.ToTable("RunSteps");
         runStep.HasKey(step => new { step.RunId, step.StepId });
@@ -44,13 +45,6 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         schedule.HasKey(s => s.Id);
         schedule.HasIndex(s => s.NormalizedAlias).IsUnique();
         schedule.Property(s => s.LastFiredAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-        var link = modelBuilder.Entity<ScheduledPipelineEntity>();
-        link.ToTable("ScheduledPipelines");
-        link.HasKey(l => new { l.ScheduleId, l.PipelineId, l.Environment });
-        link.HasIndex(l => l.PipelineId);
-        link.Property(l => l.AttachedAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-        link.HasOne<ScheduleEntity>().WithMany().HasForeignKey(l => l.ScheduleId).OnDelete(DeleteBehavior.Restrict);
-        link.HasOne<PipelineEntity>().WithMany().HasForeignKey(l => l.PipelineId).OnDelete(DeleteBehavior.Restrict);
         var audit = modelBuilder.Entity<AuditEventEntity>();
         audit.ToTable("AuditEvents");
         audit.HasKey(entry => entry.Id);
@@ -64,6 +58,13 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         email.Property(entry => entry.To).HasMaxLength(320);
         email.Property(entry => entry.Subject).HasMaxLength(998);
         email.Property(entry => entry.LastError).HasMaxLength(2000);
+        var fileTrigger = modelBuilder.Entity<FileTriggerObservationEntity>();
+        fileTrigger.ToTable("FileTriggerObservations");
+        fileTrigger.HasKey(entry => new { entry.PipelineId, entry.TriggerId });
+        fileTrigger.Property(entry => entry.TriggerId).HasMaxLength(128);
+        fileTrigger.Property(entry => entry.Path).HasMaxLength(1000);
+        fileTrigger.Property(entry => entry.Change).HasMaxLength(16);
+        fileTrigger.Property(entry => entry.Fingerprint).HasMaxLength(200);
         var managedInput = modelBuilder.Entity<ManagedInputEntity>();
         managedInput.ToTable("ManagedInputs");
         managedInput.HasKey(entry => entry.Id);
@@ -128,7 +129,7 @@ public sealed class PipelineEntity
     public int Revision { get; set; }
     public bool IsDeleted { get; set; }
     public string Document { get; set; } = "";
-    public SavedPipelineRecord MapTo() => new(Id, Revision, JsonSerializer.Deserialize<DocumentRecord>(Document, StoredJson.Options)!);
+    public SavedPipelineRecord MapTo() => new(Id, Revision, StoredJson.DeserializeDocument(Document));
 }
 
 public sealed class RunEntity
@@ -141,6 +142,7 @@ public sealed class RunEntity
     public string Status { get; set; } = "Queued";
     public string Trigger { get; set; } = RunTriggers.Manual;
     public string? TriggeredBy { get; set; }
+    public Guid? ParentRunId { get; set; }
     public bool CancellationRequested { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
@@ -151,7 +153,17 @@ public sealed class RunEntity
     public string? Error { get; set; }
     public string? BlockId { get; set; }
     public RunRecord MapTo() => new(Id, PipelineId, Revision, Environment, Status, CreatedAt, StartedAt, FinishedAt,
-        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy, RowsRejected: RowsRejected);
+        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy, RowsRejected: RowsRejected, ParentRunId: ParentRunId);
+}
+
+internal sealed class FileTriggerObservationEntity
+{
+    public Guid PipelineId { get; set; }
+    public string TriggerId { get; set; } = "";
+    public string Path { get; set; } = "";
+    public string Change { get; set; } = "";
+    public string? Fingerprint { get; set; }
+    public long Sequence { get; set; }
 }
 
 internal sealed class ScheduleEntity
@@ -166,14 +178,6 @@ internal sealed class ScheduleEntity
     public static string Normalize(string alias) => alias.Trim().ToUpperInvariant();
 }
 
-internal sealed class ScheduledPipelineEntity
-{
-    public Guid ScheduleId { get; set; }
-    public Guid PipelineId { get; set; }
-    public string Environment { get; set; } = "";
-    public DateTimeOffset AttachedAt { get; set; }
-}
-
 internal static class StoredJson
 {
     public static JsonSerializerOptions Options { get; } = new(JsonSerializerDefaults.Web)
@@ -181,4 +185,132 @@ internal static class StoredJson
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
         AllowOutOfOrderMetadataProperties = true
     };
+
+    public static DocumentRecord DeserializeDocument(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            return JsonSerializer.Deserialize<DocumentRecord>(NormalizeDocument(document.RootElement), Options)!;
+        }
+        catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            return InvalidDocument();
+        }
+    }
+
+    private static byte[] NormalizeDocument(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return SerializeInvalidDocument();
+        var jsonOptions = new JsonSerializerOptions(Options) { MaxDepth = 48 };
+        if (JsonSerializer.SerializeToUtf8Bytes(root).Length > 1_048_576) return SerializeInvalidDocument();
+        var triggers = root.TryGetProperty("triggers", out var value) ? value : default;
+        var supported = triggers.ValueKind == JsonValueKind.Array
+            ? triggers.EnumerateArray().Where(IsSupportedTrigger).ToArray()
+            : [];
+        var hasValidName = root.TryGetProperty("name", out var name) &&
+                           name.ValueKind == JsonValueKind.String &&
+                           !string.IsNullOrWhiteSpace(name.GetString());
+        var hasValidDefinition = root.TryGetProperty("definition", out var definition) &&
+                                 definition.ValueKind == JsonValueKind.Object &&
+                                 definition.TryGetProperty("formatVersion", out var formatVersion) &&
+                                 formatVersion.TryGetInt32(out _) &&
+                                 definition.TryGetProperty("steps", out var steps) &&
+                                 steps.ValueKind == JsonValueKind.Array &&
+                                 steps.EnumerateArray().All(IsSupportedStep);
+        var hasValidEnvironments = root.TryGetProperty("environments", out var environments) &&
+                                   environments.ValueKind == JsonValueKind.Object;
+        var hasValidWorkspace = root.TryGetProperty("workspace", out var workspace) &&
+                                workspace.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
+
+        if (!hasValidName || !hasValidDefinition || !hasValidEnvironments || !hasValidWorkspace)
+            return SerializeInvalidDocument();
+        if (triggers.ValueKind == JsonValueKind.Array && supported.Length == triggers.GetArrayLength())
+            return JsonSerializer.SerializeToUtf8Bytes(root, jsonOptions);
+
+        using var normalized = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(normalized))
+        {
+            writer.WriteStartObject();
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.NameEquals("triggers"))
+                {
+                    writer.WritePropertyName("triggers");
+                    writer.WriteStartArray();
+                    foreach (var trigger in supported) trigger.WriteTo(writer);
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    property.WriteTo(writer);
+                }
+            }
+            if (!root.TryGetProperty("triggers", out _))
+            {
+                writer.WritePropertyName("triggers");
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+            }
+            writer.WriteEndObject();
+        }
+        if (normalized.Length > 1_048_576) return SerializeInvalidDocument();
+        try
+        {
+            using var normalizedDocument = JsonDocument.Parse(normalized.ToArray(), new JsonDocumentOptions { MaxDepth = 48 });
+            return JsonSerializer.SerializeToUtf8Bytes(normalizedDocument.RootElement, jsonOptions);
+        }
+        catch (JsonException)
+        {
+            return SerializeInvalidDocument();
+        }
+    }
+
+    private static byte[] SerializeInvalidDocument()
+    {
+        return JsonSerializer.SerializeToUtf8Bytes(InvalidDocument(), Options);
+    }
+
+    private static DocumentRecord InvalidDocument() => new(
+        "Invalid pipeline document",
+        new DefinitionRecord(1, []),
+        JsonDocument.Parse("{}").RootElement.Clone(),
+        new Dictionary<string, Dictionary<string, string>>(),
+        []);
+
+    private static bool IsSupportedStep(JsonElement step)
+    {
+        if (step.ValueKind != JsonValueKind.Object ||
+            !step.TryGetProperty("type", out var type) ||
+            type.ValueKind != JsonValueKind.String)
+            return false;
+        return type.GetString() is "csv" or "map" or "filter" or "validateRows" or "groupAggregate" or
+            "lookup" or "parquet" or "csvOutput" or "parquetInput" or "excelInput" or "excelOutput" or
+            "apiInput" or "postgresInput";
+    }
+
+    private static bool IsSupportedTrigger(JsonElement trigger)
+    {
+        if (trigger.ValueKind != JsonValueKind.Object ||
+            !trigger.TryGetProperty("type", out var type) ||
+            type.ValueKind != JsonValueKind.String)
+            return false;
+        return type.GetString() switch
+        {
+            "schedule" => HasString(trigger, "id") && HasString(trigger, "schedule") && HasStringArray(trigger, "environments"),
+            "file" => HasString(trigger, "id") && HasString(trigger, "path") &&
+                      HasString(trigger, "change") && HasStringArray(trigger, "environments"),
+            "pipeline" => HasString(trigger, "id") && HasString(trigger, "sourcePipelineId") &&
+                          HasString(trigger, "sourceEnvironment") && HasString(trigger, "result") &&
+                          HasStringArray(trigger, "environments"),
+            _ => false,
+        };
+    }
+
+    private static bool HasString(JsonElement item, string name) =>
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String;
+
+    private static bool HasStringArray(JsonElement item, string name) =>
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array &&
+        value.EnumerateArray().All(element => element.ValueKind == JsonValueKind.String);
 }

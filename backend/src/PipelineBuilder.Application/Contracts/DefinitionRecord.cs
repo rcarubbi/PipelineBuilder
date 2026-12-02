@@ -75,12 +75,23 @@ public sealed record LogicalRecord(string Operator, PredicateRecord[] Children) 
 public sealed record IssueRecord(string BlockId, string Message);
 public sealed record SchemaRecord(string BlockId, ColumnRecord[] Input, ColumnRecord[] Output);
 public sealed record AnalysisRecord(IssueRecord[] Issues, SchemaRecord[] Schemas);
-public sealed record DocumentRecord(string Name, DefinitionRecord Definition, JsonElement Workspace, Dictionary<string, Dictionary<string, string>> Environments);
+public sealed record DocumentRecord(string Name, DefinitionRecord Definition, JsonElement Workspace, Dictionary<string, Dictionary<string, string>> Environments,
+    PipelineTriggerRecord[]? Triggers = null);
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(ScheduleTriggerRecord), "schedule")]
+[JsonDerivedType(typeof(FileTriggerRecord), "file")]
+[JsonDerivedType(typeof(PipelineCompletionTriggerRecord), "pipeline")]
+public abstract record PipelineTriggerRecord(string Id);
+public sealed record ScheduleTriggerRecord(string Id, string Schedule, string[] Environments) : PipelineTriggerRecord(Id);
+public sealed record FileTriggerRecord(string Id, string Path, string Change, string[] Environments) : PipelineTriggerRecord(Id);
+public sealed record PipelineCompletionTriggerRecord(string Id, string SourcePipelineId, string SourceEnvironment,
+    string Result, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record SavedPipelineRecord(Guid Id, int Revision, DocumentRecord Document);
 public sealed record PipelineSummaryRecord(Guid Id, string Name, int Revision, string[] Environments);
 public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId,
-    string Trigger = RunTriggers.Manual, string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0);
+    string Trigger = RunTriggers.Manual, string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0, Guid? ParentRunId = null);
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables,
     string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null);
 public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten, long RowsRejected = 0);
@@ -90,7 +101,10 @@ public sealed record StepExecutionLogRecord(string StepId, string StepType, stri
 public static class RunTriggers
 {
     public const string Manual = "Manual";
+    public const string Retry = "Retry";
     public static string Scheduled(string alias) => $"Scheduled: {alias}";
+    public static string PipelineCompleted(string triggerId, Guid runId, string result) => $"Pipeline: {triggerId}:{runId}:{result}";
+    public static string FileChanged(string triggerId, string fingerprint) => $"File: {triggerId}:{fingerprint}";
 }
 
 public static class DefinitionMapping

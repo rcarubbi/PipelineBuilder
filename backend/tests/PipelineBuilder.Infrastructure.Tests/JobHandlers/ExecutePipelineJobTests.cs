@@ -151,7 +151,7 @@ public sealed class ExecutePipelineJobTests
     }
 
     [TestMethod]
-    public async Task Schedules_When_PipelineAttached_Then_RegistersCronTickerQueuesScheduledRunsAndRestoresAfterRestart()
+    public async Task Schedules_When_PipelineHasScheduleTrigger_Then_RegistersCronTickerQueuesScheduledRunsAndRestoresAfterRestart()
     {
         await StartApp("Development");
         var scheduleId = Guid.NewGuid();
@@ -160,11 +160,11 @@ public sealed class ExecutePipelineJobTests
         await using (var scope = _app!.Services.CreateAsyncScope())
         {
             var services = scope.ServiceProvider;
-            (await services.GetRequiredService<IUseCase<SavePipelineInput, SavePipelineOutput>>().Handle(new(_pipelineId, 0,
-                new("Scheduled", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() })), _timeout.Token)).IsError.ShouldBeFalse();
             (await services.GetRequiredService<IUseCase<SaveScheduleInput, SaveScheduleOutput>>().Handle(new(scheduleId, 0, alias, "* * * * *", true), _timeout.Token)).IsError.ShouldBeFalse();
-            CronTickers(alias).ShouldBeEmpty(); // no pipelines yet: nothing to schedule
-            (await services.GetRequiredService<IUseCase<AttachPipelineToScheduleInput, AttachPipelineToScheduleOutput>>().Handle(new(alias.ToUpperInvariant(), _pipelineId, "test"), _timeout.Token)).IsError.ShouldBeFalse();
+            CronTickers(alias).ShouldHaveSingleItem(); // enabled schedules remain registered even without subscriptions
+            var document = new DocumentRecord("Scheduled", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
+                [new ScheduleTriggerRecord("schedule-block", alias.ToUpperInvariant(), ["test"])]);
+            (await services.GetRequiredService<IUseCase<SavePipelineInput, SavePipelineOutput>>().Handle(new(_pipelineId, 0, document), _timeout.Token)).IsError.ShouldBeFalse();
         }
         var ticker = CronTickers(alias).ShouldHaveSingleItem();
         ticker.Function.ShouldBe(TriggerScheduleJob.FunctionName);
@@ -195,6 +195,42 @@ public sealed class ExecutePipelineJobTests
         await StartApp("Development");
 
         CronTickers(alias).ShouldHaveSingleItem().Expression.ShouldBe("*/5 * * * *");
+    }
+
+    [TestMethod]
+    public async Task FileTriggers_WhenWatchedFileIsAddedThenUpdated_ThenQueuesOnceAndRestoresObservationAfterRestart()
+    {
+        await StartApp("Development");
+        var document = new DocumentRecord("File trigger test",
+            new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]),
+            JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
+            [new FileTriggerRecord("added", "watched.csv", "added", ["test"]),
+                new FileTriggerRecord("updated", "watched.csv", "updated", ["test"])]);
+        await using (var scope = _app!.Services.CreateAsyncScope())
+            (await scope.ServiceProvider.GetRequiredService<IUseCase<SavePipelineInput, SavePipelineOutput>>()
+                .Handle(new(_pipelineId, 0, document), _timeout.Token)).IsError.ShouldBeFalse();
+
+        await Task.Delay(TimeSpan.FromSeconds(3), _timeout.Token); // establish the persisted missing-file baseline
+        var watchedPath = Path.Combine(_root, "input", "watched.csv");
+        await File.WriteAllTextAsync(watchedPath, "a", _timeout.Token);
+        var added = (await WaitForRuns(1)).ShouldHaveSingleItem();
+        added.Trigger.ShouldStartWith("File: added:");
+        added.TriggeredBy.ShouldBe("File added: watched.csv");
+
+        await File.WriteAllTextAsync(watchedPath, "updated contents", _timeout.Token);
+        var updatedRuns = await WaitForRuns(2);
+        updatedRuns.Select(run => run.Trigger).ShouldContain(trigger => trigger.StartsWith("File: updated:", StringComparison.Ordinal));
+        updatedRuns.Count(run => run.Trigger.StartsWith("File: added:", StringComparison.Ordinal)).ShouldBe(1);
+
+        await _app.DisposeAsync();
+        _client.Dispose();
+        await StartApp("Development");
+        await Task.Delay(TimeSpan.FromSeconds(3), _timeout.Token);
+
+        await using var restartedScope = _app.Services.CreateAsyncScope();
+        var persistedRuns = await restartedScope.ServiceProvider.GetRequiredService<IDesignerQueries>()
+            .GetRuns(0, 25, _pipelineId, _timeout.Token);
+        persistedRuns.Length.ShouldBe(2);
     }
 
     private CronTicker[] CronTickers(string alias) => _app!.Services.GetRequiredService<ITickerPersistenceProvider<TimeTicker, CronTicker>>()

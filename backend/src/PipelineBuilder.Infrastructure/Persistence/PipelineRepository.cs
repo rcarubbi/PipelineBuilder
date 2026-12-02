@@ -8,6 +8,9 @@ namespace PipelineBuilder.Infrastructure.Persistence;
 
 public sealed class PipelineRepository(PipelineDbContext db) : IPipelineRepository
 {
+    public Task LockTriggerGraph(CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"pipeline-trigger-graph"}))", ct);
+
     public async Task<ErrorOr<SavedPipelineRecord>> Save(Guid id, int expectedRevision, DocumentRecord document, CancellationToken ct)
     {
         // A per-pipeline lock also protects the first save, where no row exists yet.
@@ -32,18 +35,24 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
             return Error.Conflict("Pipeline.ActiveRuns", "Wait for queued or running executions to finish before deleting this pipeline.");
         entity.IsDeleted = true;
         entity.Revision++;
-        db.ScheduledPipelines.RemoveRange(await db.ScheduledPipelines.Where(l => l.PipelineId == id).ToArrayAsync(ct));
         await db.SaveChangesAsync(ct);
         return true;
     }
 
-    public async Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct)
+    public async Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct, Guid? parentRunId = null)
     {
         await using var transaction = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
         var lockKey = $"{pipelineId:D}|{snapshot.Environment}";
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
+        if (parentRunId is { } sourceRunId && snapshot.Trigger.StartsWith("Pipeline:", StringComparison.Ordinal) &&
+            await db.Runs.AnyAsync(run => run.ParentRunId == sourceRunId && run.Environment == snapshot.Environment && run.Trigger == snapshot.Trigger, ct))
+            return Error.Conflict("Run.DuplicateTrigger", "This source run already triggered the pipeline in the selected environment.");
+        if (snapshot.Trigger.StartsWith("File:", StringComparison.Ordinal) &&
+            await db.Runs.AnyAsync(run => run.PipelineId == pipelineId && run.Environment == snapshot.Environment &&
+                run.Trigger == snapshot.Trigger, ct))
+            return Error.Conflict("Run.DuplicateTrigger", "This file event already triggered the pipeline in the selected environment.");
         if (snapshot.Trigger.StartsWith("Scheduled:", StringComparison.Ordinal) &&
             await db.Runs.AnyAsync(r => r.PipelineId == pipelineId && r.Environment == snapshot.Environment &&
             (r.Status == "Queued" || r.Status == "Running"), ct))
@@ -54,12 +63,49 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
         {
             Id = Guid.NewGuid(), PipelineId = pipelineId, Revision = revision, Environment = snapshot.Environment,
             Snapshot = JsonSerializer.Serialize(snapshot, StoredJson.Options), CreatedAt = DateTimeOffset.UtcNow,
-            Trigger = snapshot.Trigger, TriggeredBy = snapshot.TriggeredBy
+            Trigger = snapshot.Trigger, TriggeredBy = snapshot.TriggeredBy, ParentRunId = parentRunId
         };
         db.Runs.Add(entity);
         await db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
         return entity.MapTo();
+    }
+
+    public async Task<ErrorOr<RunRecord>> Retry(Guid runId, string? triggeredBy, CancellationToken ct)
+    {
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({runId.ToString()}))", ct);
+        var source = await db.Runs.AsNoTracking().SingleOrDefaultAsync(run => run.Id == runId, ct);
+        if (source is null) return Error.NotFound("Run.NotFound", "Run not found.");
+        if (source.Status is not ("Failed" or "Interrupted"))
+            return Error.Conflict("Run.NotRetryable", "Only failed or interrupted runs can be retried.");
+        if (await db.Runs.AnyAsync(run => run.ParentRunId == source.Id && (run.Status == "Queued" || run.Status == "Running"), ct))
+            return Error.Conflict("Run.RetryActive", "A retry of this run is already queued or running.");
+
+        RunSnapshotRecord? snapshot;
+        try { snapshot = JsonSerializer.Deserialize<RunSnapshotRecord>(source.Snapshot, StoredJson.Options); }
+        catch (JsonException) { snapshot = null; }
+        if (snapshot is null || snapshot.Definition is null)
+            return Error.Conflict("Run.SnapshotUnavailable", "This run has no executable snapshot to retry.");
+
+        var retry = new RunEntity
+        {
+            Id = Guid.NewGuid(),
+            PipelineId = source.PipelineId,
+            Revision = source.Revision,
+            Environment = source.Environment,
+            Snapshot = JsonSerializer.Serialize(snapshot with { Trigger = RunTriggers.Retry, TriggeredBy = triggeredBy }, StoredJson.Options),
+            Trigger = RunTriggers.Retry,
+            TriggeredBy = triggeredBy,
+            ParentRunId = source.Id,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(retry);
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return retry.MapTo();
     }
 
     public async Task<RunRecord> RecordRejected(Guid pipelineId, int revision, string environment, string trigger, string error, CancellationToken ct)

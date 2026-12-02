@@ -6,9 +6,11 @@ namespace PipelineBuilder.Application.Interfaces;
 
 public interface IPipelineRepository
 {
+    Task LockTriggerGraph(CancellationToken ct);
     Task<ErrorOr<SavedPipelineRecord>> Save(Guid id, int expectedRevision, DocumentRecord document, CancellationToken ct);
     Task<ErrorOr<bool>> Delete(Guid id, int expectedRevision, CancellationToken ct);
-    Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct);
+    Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct, Guid? parentRunId = null);
+    Task<ErrorOr<RunRecord>> Retry(Guid runId, string? triggeredBy, CancellationToken ct);
     Task<RunRecord> RecordRejected(Guid pipelineId, int revision, string environment, string trigger, string error, CancellationToken ct);
     Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct);
     Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct);
@@ -22,6 +24,7 @@ public sealed record ClaimedRunRecord(Guid Id, Guid PipelineId, int Revision, Ru
 public interface IDesignerQueries
 {
     Task<SavedPipelineRecord?> GetPipeline(Guid id, CancellationToken ct);
+    Task<SavedPipelineRecord[]> GetAllPipelines(CancellationToken ct);
     Task<PipelineSummaryRecord[]> GetPipelines(int skip, int take, CancellationToken ct);
     Task<int> CountPipelines(CancellationToken ct);
     Task<RunRecord?> GetRun(Guid id, CancellationToken ct);

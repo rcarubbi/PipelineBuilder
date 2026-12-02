@@ -1,0 +1,332 @@
+{
+  "format": "pipeline-builder/pipeline",
+  "formatVersion": 1,
+  "exportedAt": "2026-11-16T07:30:46.529Z",
+  "pipeline": {
+    "name": "Export Customers",
+    "definition": {
+      "formatVersion": 1,
+      "steps": [
+        {
+          "type": "csv",
+          "path": "expression",
+          "schema": [
+            {
+              "name": "id",
+              "type": "int64",
+              "nullable": false,
+              "precision": 18,
+              "scale": 2,
+              "typeVariable": null,
+              "nullableVariable": null,
+              "precisionVariable": null,
+              "scaleVariable": null
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "nullable": false,
+              "precision": 18,
+              "scale": 2,
+              "typeVariable": null,
+              "nullableVariable": null,
+              "precisionVariable": null,
+              "scaleVariable": null
+            },
+            {
+              "name": "age",
+              "type": "int64",
+              "nullable": false,
+              "precision": 18,
+              "scale": 2,
+              "typeVariable": null,
+              "nullableVariable": null,
+              "precisionVariable": null,
+              "scaleVariable": null
+            },
+            {
+              "name": "country",
+              "type": "string",
+              "nullable": false,
+              "precision": 18,
+              "scale": 2,
+              "typeVariable": null,
+              "nullableVariable": null,
+              "precisionVariable": null,
+              "scaleVariable": null
+            }
+          ],
+          "delimiter": ",",
+          "hasHeader": true,
+          "pathExpression": {
+            "kind": "environment",
+            "name": "name",
+            "id": "ea(_|zQk.Obu3;o|f1*G"
+          },
+          "hasHeaderVariable": null,
+          "id": "csv"
+        },
+        {
+          "type": "filter",
+          "criteria": {
+            "kind": "compare",
+            "column": "age",
+            "operator": "greaterOrEqual",
+            "value": "18",
+            "columnExpression": null,
+            "valueExpression": null,
+            "operatorVariable": null
+          },
+          "id": "adults"
+        },
+        {
+          "type": "parquet",
+          "path": "expression",
+          "pathExpression": {
+            "kind": "variable",
+            "name": "outputname",
+            "id": "@Cja+*0PPfyXn-M|bc?s"
+          },
+          "id": "parquet"
+        }
+      ],
+      "variables": [
+        {
+          "name": "outputname",
+          "value": {
+            "kind": "concat",
+            "left": {
+              "kind": "concat",
+              "left": {
+                "kind": "literal",
+                "value": "customers_",
+                "id": "$O,$=LaZ2yc3K2Pc4Ax`"
+              },
+              "right": {
+                "kind": "environment",
+                "name": "CURRENT_ENVIRONMENT",
+                "id": "qpZ7^2)/6W^q5P?wA#`w"
+              },
+              "id": "/GK=KRlB[o0^R.U6dikN"
+            },
+            "right": {
+              "kind": "concat",
+              "left": {
+                "kind": "literal",
+                "value": "_",
+                "id": "=}=)Bpc^nnB(g~OQT7wN"
+              },
+              "right": {
+                "kind": "concat",
+                "left": {
+                  "kind": "utc",
+                  "format": "yyyyMMdd_HHmmss",
+                  "formatExpression": null,
+                  "id": "eyf-@I7A@QBm}K@HOqWN"
+                },
+                "right": {
+                  "kind": "literal",
+                  "value": ".parquet",
+                  "id": "h;:1laOWn~U?_;R%D7t*"
+                },
+                "id": "TSB4bSv%7/MqxIG3EnZ6"
+              },
+              "id": "zZIYv%A3Soun]xi7rR_t"
+            },
+            "id": "JOR|:Fr+x2u+!tZ6Yi(0"
+          }
+        }
+      ]
+    },
+    "workspace": {
+      "blocks": {
+        "blocks": [
+          {
+            "x": 136,
+            "y": 186,
+            "id": "csv",
+            "data": "{\"schema\":[{\"name\":\"id\",\"type\":\"int64\",\"nullable\":false},{\"name\":\"name\",\"type\":\"string\",\"nullable\":false},{\"name\":\"age\",\"type\":\"int64\",\"nullable\":false},{\"name\":\"country\",\"type\":\"string\",\"nullable\":false}]}",
+            "next": {
+              "block": {
+                "id": "adults",
+                "next": {
+                  "block": {
+                    "id": "{$b;1CJsv@1cPNg0nRNS",
+                    "next": {
+                      "block": {
+                        "id": "parquet",
+                        "type": "pipeline_parquet",
+                        "inputs": {
+                          "PATH": {
+                            "block": {
+                              "id": "@Cja+*0PPfyXn-M|bc?s",
+                              "type": "variables_get",
+                              "fields": {
+                                "VAR": {
+                                  "id": "`|.2fp?l8wiley#]k4ZE"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "type": "variables_set",
+                    "fields": {
+                      "VAR": {
+                        "id": "`|.2fp?l8wiley#]k4ZE"
+                      }
+                    },
+                    "inputs": {
+                      "VALUE": {
+                        "block": {
+                          "id": "JOR|:Fr+x2u+!tZ6Yi(0",
+                          "type": "value_concat",
+                          "inputs": {
+                            "LEFT": {
+                              "block": {
+                                "id": "/GK=KRlB[o0^R.U6dikN",
+                                "type": "value_concat",
+                                "inputs": {
+                                  "LEFT": {
+                                    "block": {
+                                      "id": "$O,$=LaZ2yc3K2Pc4Ax`",
+                                      "type": "value_literal",
+                                      "fields": {
+                                        "VALUE": "customers_"
+                                      }
+                                    }
+                                  },
+                                  "RIGHT": {
+                                    "block": {
+                                      "id": "qpZ7^2)/6W^q5P?wA#`w",
+                                      "type": "value_current_environment"
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                            "RIGHT": {
+                              "block": {
+                                "id": "zZIYv%A3Soun]xi7rR_t",
+                                "type": "value_concat",
+                                "inputs": {
+                                  "LEFT": {
+                                    "block": {
+                                      "id": "=}=)Bpc^nnB(g~OQT7wN",
+                                      "type": "value_literal",
+                                      "fields": {
+                                        "VALUE": "_"
+                                      }
+                                    }
+                                  },
+                                  "RIGHT": {
+                                    "block": {
+                                      "id": "TSB4bSv%7/MqxIG3EnZ6",
+                                      "type": "value_concat",
+                                      "inputs": {
+                                        "LEFT": {
+                                          "block": {
+                                            "id": "eyf-@I7A@QBm}K@HOqWN",
+                                            "type": "value_utc",
+                                            "fields": {
+                                              "FORMAT": "yyyyMMdd_HHmmss"
+                                            }
+                                          }
+                                        },
+                                        "RIGHT": {
+                                          "block": {
+                                            "id": "h;:1laOWn~U?_;R%D7t*",
+                                            "type": "value_literal",
+                                            "fields": {
+                                              "VALUE": ".parquet"
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "type": "pipeline_filter",
+                "inputs": {
+                  "CRITERIA": {
+                    "block": {
+                      "id": "R-7K}`w+b%UR*Ueuetf^",
+                      "type": "predicate_compare",
+                      "fields": {
+                        "OP": "greaterOrEqual",
+                        "VALUE": "18",
+                        "COLUMN": "age"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "type": "pipeline_csv",
+            "fields": {
+              "HEADER": true,
+              "DELIMITER": ","
+            },
+            "inputs": {
+              "PATH": {
+                "block": {
+                  "id": "ea(_|zQk.Obu3;o|f1*G",
+                  "type": "value_environment",
+                  "fields": {
+                    "NAME": "name"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "x": 127,
+            "y": 111,
+            "id": "oa)-5/?Ftlr5YHG3bS74",
+            "type": "define_environment",
+            "fields": {
+              "NAME": "name",
+              "VALUE": "customers.csv",
+              "ENVIRONMENT": "dev"
+            }
+          },
+          {
+            "x": 126,
+            "y": 51,
+            "id": ".%y3wCi=f6*T5LoUU(o^",
+            "type": "define_environment",
+            "fields": {
+              "NAME": "name",
+              "VALUE": "customers.csv",
+              "ENVIRONMENT": "test"
+            }
+          }
+        ],
+        "languageVersion": 0
+      },
+      "variables": [
+        {
+          "id": "`|.2fp?l8wiley#]k4ZE",
+          "name": "outputname"
+        }
+      ]
+    },
+    "environments": {
+      "dev": {
+        "name": "customers.csv"
+      },
+      "test": {
+        "name": "customers.csv"
+      }
+    }
+  }
+}

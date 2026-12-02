@@ -1,23 +1,20 @@
-import { Fragment, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Icon, IconButton, IconLink } from '../components/Icon';
 import { PageHeader } from '../components/PageHeader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Loading } from '../components/Loading';
 import { api } from '../pipeline/api';
 import { Pagination } from '../components/Pagination';
-import { describe } from '../schedule/cron';
 import { Select } from '../components/ui/select';
 import { Badge } from '../components/ui/badge';
 import { Toast, Toaster } from '../components/Toast';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Card } from '../components/ui/card';
-import { Switch } from '../components/ui/switch';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { formatDateTime } from '../lib/date';
-import type { PipelineList, PipelineSummary, Schedule } from '../pipeline/types';
+import type { PipelineList, PipelineSummary, PipelineTrigger, Schedule } from '../pipeline/types';
 import { pipelineTemplates, type PipelineTemplate } from '../pipeline/templates';
 
-const sameEnvironments = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x));
 const pipelinePageSize = 25;
 
 export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId?: string, template?: PipelineTemplate | null) => void } = {}) {
@@ -25,8 +22,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   const [refresh, setRefresh] = useState(0);
   const [list, setList] = useState<PipelineList | null>(null);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [scheduling, setScheduling] = useState<{ pipelineId: string; alias: string; environments: string[] } | null>(null);
-  const [expandedScheduleId, setExpandedScheduleId] = useState<string | null>(null);
+  const [triggerDocuments, setTriggerDocuments] = useState<Record<string, { triggers: PipelineTrigger[]; loaded: boolean }>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -40,7 +36,17 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   useEffect(() => {
     let disposed = false;
     setLoading(true); setError('');
-    api.pipelines(page).then(result => { if (!disposed) setList(result); })
+    api.pipelines(page).then(result => {
+      if (disposed) return;
+      setList(result);
+      setTriggerDocuments(Object.fromEntries(result.pipelines.map(pipeline => [pipeline.id, { triggers: [], loaded: false }])));
+      void Promise.all(result.pipelines.map(async pipeline => {
+        try {
+          const saved = await api.load(pipeline.id);
+          return [pipeline.id, { triggers: saved.document.triggers ?? [], loaded: true }] as const;
+        } catch { return [pipeline.id, { triggers: [], loaded: true }] as const; }
+      })).then(entries => { if (!disposed) setTriggerDocuments(Object.fromEntries(entries)); });
+    })
       .catch(ex => { if (!disposed) setError(ex instanceof Error ? ex.message : 'Could not load pipelines.'); })
       .finally(() => { if (!disposed) setLoading(false); });
     // Schedules are supplementary: the pipeline list stays usable if they cannot be loaded.
@@ -54,41 +60,40 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
     if (page > lastPage) setPage(lastPage);
   }, [list, page]);
 
-  const schedulesFor = (pipelineId: string) => schedules.map(schedule => ({
-    schedule, environments: schedule.pipelines.filter(p => p.pipelineId === pipelineId).map(p => p.environment),
-  })).filter(entry => entry.environments.length > 0);
-
-  const attachedEnvironments = (alias: string, pipelineId: string) =>
-    schedules.find(s => s.alias === alias)?.pipelines.filter(p => p.pipelineId === pipelineId).map(p => p.environment) ?? [];
-
-  function selectSchedule(pipeline: PipelineSummary, alias: string) {
-    const attached = attachedEnvironments(alias, pipeline.id);
-    setScheduling({ pipelineId: pipeline.id, alias, environments: attached });
-  }
-
-  function startScheduling(pipeline: PipelineSummary) {
-    if (expandedScheduleId === pipeline.id) { setExpandedScheduleId(null); return; }
-    if (scheduling?.pipelineId !== pipeline.id) setScheduling({ pipelineId: pipeline.id, alias: '', environments: [] });
-    setExpandedScheduleId(pipeline.id);
-  }
-
-  /** Applies the checked environments for the chosen schedule: adds new ones and removes unchecked ones. */
-  async function saveScheduling(pipeline: PipelineSummary) {
-    if (!scheduling) return;
-    const attached = attachedEnvironments(scheduling.alias, pipeline.id);
-    const added = scheduling.environments.filter(e => !attached.includes(e));
-    const removed = attached.filter(e => !scheduling.environments.includes(e));
-    setBusy(true); setError(''); setMessage('');
-    try {
-      for (const environment of added) await api.attachSchedule(scheduling.alias, pipeline.id, environment);
-      for (const environment of removed) await api.detachSchedule(scheduling.alias, pipeline.id, environment);
-      setMessage(scheduling.environments.length
-        ? `${pipeline.name} runs on schedule ${scheduling.alias} in: ${scheduling.environments.join(', ')}.`
-        : `${pipeline.name} removed from schedule ${scheduling.alias}.`);
-      setScheduling(null); setExpandedScheduleId(null);
-    } catch (ex) { setError(ex instanceof Error ? ex.message : 'Could not update the schedule.'); }
-    finally { setBusy(false); setRefresh(n => n + 1); }
-  }
+  const triggerDetails = (trigger: PipelineTrigger) => {
+    switch (trigger.type) {
+      case 'schedule': {
+        const schedule = schedules.find(item => item.alias === trigger.schedule);
+        return <><strong>{trigger.schedule}</strong><span> · {trigger.environments.join(', ')}</span>
+          {schedule && <small className="pipeline-trigger-meta">{schedule.isEnabled && schedule.nextRuns[0]
+            ? <>Next: <time dateTime={schedule.nextRuns[0]}>{formatDateTime(schedule.nextRuns[0])}</time></>
+            : !schedule.isEnabled ? 'Paused' : 'Enabled'}</small>}</>;
+      }
+      case 'file':
+        return <><strong>{trigger.change === 'added' ? 'File added' : 'File updated'}</strong><span> · <code>{trigger.path}</code></span><small className="pipeline-trigger-meta">{trigger.environments.join(', ')}</small></>;
+      case 'pipeline':
+        return <><strong>Pipeline completes</strong><span> · {list?.pipelines.find(item => item.id === trigger.sourcePipelineId)?.name ?? trigger.sourcePipelineId}</span>
+          <small className="pipeline-trigger-meta">{trigger.sourceEnvironment} → {trigger.result} · {trigger.environments.join(', ')}</small></>;
+    }
+  };
+  const triggerLabel = (trigger: PipelineTrigger) =>
+    trigger.type === 'schedule' ? 'Schedule' : trigger.type === 'file' ? 'File' : 'Pipeline';
+  const triggerDescription = (trigger: PipelineTrigger) => {
+    switch (trigger.type) {
+      case 'schedule': {
+        const schedule = schedules.find(item => item.alias === trigger.schedule);
+        return `Schedule ${trigger.schedule}; environments: ${trigger.environments.join(', ')}${schedule?.nextRuns[0] ? `; next: ${formatDateTime(schedule.nextRuns[0])}` : ''}`;
+      }
+      case 'file':
+        return `File ${trigger.change}: ${trigger.path}; environments: ${trigger.environments.join(', ')}`;
+      case 'pipeline':
+        return `Pipeline ${list?.pipelines.find(item => item.id === trigger.sourcePipelineId)?.name ?? trigger.sourcePipelineId} completes in ${trigger.sourceEnvironment} with ${trigger.result}; target environments: ${trigger.environments.join(', ')}`;
+    }
+  };
+  const triggerGroups = (triggers: PipelineTrigger[]) =>
+    (['schedule', 'file', 'pipeline'] as const)
+      .map(type => ({ type, triggers: triggers.filter(trigger => trigger.type === type) }))
+      .filter(group => group.triggers.length > 0);
 
   async function run(pipeline: PipelineSummary) {
     setBusy(true); setError(''); setMessage(''); setRunNotice(null);
@@ -163,8 +168,8 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       {list && <>
         {list.pipelines.length === 0 ? <p className="empty-state">No pipelines yet. Use New pipeline to create one or import a JSON file.</p> : <div className="history-table pipeline-table">
           <Table aria-label="Saved pipelines">
-            <TableHeader><TableRow><TableHead scope="col">Pipeline</TableHead><TableHead scope="col">Revision</TableHead><TableHead scope="col">Environment</TableHead><TableHead scope="col">Schedules</TableHead><TableHead scope="col">Actions</TableHead></TableRow></TableHeader>
-            <TableBody>{list.pipelines.map(pipeline => <Fragment key={pipeline.id}><TableRow>
+            <TableHeader><TableRow><TableHead scope="col">Pipeline</TableHead><TableHead scope="col">Revision</TableHead><TableHead scope="col">Environment</TableHead><TableHead scope="col">Triggers</TableHead><TableHead scope="col">Actions</TableHead></TableRow></TableHeader>
+            <TableBody>{list.pipelines.map(pipeline => <TableRow key={pipeline.id}>
               <TableCell><div className="pipeline-name"><div className="pipeline-route" aria-hidden="true">
                 <span className="route-stop" /><span className="route-segment" /><span className="route-stop route-transfer" /><span className="route-segment" /><span className="route-stop route-end" />
               </div><div><strong>{pipeline.name}</strong><p className="muted">Input <span aria-hidden="true">·</span> Transform <span aria-hidden="true">·</span> Output</p></div></div></TableCell>
@@ -173,17 +178,29 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
                 onChange={event => setEnvironments(previous => ({ ...previous, [pipeline.id]: event.target.value }))}>
                 {pipeline.environments.map(environment => <option key={environment}>{environment}</option>)}
               </Select></TableCell>
-              <TableCell>{schedulesFor(pipeline.id).length === 0 ? <span className="muted">Manual only</span> : <ul className="compact">
-                {schedulesFor(pipeline.id).map(({ schedule, environments: scheduled }) => <li key={schedule.id}>
-                   <Badge variant="outline">{schedule.alias}</Badge> <span className="muted">({scheduled.join(', ')})</span>
-                   <br /><span className="muted">{schedule.nextRuns[0] ? <>Next: <time dateTime={schedule.nextRuns[0]}>{formatDateTime(schedule.nextRuns[0])}</time></> : 'Paused'}</span>
-                </li>)}</ul>}</TableCell>
+              <TableCell><div className="pipeline-triggers">
+                {triggerDocuments[pipeline.id]?.loaded ? (
+                  triggerDocuments[pipeline.id].triggers.length === 0
+                    ? <span className="muted">Manual only</span>
+                    : triggerGroups(triggerDocuments[pipeline.id].triggers).map(group =>
+                      <div className="pipeline-trigger-group" key={group.type}>
+                        <Badge variant="outline" className={`trigger-badge trigger-badge-${group.type}`}>{triggerLabel(group.triggers[0])}</Badge>
+                        <div className={`pipeline-trigger-details${group.triggers.length > 3 ? ' has-overflow' : ''}`}
+                          title={group.triggers.length > 3 ? `Showing 3 of ${group.triggers.length} ${triggerLabel(group.triggers[0]).toLowerCase()} triggers. All:\n${group.triggers.map(triggerDescription).join('\n')}` : undefined}>
+                          <div className="pipeline-trigger-details-content" aria-label={`${group.triggers.length} ${triggerLabel(group.triggers[0]).toLowerCase()} triggers`}>
+                            {group.triggers.slice(0, 3).map(trigger =>
+                              <div className="pipeline-trigger-detail" key={trigger.id}>
+                                <div className="pipeline-trigger-detail-content">{triggerDetails(trigger)}</div>
+                              </div>)}
+                          </div>
+                        </div>
+                      </div>)
+                ) : <span className="muted">Loading triggers…</span>}
+              </div></TableCell>
               <TableCell><div className="actions">
                  <button className="row-run-action" aria-label={`Run ${pipeline.name}`} title={`Run ${pipeline.name}`}
                    disabled={busy || pipeline.environments.length === 0} onClick={() => void run(pipeline)}><Icon name="play" />Run</button>
-                 <IconButton icon="clock" label={`Schedule ${pipeline.name}`} aria-expanded={expandedScheduleId === pipeline.id} disabled={busy}
-                   onClick={() => startScheduling(pipeline)} />
-                <IconButton icon="export" label={`Export ${pipeline.name} as JSON`} disabled={busy} onClick={() => void exportPipeline(pipeline.id)} />
+                 <IconButton icon="export" label={`Export ${pipeline.name} as JSON`} disabled={busy} onClick={() => void exportPipeline(pipeline.id)} />
                  <IconLink icon="logs" label={`View logs for ${pipeline.name}`} href={`?page=logs&pipeline=${pipeline.id}`} />
                  <IconLink icon="folder" label={`View files for ${pipeline.name}`} href={`?page=files&pipeline=${encodeURIComponent(pipeline.id)}`} />
                  <IconLink icon="edit" label={`Open ${pipeline.name} in designer`} href={`?page=designer&pipeline=${pipeline.id}`} onClick={event => {
@@ -191,35 +208,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
                 }} />
                 <IconButton icon="trash" label={`Delete ${pipeline.name}`} className="danger" disabled={busy} onClick={() => setDeleting(pipeline)} />
               </div></TableCell>
-            </TableRow>
-            <TableRow className={`schedule-row${expandedScheduleId === pipeline.id ? ' is-open' : ''}`} aria-hidden={expandedScheduleId !== pipeline.id}>
-              <TableCell colSpan={5}><div className="schedule-disclosure" inert={expandedScheduleId !== pipeline.id}>
-                <div className="schedule-disclosure-content">
-              {scheduling?.pipelineId === pipeline.id && (schedules.length === 0 ? <p>No schedules exist yet. <a href="?page=schedules">Create a schedule</a> first.</p> :
-                <div className="actions schedule-controls" role="group" aria-label={`Add ${pipeline.name} to a schedule`}>
-                  <label>Schedule<Select value={scheduling.alias} onChange={e => selectSchedule(pipeline, e.target.value)}>
-                    <option value="">Select a schedule</option>
-                    {schedules.map(schedule => <option key={schedule.id} value={schedule.alias}>{schedule.alias} — {describe(schedule.cronExpression)}</option>)}
-                  </Select></label>
-                  <fieldset className="environment-choices"><legend>Run in environments</legend>
-                    {pipeline.environments.map(environment => <div key={environment} className="environment-switch">
-                      <span role="presentation" onClick={() => scheduling.alias && setScheduling({
-                        ...scheduling, environments: scheduling.environments.includes(environment) ? scheduling.environments.filter(x => x !== environment) : [...scheduling.environments, environment],
-                      })}>{environment}</span>
-                      <Switch aria-label={environment} disabled={!scheduling.alias || busy} checked={scheduling.environments.includes(environment)} onCheckedChange={checked => setScheduling({
-                        ...scheduling, environments: checked ? [...scheduling.environments, environment] : scheduling.environments.filter(x => x !== environment),
-                      })} />
-                    </div>)}
-                  </fieldset>
-                  <IconButton icon="save" label={`Save ${pipeline.name} schedule environments`} className="primary"
-                    disabled={busy || !scheduling.alias || sameEnvironments(scheduling.environments, attachedEnvironments(scheduling.alias, pipeline.id))}
-                    onClick={() => void saveScheduling(pipeline)} />
-                  <IconButton icon="cancel" label="Cancel scheduling" disabled={busy} onClick={() => { setExpandedScheduleId(null); setScheduling(null); }} />
-                </div>)}
-                </div>
-              </div></TableCell>
-            </TableRow>
-            </Fragment>)}</TableBody>
+            </TableRow>)}</TableBody>
           </Table>
         </div>}
       </>}

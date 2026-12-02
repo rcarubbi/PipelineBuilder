@@ -11,9 +11,7 @@ public sealed class SchedulesController(
     IUseCase<ListSchedulesInput, ListSchedulesOutput> list,
     IUseCase<SaveScheduleInput, SaveScheduleOutput> save,
     IUseCase<DeleteScheduleInput, DeleteScheduleOutput> delete,
-    IUseCase<PreviewScheduleInput, PreviewScheduleOutput> preview,
-    IUseCase<AttachPipelineToScheduleInput, AttachPipelineToScheduleOutput> attach,
-    IUseCase<DetachPipelineFromScheduleInput, DetachPipelineFromScheduleOutput> detach) : ApiController
+    IUseCase<PreviewScheduleInput, PreviewScheduleOutput> preview) : ApiController
 {
     [HttpGet]
     [Authorize(Policy = "PipelineRead")]
@@ -35,14 +33,4 @@ public sealed class SchedulesController(
     [Authorize(Policy = "PipelineRead")]
     public async Task<ActionResult<PreviewScheduleResponse>> Preview(PreviewScheduleRequest request, CancellationToken ct) =>
         Respond(await preview.Handle(new(request.CronExpression), ct), output => new PreviewScheduleResponse(output.NextRuns));
-
-    [HttpPut("by-alias/{alias}/pipelines/{pipelineId:guid}/environments/{environment}")]
-    [Authorize(Policy = "PipelineAdmin")]
-    public async Task<ActionResult<ScheduleResponse>> Attach(string alias, Guid pipelineId, string environment, CancellationToken ct) =>
-        Respond(await attach.Handle(new(alias, pipelineId, environment), ct), output => ScheduleResponse.MapFrom(output.Schedule, []));
-
-    [HttpDelete("by-alias/{alias}/pipelines/{pipelineId:guid}/environments/{environment}")]
-    [Authorize(Policy = "PipelineAdmin")]
-    public async Task<ActionResult<ScheduleResponse>> Detach(string alias, Guid pipelineId, string environment, CancellationToken ct) =>
-        Respond(await detach.Handle(new(alias, pipelineId, environment), ct), output => ScheduleResponse.MapFrom(output.Schedule, []));
 }

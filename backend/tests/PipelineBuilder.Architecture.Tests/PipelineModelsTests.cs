@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Domain.Pipelines;
@@ -52,5 +53,109 @@ public sealed class PipelineModelsTests
 
         restored.ShouldNotBeNull();
         restored.Source.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public void DocumentModel_When_TriggersRoundTrip_Then_PreservesTriggerData()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            RespectRequiredConstructorParameters = true,
+            RespectNullableAnnotations = true,
+        };
+        var document = new DocumentRecord("Example", new(1, []), JsonDocument.Parse("{}").RootElement,
+            new Dictionary<string, Dictionary<string, string>> { ["test"] = new() { ["TOKEN"] = "value" } },
+            [new FileTriggerRecord("watch", "incoming.csv", "added", ["test"])]);
+        var json = JsonSerializer.Serialize(DocumentModel.MapFrom(document), options);
+
+        var restored = JsonSerializer.Deserialize<DocumentModel>(json, options)!;
+        var mapped = restored.MapTo();
+
+        mapped.Triggers.ShouldNotBeNull();
+        var trigger = mapped.Triggers![0].ShouldBeOfType<FileTriggerRecord>();
+        trigger.Id.ShouldBe("watch");
+        trigger.Path.ShouldBe("incoming.csv");
+        trigger.Change.ShouldBe("added");
+        trigger.Environments.ShouldBe(["test"]);
+        mapped.Environments["test"]["TOKEN"].ShouldBe("value");
+    }
+
+    [TestMethod]
+    public void DocumentModel_When_UnknownAndMalformedTriggersAreSubmitted_Then_KeepsValidOnes()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip,
+            RespectRequiredConstructorParameters = true,
+            RespectNullableAnnotations = true,
+            AllowOutOfOrderMetadataProperties = true,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
+        };
+        const string json = """
+            {
+              "name": "Example",
+              "definition": { "formatVersion": 1, "steps": [] },
+              "workspace": {},
+              "environments": { "test": {} },
+              "triggers": [
+                { "type": "future", "id": "unknown" },
+                { "type": "file", "id": "bad", "path": "input.csv", "change": "added", "environments": [] },
+                { "type": "file", "id": "watch", "path": "input.csv", "change": "added", "environments": ["test"] }
+              ]
+            }
+            """;
+
+        var restored = JsonSerializer.Deserialize<DocumentModel>(json, options)!;
+
+        restored.Triggers.ShouldHaveSingleItem().ShouldBeOfType<FileTriggerRecord>().Id.ShouldBe("watch");
+    }
+
+    [TestMethod]
+    public void DocumentModel_When_TriggerPayloadIsNotAnArray_Then_TreatsItAsEmptyTriggers()
+    {
+        const string json = """
+            {
+              "name": "Example",
+              "definition": { "formatVersion": 1, "steps": [] },
+              "workspace": {},
+              "environments": { "test": {} },
+              "triggers": { "type": "play", "id": "old" }
+            }
+            """;
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            RespectRequiredConstructorParameters = true,
+            RespectNullableAnnotations = true,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
+        };
+
+        var restored = JsonSerializer.Deserialize<DocumentModel>(json, options)!;
+
+        restored.Triggers.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void DocumentModel_WhenMalformedTriggerIsOnlyTrigger_Then_TreatsItAsNoConfiguredTriggers()
+    {
+        const string json = """
+            {
+              "name": "Example",
+              "definition": { "formatVersion": 1, "steps": [] },
+              "workspace": {},
+              "environments": { "test": {} },
+              "triggers": [{ "type": "file", "id": "bad", "path": "input.csv", "change": "sideways", "environments": ["test"] }]
+            }
+            """;
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            RespectRequiredConstructorParameters = true,
+            RespectNullableAnnotations = true,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
+        };
+
+        var restored = JsonSerializer.Deserialize<DocumentModel>(json, options)!;
+
+        restored.Triggers.ShouldBeEmpty();
+        restored.MapTo().Triggers.ShouldBeEmpty();
     }
 }

@@ -3,6 +3,22 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BlockProperties } from './BlockProperties';
 
+it('shows the server input path watched by a file trigger', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const block = workspace.newBlock('trigger_file');
+    block.setFieldValue('incoming/test.txt', 'PATH');
+
+    render(<BlockProperties block={block} inputSchema={[]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('File to monitor')).toHaveValue('incoming/test.txt');
+    expect(screen.getByText(/Uploaded files are available under/)).toBeInTheDocument();
+    expect(screen.getByText(/polls every 2 seconds/)).toBeInTheDocument();
+  } finally {
+    workspace.dispose();
+  }
+});
+
 it('selects a discovered nested API data path and refreshes its schema sample', async () => {
   const workspace = new Blockly.Workspace();
   try {

@@ -37,9 +37,17 @@ export interface PipelineDocument {
   definition: Definition;
   workspace: Record<string, unknown>;
   environments: Record<string, Record<string, string>>;
+  triggers?: PipelineTrigger[];
 }
+export type PipelineTrigger =
+  | { id: string; type: 'schedule'; schedule: string; environments: string[] }
+  | { id: string; type: 'file'; path: string; change: 'added' | 'updated'; environments: string[] }
+  | { id: string; type: 'pipeline'; sourcePipelineId: string; sourceEnvironment: string; result: 'Success' | 'Error'; environments: string[] };
 export interface SavedPipeline { id: string; revision: number; document: PipelineDocument }
-export interface PipelineSummary { id: string; name: string; revision: number; environments: string[] }
+export interface PipelineSummary {
+  id: string; name: string; revision: number; environments: string[];
+  triggers?: PipelineTrigger[];
+}
 export interface PipelineList { pipelines: PipelineSummary[]; page: number; hasMore: boolean; totalCount: number }
 export interface Analysis {
   issues: { blockId: string; message: string }[];
@@ -53,7 +61,7 @@ export interface Run {
   status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Interrupted';
   rowsRead: number; rowsWritten: number; rowsRejected?: number; error: string | null; blockId: string | null;
   createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string; triggeredBy?: string | null;
-  stepLogs?: StepExecutionLog[];
+  stepLogs?: StepExecutionLog[]; parentRunId?: string | null;
 }
 export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
 export interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }

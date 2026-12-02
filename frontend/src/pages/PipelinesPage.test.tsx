@@ -1,22 +1,22 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { api } from '../pipeline/api';
-import { formatDateTime } from '../lib/date';
 import type { PipelineTemplate } from '../pipeline/templates';
 import { PipelinesPage } from './PipelinesPage';
 
-vi.mock('../pipeline/api', () => ({ api: { pipelines: vi.fn(), run: vi.fn(), deletePipeline: vi.fn(), load: vi.fn(), importPipeline: vi.fn(), schedules: vi.fn(), attachSchedule: vi.fn(), detachSchedule: vi.fn() } }));
+vi.mock('../pipeline/api', () => ({ api: { pipelines: vi.fn(), run: vi.fn(), deletePipeline: vi.fn(), load: vi.fn(), importPipeline: vi.fn(), schedules: vi.fn() } }));
 
-const pipeline = { id: 'pipeline-1', name: 'Customers', revision: 3, environments: ['development', 'test'] };
+const pipeline = { id: 'pipeline-1', name: 'Customers', revision: 3, environments: ['development', 'test'], triggers: [] };
 const schedule = { id: 'schedule-1', alias: 'weekday-morning', cronExpression: '30 8 * * 1,2,3,4,5', isEnabled: true, revision: 1, pipelines: [], nextRuns: [] };
 beforeEach(() => {
   vi.mocked(api.pipelines).mockReset().mockResolvedValue({ page: 1, hasMore: false, totalCount: 1, pipelines: [pipeline] });
   vi.mocked(api.schedules).mockReset().mockResolvedValue({ schedules: [schedule] });
-  vi.mocked(api.attachSchedule).mockReset();
-  vi.mocked(api.detachSchedule).mockReset();
   vi.mocked(api.run).mockReset();
   vi.mocked(api.deletePipeline).mockReset();
-  vi.mocked(api.load).mockReset();
+  vi.mocked(api.load).mockReset().mockResolvedValue({
+    id: 'pipeline-1', revision: 3,
+    document: { name: 'Customers', definition: { formatVersion: 1, steps: [] }, workspace: {}, environments: {}, triggers: [] },
+  });
   vi.mocked(api.importPipeline).mockReset();
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -41,6 +41,7 @@ it('lists pipelines with accessible icon actions and navigation hints', async ()
   expect(screen.getByRole('link', { name: 'Open Customers in designer' })).toHaveAttribute('href', '?page=designer&pipeline=pipeline-1');
   expect(screen.getByRole('link', { name: 'View logs for Customers' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
   expect(screen.getByRole('link', { name: 'View files for Customers' })).toHaveAttribute('href', '?page=files&pipeline=pipeline-1');
+  expect(screen.getByText('Manual only')).toBeInTheDocument();
   expect(screen.getByRole('table', { name: 'Saved pipelines' })).toBeInTheDocument();
   expect(screen.getByText('Customers').closest('.pipeline-name')).toHaveTextContent(/Input\s*·\s*Transform\s*·\s*Output/);
   expect(screen.queryByText(/Saved pipelines — page/)).not.toBeInTheDocument();
@@ -125,7 +126,8 @@ it('handles an empty list without hiding the create action', async () => {
   vi.mocked(api.pipelines).mockResolvedValue({ page: 1, hasMore: false, totalCount: 0, pipelines: [] });
   render(<PipelinesPage />);
 
-  expect(await screen.findByText(/No pipelines yet/)).toBeInTheDocument();
+  const emptyState = await screen.findByText(/No pipelines yet/);
+  expect(emptyState).toHaveClass('empty-state');
   expect(screen.getByRole('link', { name: 'Create new pipeline' })).toBeVisible();
   expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
 });
@@ -186,97 +188,61 @@ it('shows load errors and supports retry', async () => {
   expect(await screen.findByText('Customers')).toBeInTheDocument();
 });
 
-it('adds the same pipeline to one schedule in several environments and shows the next run', async () => {
-  const nextRun = '2026-11-16T08:30:00Z';
+it('shows schedule, file, and pipeline triggers in the pipeline list', async () => {
   const links = ['development', 'test'].map(environment => ({ pipelineId: 'pipeline-1', pipelineName: 'Customers', environment }));
-  vi.mocked(api.attachSchedule).mockResolvedValue({ ...schedule, pipelines: links });
-  const user = userEvent.setup();
+  vi.mocked(api.schedules).mockResolvedValue({ schedules: [{ ...schedule, nextRuns: ['2026-11-16T08:30:00Z'], pipelines: links }] });
+  vi.mocked(api.pipelines).mockResolvedValue({ page: 1, hasMore: false, totalCount: 1, pipelines: [{
+    ...pipeline,
+  }] });
+  vi.mocked(api.load).mockResolvedValue({ id: 'pipeline-1', revision: 3, document: {
+    name: 'Customers', definition: { formatVersion: 1, steps: [] }, workspace: {}, environments: {}, triggers: [
+    { id: 'schedule-trigger', type: 'schedule', schedule: 'weekday-morning', environments: ['development', 'test'] },
+    { id: 'file-trigger', type: 'file', path: 'managed/shared/test.txt', change: 'added', environments: ['development'] },
+    { id: 'pipeline-trigger', type: 'pipeline', sourcePipelineId: 'source-pipeline', sourceEnvironment: 'test', result: 'Success', environments: ['development'] },
+  ] } });
+  render(<PipelinesPage />);
+  await screen.findByText('Customers');
+  const triggers = screen.getByRole('columnheader', { name: 'Triggers' }).closest('table')!;
+  expect(within(triggers).getByText('Schedule')).toBeInTheDocument();
+  expect(within(triggers).getByText('File')).toBeInTheDocument();
+  expect(within(triggers).getByText('Pipeline', { selector: '.trigger-badge' })).toBeInTheDocument();
+  expect(within(triggers).getByText('weekday-morning')).toBeInTheDocument();
+  expect(within(triggers).getByText('managed/shared/test.txt')).toBeInTheDocument();
+  expect(within(triggers).getByText(/source-pipeline/)).toBeInTheDocument();
+  expect(within(triggers).getByText(/development, test/)).toBeInTheDocument();
+  expect(within(triggers).getAllByText('File', { selector: '.trigger-badge' })).toHaveLength(1);
+  expect(within(triggers).getByText('File added').closest('.pipeline-trigger-detail')).toHaveAttribute(
+    'class', 'pipeline-trigger-detail',
+  );
+  expect(within(triggers).getByText('File added').closest('.pipeline-trigger-details')).not.toHaveAttribute('title');
+  expect(within(triggers).getByText(/Next:/).closest('.pipeline-trigger-meta')).toBeInTheDocument();
+  expect(within(triggers).getByText('development', { selector: '.pipeline-trigger-meta' })).toBeInTheDocument();
+  expect(within(triggers).getByText(/Success/).closest('.pipeline-trigger-meta')).toBeInTheDocument();
+});
+
+it('limits each trigger type to three details and hints at the rest on hover', async () => {
+  vi.mocked(api.load).mockResolvedValue({ id: 'pipeline-1', revision: 3, document: {
+    name: 'Customers', definition: { formatVersion: 1, steps: [] }, workspace: {}, environments: {}, triggers: [
+      ...['one.csv', 'two.csv', 'three.csv', 'four.csv'].map((path, index) => ({
+        id: `file-${index}`, type: 'file' as const, path, change: 'added' as const, environments: ['development'],
+      })),
+    ],
+  } });
+  render(<PipelinesPage />);
+  await screen.findByText('Customers');
+  const details = screen.getAllByText('File added')[0].closest('.pipeline-trigger-details')!;
+
+  const detailContent = details.querySelector<HTMLElement>('.pipeline-trigger-details-content')!;
+  expect(details).toHaveClass('has-overflow');
+  expect(within(details as HTMLElement).getAllByText('File added')).toHaveLength(3);
+  expect(details).toHaveAttribute('title', expect.stringContaining('four.csv'));
+  expect(detailContent.children).toHaveLength(3);
+});
+
+it('labels pipelines without configured triggers as manual only', async () => {
   render(<PipelinesPage />);
   await screen.findByText('Customers');
   expect(screen.getByText('Manual only')).toBeInTheDocument();
-  expect(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
-
-  await user.click(screen.getByRole('button', { name: 'Schedule Customers' }));
-  const form = within(screen.getByRole('group', { name: 'Add Customers to a schedule' }));
-  expect(form.getByRole('option', { name: 'weekday-morning — Every weekday at 08:30 UTC' })).toBeInTheDocument();
-  expect(form.getByRole('switch', { name: 'development' })).not.toBeChecked();
-  expect(form.getByRole('switch', { name: 'development' })).toBeDisabled();
-  await user.selectOptions(form.getByRole('combobox', { name: 'Schedule' }), 'weekday-morning');
-  await user.click(form.getByRole('switch', { name: 'development' }));
-  expect(form.getByRole('switch', { name: 'test' })).not.toBeChecked();
-  await user.click(form.getByRole('switch', { name: 'test' }));
-  vi.mocked(api.schedules).mockResolvedValue({ schedules: [{ ...schedule, nextRuns: [nextRun], pipelines: links }] });
-  await user.click(form.getByRole('button', { name: 'Save Customers schedule environments' }));
-
-  expect(api.attachSchedule).toHaveBeenCalledTimes(2);
-  expect(api.attachSchedule).toHaveBeenCalledWith('weekday-morning', 'pipeline-1', 'development');
-  expect(api.attachSchedule).toHaveBeenCalledWith('weekday-morning', 'pipeline-1', 'test');
-  expect(await screen.findByText('Customers runs on schedule weekday-morning in: development, test.')).toBeInTheDocument();
-  expect(await screen.findByText('(development, test)')).toBeInTheDocument();
-  expect(screen.getByText(formatDateTime(nextRun))).toBeInTheDocument();
-  expect(screen.queryByRole('group', { name: 'Add Customers to a schedule' })).not.toBeInTheDocument();
-});
-
-it('collapses and reopens the schedule editor without losing the current draft', async () => {
-  const user = userEvent.setup();
-  render(<PipelinesPage />);
-  await screen.findByText('Customers');
-  const toggle = screen.getByRole('button', { name: 'Schedule Customers' });
-  await user.click(toggle);
-  const form = within(screen.getByRole('group', { name: 'Add Customers to a schedule' }));
-  await user.selectOptions(form.getByRole('combobox', { name: 'Schedule' }), 'weekday-morning');
-  await user.click(form.getByRole('switch', { name: 'test' }));
-
-  await user.click(toggle);
-  expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  expect(screen.queryByRole('group', { name: 'Add Customers to a schedule' })).not.toBeInTheDocument();
-
-  await user.click(toggle);
-  expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  expect(within(screen.getByRole('group', { name: 'Add Customers to a schedule' })).getByRole('switch', { name: 'test' })).toBeChecked();
-});
-
-it('shows saved environments only after selecting their schedule', async () => {
-  const links = [{ pipelineId: 'pipeline-1', pipelineName: 'Customers', environment: 'development' }];
-  vi.mocked(api.schedules).mockResolvedValue({ schedules: [
-    { ...schedule, id: 'every-minute', alias: 'every-minute', cronExpression: '* * * * *', pipelines: [] },
-    { ...schedule, pipelines: links },
-  ] });
-  vi.mocked(api.detachSchedule).mockResolvedValue({ ...schedule, pipelines: [] });
-  const user = userEvent.setup();
-  render(<PipelinesPage />);
-  await screen.findByText('(development)');
-
-  await user.click(screen.getByRole('button', { name: 'Schedule Customers' }));
-  const form = within(screen.getByRole('group', { name: 'Add Customers to a schedule' }));
-  const save = form.getByRole('button', { name: 'Save Customers schedule environments' });
-  expect(form.getByRole('combobox', { name: 'Schedule' })).toHaveValue('');
-  expect(form.getByRole('switch', { name: 'development' })).not.toBeChecked();
-  expect(form.getByRole('switch', { name: 'test' })).not.toBeChecked();
-  expect(form.getByRole('switch', { name: 'development' })).toBeDisabled();
-  expect(form.getByRole('switch', { name: 'test' })).toBeDisabled();
-  await user.selectOptions(form.getByRole('combobox', { name: 'Schedule' }), 'weekday-morning');
-  expect(form.getByRole('switch', { name: 'development' })).toBeChecked();
-  expect(form.getByRole('switch', { name: 'test' })).not.toBeChecked();
-  expect(form.getByRole('switch', { name: 'development' })).toBeEnabled();
-  expect(save).toBeDisabled();
-  await user.click(form.getByRole('switch', { name: 'development' }));
-  await user.click(save);
-
-  expect(api.detachSchedule).toHaveBeenCalledExactlyOnceWith('weekday-morning', 'pipeline-1', 'development');
-  expect(api.attachSchedule).not.toHaveBeenCalled();
-});
-
-it('guides the user to create a schedule when none exist', async () => {
-  vi.mocked(api.schedules).mockResolvedValue({ schedules: [] });
-  const user = userEvent.setup();
-  render(<PipelinesPage />);
-  await screen.findByText('Customers');
-
-  await user.click(screen.getByRole('button', { name: 'Schedule Customers' }));
-
-  expect(screen.getByRole('link', { name: 'Create a schedule' })).toHaveAttribute('href', '?page=schedules');
-  expect(api.attachSchedule).not.toHaveBeenCalled();
 });
 
 it('keeps pipelines usable when schedules cannot be loaded', async () => {

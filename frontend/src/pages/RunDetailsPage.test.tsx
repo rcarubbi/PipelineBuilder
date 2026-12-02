@@ -3,7 +3,7 @@ import { api } from '../pipeline/api';
 import type { Run } from '../pipeline/types';
 import { RunDetailsPage } from './RunDetailsPage';
 
-vi.mock('../pipeline/api', () => ({ api: { getRun: vi.fn(), cancel: vi.fn(), load: vi.fn() } }));
+vi.mock('../pipeline/api', () => ({ api: { getRun: vi.fn(), cancel: vi.fn(), retryRun: vi.fn(), load: vi.fn() } }));
 
 const queued: Run = {
   id: 'run-1', pipelineId: 'pipeline-1', revision: 3, environment: 'test', status: 'Queued',
@@ -14,7 +14,20 @@ const queued: Run = {
 beforeEach(() => {
   vi.mocked(api.getRun).mockReset();
   vi.mocked(api.cancel).mockReset();
+  vi.mocked(api.retryRun).mockReset();
   vi.mocked(api.load).mockReset();
+});
+
+it('queues a retry and links to the new attempt', async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...queued, status: 'Failed', error: 'Temporary input error.' });
+  vi.mocked(api.retryRun).mockResolvedValue({ ...queued, id: 'run-2', trigger: 'Retry' });
+
+  render(<RunDetailsPage runId="run-1" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry from beginning' }));
+
+  expect(await screen.findByText(/Retry queued:/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'run-2' })).toHaveAttribute('href', '?page=run&run=run-2');
+  expect(api.retryRun).toHaveBeenCalledWith('run-1');
 });
 
 it('shows the exact failed attempt and its failing step', async () => {

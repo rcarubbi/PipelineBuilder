@@ -73,6 +73,64 @@ public sealed class ExecuteNextRunCommandTests
     }
 
     [TestMethod]
+    public async Task Handle_WhenSuccessMatchesCompletionTrigger_ThenQueuesDownstreamWithParentRunId()
+    {
+        var targetId = ConfigureCompletionTrigger("Success", "Any");
+        RunSnapshotRecord? queuedSnapshot = null;
+        _repository.Setup(repository => repository.Enqueue(targetId, 1, It.IsAny<RunSnapshotRecord>(), _ct, _run.Id))
+            .Callback<Guid, int, RunSnapshotRecord, CancellationToken, Guid?>((_, _, snapshot, _, _) => queuedSnapshot = snapshot)
+            .ReturnsAsync(new RunRecord(Guid.NewGuid(), targetId, 1, "test", "Queued", DateTimeOffset.UtcNow, null, null, 0, 0, null, null));
+
+        await _sut.Handle(new(), _ct);
+
+        queuedSnapshot!.Trigger.ShouldBe(RunTriggers.PipelineCompleted("completion", _run.Id, "Success"));
+        _repository.Verify(repository => repository.Enqueue(targetId, 1, It.IsAny<RunSnapshotRecord>(), _ct, _run.Id), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenErrorMatchesCompletionTrigger_ThenQueuesDownstreamAfterFailure()
+    {
+        var targetId = ConfigureCompletionTrigger("Error", "test");
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
+        _repository.Setup(repository => repository.Enqueue(targetId, 1, It.IsAny<RunSnapshotRecord>(), _ct, _run.Id))
+            .ReturnsAsync(new RunRecord(Guid.NewGuid(), targetId, 1, "test", "Queued", DateTimeOffset.UtcNow, null, null, 0, 0, null, null));
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.Enqueue(targetId, 1,
+            It.Is<RunSnapshotRecord>(snapshot => snapshot.Trigger == RunTriggers.PipelineCompleted("completion", _run.Id, "Error")),
+            _ct, _run.Id), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenCompletionTriggerEnvironmentDoesNotMatch_ThenDoesNotQueueDownstream()
+    {
+        var targetId = ConfigureCompletionTrigger("Success", "production");
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.Enqueue(targetId, It.IsAny<int>(), It.IsAny<RunSnapshotRecord>(),
+            It.IsAny<CancellationToken>(), It.IsAny<Guid?>()), Times.Never);
+    }
+
+    private Guid ConfigureCompletionTrigger(string result, string sourceEnvironment)
+    {
+        var targetId = Guid.NewGuid();
+        var target = new SavedPipelineRecord(targetId, 1, new DocumentRecord("Downstream",
+            new(1, [new CsvRecord("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]), new CsvOutputRecord("output", "output.csv")]),
+            System.Text.Json.JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
+            [new PipelineCompletionTriggerRecord("completion", _run.PipelineId.ToString(),
+                sourceEnvironment, result, ["test"])]));
+        _queries.Setup(queries => queries.CountPipelines(_ct)).ReturnsAsync(1);
+        _queries.Setup(queries => queries.GetPipelines(0, 100, _ct))
+            .ReturnsAsync([new PipelineSummaryRecord(targetId, target.Document.Name, target.Revision, ["test"])]);
+        _queries.Setup(queries => queries.GetPipeline(targetId, _ct)).ReturnsAsync(target);
+        return targetId;
+    }
+
+    [TestMethod]
     public async Task Handle_WhenPipelineFails_ThenCommitsFailureAndAlertTogether()
     {
         _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),

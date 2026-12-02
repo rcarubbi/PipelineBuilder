@@ -20,6 +20,25 @@ it('turns network failures into a recoverable message', async () => {
   await expect(api.schedules()).rejects.toThrow('Cannot reach the server. Check that it is running and try again.');
 });
 
+it('shows standard validation problem details for malformed payloads', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    type: 'https://tools.ietf.org/html/rfc9110#section-15.5.1',
+    title: 'The request payload is invalid.',
+    status: 400,
+    errors: { '$.document.definition.steps[0]': ['The JSON value could not be converted.'] },
+  }), { status: 400 })));
+  await expect(api.schedules()).rejects.toThrow('The JSON value could not be converted.');
+});
+
+it('uses the Problem Details detail when no validation errors are supplied', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    title: 'Request failed',
+    detail: 'The operation could not be completed.',
+    status: 500,
+  }), { status: 500 })));
+  await expect(api.schedules()).rejects.toThrow('The operation could not be completed.');
+});
+
 it('treats an empty 204 delete response as success', async () => {
   const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
     ? csrfResponse()
@@ -92,19 +111,6 @@ it('sends an external PostgreSQL query for schema discovery', async () => {
   expect(fetchMock.mock.calls.find(([url]) => url === '/api/v1/schemas/discover')?.[1]).toMatchObject({
     headers: expect.objectContaining({ 'X-CSRF-TOKEN': 'test-csrf-token' }),
   });
-});
-
-it('addresses schedule associations by alias, pipeline and URL-encoded environment', async () => {
-  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
-    ? csrfResponse()
-    : new Response('{}')));
-  vi.stubGlobal('fetch', fetchMock);
-
-  await api.attachSchedule('daily', 'pipeline-1', 'qa/eu');
-  await api.detachSchedule('daily', 'pipeline-1', 'qa/eu');
-
-  expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/v1/schedules/by-alias/daily/pipelines/pipeline-1/environments/qa%2Feu', expect.objectContaining({ method: 'PUT' }));
-  expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/v1/schedules/by-alias/daily/pipelines/pipeline-1/environments/qa%2Feu', expect.objectContaining({ method: 'DELETE' }));
 });
 
 it('filters history by pipeline and deletes using the displayed revision', async () => {

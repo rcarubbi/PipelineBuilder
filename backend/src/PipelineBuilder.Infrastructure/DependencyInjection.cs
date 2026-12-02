@@ -85,6 +85,7 @@ public static class DependencyInjection
         services.AddSingleton<PipelineWorkerState>();
         services.AddHostedService<JobInitializer>();
         services.AddHostedService<EmailOutboxWorker>();
+        services.AddHostedService<FileTriggerWorker>();
         services.AddTickerQ(options =>
         {
             options.SetMaxConcurrency(1);

@@ -1,5 +1,6 @@
 import * as Blockly from 'blockly/core';
-import { compileEnvironments, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, schemaBefore, seedWorkspace } from './workspace';
+import { vi } from 'vitest';
+import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions } from './workspace';
 import { inferSchemas, type Definition } from '../pipeline/types';
 import { pipelineTemplates } from '../pipeline/templates';
 
@@ -21,6 +22,85 @@ describe('pipeline workspace', () => {
     workspace.clear();
     Blockly.serialization.workspaces.load(state, workspace);
     expect(compileWorkspace(workspace)).toEqual(expected);
+  });
+
+  it('compiles asynchronous trigger blocks with environment properties', () => {
+    setTriggerBlockOptions(workspace, ['weekday-morning'], [
+      { id: 'pipeline-source-id', name: 'Source pipeline', environments: ['production'] },
+    ], 'pipeline-target-id', ['development', 'test']);
+    const schedule = workspace.newBlock('trigger_schedule');
+    expect((schedule.getField('SCHEDULE') as Blockly.FieldDropdown).getOptions(false).map(([, value]) => value))
+      .toEqual(['', 'weekday-morning']);
+    expect((schedule.getField('ENVIRONMENT') as Blockly.FieldDropdown).getOptions(false).map(([, value]) => value))
+      .toEqual(['', 'development', 'test']);
+    schedule.setFieldValue('weekday-morning', 'SCHEDULE');
+    schedule.setFieldValue('test', 'ENVIRONMENT');
+    const file = workspace.newBlock('trigger_file');
+    file.setFieldValue('incoming/orders.csv', 'PATH');
+    file.setFieldValue('updated', 'CHANGE');
+    file.setFieldValue('development', 'ENVIRONMENT');
+    const pipeline = workspace.newBlock('trigger_pipeline');
+    pipeline.setFieldValue('pipeline-source-id', 'SOURCE_PIPELINE');
+    setTriggerBlockOptions(workspace, ['weekday-morning'], [
+      { id: 'pipeline-source-id', name: 'Source pipeline', environments: ['production'] },
+    ], 'pipeline-target-id', ['development', 'test']);
+    expect((pipeline.getField('SOURCE_ENVIRONMENT') as Blockly.FieldDropdown).getOptions(false).map(([, value]) => value))
+      .toEqual(['Any', 'production']);
+    expect((pipeline.getField('ENVIRONMENT') as Blockly.FieldDropdown).getOptions(false).map(([, value]) => value))
+      .toEqual(['', 'development', 'test']);
+    pipeline.setFieldValue('production', 'SOURCE_ENVIRONMENT');
+    pipeline.setFieldValue('Error', 'RESULT');
+    pipeline.setFieldValue('test', 'ENVIRONMENT');
+
+    expect(compileTriggers(workspace)).toEqual([
+      { id: schedule.id, type: 'schedule', schedule: 'weekday-morning', environments: ['test'] },
+      { id: file.id, type: 'file', path: 'incoming/orders.csv', change: 'updated', environments: ['development'] },
+      { id: pipeline.id, type: 'pipeline', sourcePipelineId: 'pipeline-source-id', sourceEnvironment: 'production', result: 'Error', environments: ['test'] },
+    ]);
+  });
+
+  it('does not rewrite an unchanged schedule dropdown after environment selection', () => {
+    setTriggerBlockOptions(workspace, ['weekday-morning'], [], 'target', ['test']);
+    const schedule = workspace.newBlock('trigger_schedule');
+    const environment = schedule.getField('ENVIRONMENT') as Blockly.FieldDropdown;
+    environment.setValue('test');
+    const setOptions = vi.spyOn(environment, 'setOptions');
+
+    setTriggerBlockOptions(workspace, ['weekday-morning'], [], 'target', ['test']);
+
+    expect(environment.getValue()).toBe('test');
+    expect(setOptions).not.toHaveBeenCalled();
+  });
+
+  it('rejects incomplete trigger configuration', () => {
+    const file = workspace.newBlock('trigger_file');
+    file.setFieldValue('orders.csv', 'PATH');
+    expect(() => compileTriggers(workspace)).toThrow('Select an environment');
+  });
+
+  it('rejects duplicate file triggers for the same path and change', () => {
+    workspace.clear();
+    setTriggerBlockOptions(workspace, [], [], 'target', ['development', 'test']);
+    for (const path of ['incoming/orders.csv', 'incoming/orders.csv']) {
+      const file = workspace.newBlock('trigger_file');
+      vi.spyOn(file, 'getFieldValue').mockImplementation(field =>
+        field === 'PATH' ? path : field === 'CHANGE' ? 'added' : field === 'ENVIRONMENT' ? 'test' : null);
+    }
+
+    expect(() => compileTriggers(workspace)).toThrow("File trigger 'incoming/orders.csv' (added) is duplicated.");
+  });
+
+  it('restores trigger metadata with selected environments', () => {
+    const restored = restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [{ type: 'pipeline_csv', id: 'csv' }] } }, [
+      { id: 'schedule-trigger', type: 'schedule', schedule: 'nightly', environments: ['test'] },
+      { id: 'file-trigger', type: 'file', path: 'incoming.csv', change: 'added', environments: ['test'] },
+    ]);
+    const blocks = (restored.blocks as { blocks: Record<string, unknown>[] }).blocks;
+
+    expect(blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'trigger_schedule', id: 'schedule-trigger', fields: { SCHEDULE: 'nightly', ENVIRONMENT: 'test' } }),
+      expect.objectContaining({ type: 'trigger_file', id: 'file-trigger', fields: { PATH: 'incoming.csv', CHANGE: 'added', ENVIRONMENT: 'test' } }),
+    ]));
   });
 
   it('compiles, infers and restores aggregate and lookup blocks in sequence', () => {

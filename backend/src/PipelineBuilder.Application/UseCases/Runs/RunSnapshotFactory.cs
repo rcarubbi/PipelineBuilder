@@ -7,7 +7,7 @@ using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Application.UseCases.Runs;
 
-internal static partial class RunSnapshotFactory
+public static partial class RunSnapshotFactory
 {
     public const string EngineVersion = "1.0.0";
 

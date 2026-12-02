@@ -140,8 +140,82 @@ public sealed record LogicalModel(string Operator, PredicateModel[] Children) : 
 
 public sealed record DocumentModel(string Name, DefinitionModel Definition, [property: JsonRequired] JsonElement Workspace, Dictionary<string, Dictionary<string, string>> Environments)
 {
-    public DocumentRecord MapTo() => new(Name, Definition?.MapTo()!, Workspace, Environments);
-    public static DocumentModel MapFrom(DocumentRecord document) => new(document.Name, DefinitionModel.MapFrom(document.Definition), document.Workspace, document.Environments);
+    [JsonPropertyName("triggers")]
+    public JsonElement? TriggerPayload
+    {
+        get => Triggers is null ? null : JsonSerializer.SerializeToElement(Triggers, typeof(PipelineTriggerRecord[]), TriggerJson.Options);
+        init => Triggers = value is null
+            ? null
+            : value.Value.ValueKind == JsonValueKind.Array ? TriggerJson.Deserialize(value.Value) : [];
+    }
+
+    [JsonIgnore]
+    public PipelineTriggerRecord[]? Triggers { get; private init; }
+
+    public DocumentRecord MapTo() => new(Name, Definition?.MapTo()!, Workspace, Environments, Triggers);
+    public static DocumentModel MapFrom(DocumentRecord document) => new(document.Name, DefinitionModel.MapFrom(document.Definition), document.Workspace, document.Environments)
+    {
+        Triggers = document.Triggers
+    };
+
+    private static class TriggerJson
+    {
+        public static JsonSerializerOptions Options { get; } = new(JsonSerializerDefaults.Web)
+        {
+            AllowOutOfOrderMetadataProperties = true,
+        };
+
+    public static PipelineTriggerRecord[] Deserialize(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Array) return [];
+        var triggers = new List<PipelineTriggerRecord>();
+        foreach (var item in payload.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("type", out var discriminator) ||
+                discriminator.ValueKind != JsonValueKind.String)
+                continue;
+            try
+            {
+                switch (discriminator.GetString())
+                {
+                    case "schedule":
+                        if (item.Deserialize<ScheduleTriggerRecord>(Options) is { } schedule &&
+                            !string.IsNullOrWhiteSpace(schedule.Id) &&
+                            !string.IsNullOrWhiteSpace(schedule.Schedule) &&
+                            schedule.Environments is { Length: > 0 } &&
+                            schedule.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
+                            triggers.Add(schedule);
+                        break;
+                    case "file":
+                        if (item.Deserialize<FileTriggerRecord>(Options) is { } file &&
+                            !string.IsNullOrWhiteSpace(file.Id) &&
+                            !string.IsNullOrWhiteSpace(file.Path) &&
+                            file.Change is "added" or "updated" &&
+                            file.Environments is { Length: > 0 } &&
+                            file.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
+                            triggers.Add(file);
+                        break;
+                    case "pipeline":
+                        if (item.Deserialize<PipelineCompletionTriggerRecord>(Options) is { } pipeline &&
+                            !string.IsNullOrWhiteSpace(pipeline.Id) &&
+                            Guid.TryParse(pipeline.SourcePipelineId, out _) &&
+                            !string.IsNullOrWhiteSpace(pipeline.SourceEnvironment) &&
+                            pipeline.Result is "Success" or "Error" &&
+                            pipeline.Environments is { Length: > 0 } &&
+                            pipeline.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
+                            triggers.Add(pipeline);
+                        break;
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore this malformed trigger while retaining the rest of the request.
+            }
+        }
+        return triggers.ToArray();
+        }
+    }
 }
 public sealed record SavePipelineRequest([property: JsonRequired] int ExpectedRevision, DocumentModel Document);
 public sealed record PipelineResponse(Guid Id, int Revision, DocumentModel Document)
@@ -189,11 +263,11 @@ public sealed record StepExecutionLogResponse(string StepId, string StepType, st
     DateTimeOffset? FinishedAt, string? Error);
 public sealed record RunResponse(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId, string Trigger,
-    string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0, StepExecutionLogResponse[]? StepLogs = null)
+    string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0, StepExecutionLogResponse[]? StepLogs = null, Guid? ParentRunId = null)
 {
     public static RunResponse MapFrom(RunRecord run) => new(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status,
         run.CreatedAt, run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger,
-        run.PipelineName, run.TriggeredBy, run.RowsRejected, []);
+        run.PipelineName, run.TriggeredBy, run.RowsRejected, [], run.ParentRunId);
 
     public static RunResponse MapFrom(GetRunOutput output) =>
         MapFrom(output.Run) with { StepLogs = output.StepLogs.Select(step =>

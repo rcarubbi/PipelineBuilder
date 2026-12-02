@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-30T12:00:00.000Z",
+  "generatedAt": "2026-11-30T21:34:27.998Z",
   "title": "Design System: Pipeline Builder",
   "extensions": {
     "colorMeta": {
@@ -99,6 +99,42 @@
         "displayName": "Pending Surface",
         "canonical": "#EDF2EE",
         "tonalRamp": ["#0b0c0b", "#212221", "#393a39", "#545654", "#737573", "#979997", "#c3c4c3", "#eeeeee"]
+      },
+      "dark-background": {
+        "role": "neutral",
+        "displayName": "Dark Background",
+        "canonical": "#101817",
+        "tonalRamp": ["#080c0b", "#1b211f", "#2e3734", "#444f4a", "#5d6964", "#818b86", "#b1b9b5", "#e8ebe9"]
+      },
+      "dark-surface": {
+        "role": "neutral",
+        "displayName": "Dark Surface",
+        "canonical": "#192623",
+        "tonalRamp": ["#080c0b", "#1b211f", "#2e3734", "#444f4a", "#5d6964", "#818b86", "#b1b9b5", "#e8ebe9"]
+      },
+      "dark-raised": {
+        "role": "neutral",
+        "displayName": "Dark Raised",
+        "canonical": "#22332E",
+        "tonalRamp": ["#080c0b", "#1b211f", "#2e3734", "#444f4a", "#5d6964", "#818b86", "#b1b9b5", "#e8ebe9"]
+      },
+      "dark-text": {
+        "role": "neutral",
+        "displayName": "Dark Text",
+        "canonical": "#E5EEE9",
+        "tonalRamp": ["#080c0b", "#1b211f", "#2e3734", "#444f4a", "#5d6964", "#818b86", "#b1b9b5", "#e8ebe9"]
+      },
+      "dark-muted-text": {
+        "role": "neutral",
+        "displayName": "Dark Muted Text",
+        "canonical": "#B9CBC3",
+        "tonalRamp": ["#080c0b", "#1b211f", "#2e3734", "#444f4a", "#5d6964", "#818b86", "#b1b9b5", "#e8ebe9"]
+      },
+      "dark-border": {
+        "role": "neutral",
+        "displayName": "Dark Border",
+        "canonical": "#304641",
+        "tonalRamp": ["#080c0b", "#1b211f", "#2e3734", "#444f4a", "#5d6964", "#818b86", "#b1b9b5", "#e8ebe9"]
       }
     },
     "typographyMeta": {
@@ -222,29 +258,41 @@
   ],
   "narrative": {
     "northStar": "Connected, legible work",
-    "overview": "Route Atlas borrows from public-transit diagrams for its connected lines, stops, transfer mark, warm map paper, deep teal ink, ochre highlight, and coral terminal. The signature move is a restrained route line with stops: it marks pipeline stages, the active navigation point, and run progress. These marks clarify relationships and state rather than decorate empty space.\n\nThe surrounding interface stays familiar: a compact application navigation, standard buttons and fields, and scannable tables. Atkinson Hyperlegible carries the labels and operational details; soft surfaces, clear contrast, visible focus, and reduced-motion support keep the route cues secondary to the work.",
+    "overview": "Route Atlas borrows transit-map logic—connected lines, stops, and transfer marks—to make pipelines, navigation, and run progress easier to scan. Warm map paper and deep teal ink establish a calm operational canvas; route teal carries primary actions and connections, ochre marks selection, and coral is reserved for terminal or failure states.\n\nThe visual metaphor supports familiar application controls rather than replacing them. Tables, forms, tabs, and clear text labels remain recognizable. The interface also supports a persistent user-selected dark theme, which carries the same teal-green character into darker surfaces.",
     "keyCharacteristics": [
       "Route lines and stops used as wayfinding and progress cues.",
-      "Warm paper, deep teal ink, teal routes, ochre selection, and coral for terminal or failure states.",
-      "Familiar controls with restrained surfaces, limited shadows, and responsive layouts."
+      "Warm paper and deep teal ink in light theme, with a coordinated deep-green dark theme.",
+      "Familiar controls, strong text contrast, visible keyboard focus, and reduced-motion support."
     ],
     "rules": [
       {
-        "name": "The Route Is the Signature Rule",
-        "body": "Route lines and stops mark pipeline stages, the active navigation point, and run progress; they clarify relationships and state rather than decorate empty space.",
-        "section": "overview"
+      "name": "The Route Is the Signature Rule",
+      "body": "Route lines and stops mark pipeline stages, the active navigation point, and run progress; they clarify relationships and state rather than decorate empty space.",
+      "section": "overview"
+      },
+      {
+        "name": "The State-Color Rule",
+        "body": "Color communicates route, selection, success, or failure; never make color the only carrier of status.",
+        "section": "colors"
+      },
+      {
+        "name": "The Restrained Lift Rule",
+        "body": "Keep everyday panels nearly flat; reserve deeper shadows for focused entry surfaces and transient notices.",
+        "section": "elevation"
       }
     ],
     "dos": [
       "Do use Route Teal for primary actions and route segments.",
       "Do use ochre for the active destination and transfer stop.",
       "Do keep labels and standard controls familiar, with visible keyboard focus and reduced-motion behavior.",
-      "Do preserve the desktop rail and mobile top-navigation/card adaptations at their observed breakpoints."
+      "Do preserve the collapsible rail and mobile card adaptations at their observed breakpoints.",
+      "Do preserve both themes and their semantic state colors."
     ],
     "donts": [
       "Don't use route lines as general-purpose decoration; keep them tied to navigation, pipeline stages, or run progress.",
       "Don't use coral as a general accent; reserve it for terminal markers and failure states.",
-      "Don't replace familiar navigation or controls with transit-specific interaction patterns."
+      "Don't replace familiar navigation or controls with transit-specific interaction patterns.",
+      "Don't communicate operational state through color alone."
     ]
   }
 }

@@ -9,7 +9,8 @@ namespace PipelineBuilder.Presentation.Controllers;
 
 [Route("api/v{version:apiVersion}/runs")]
 public sealed class RunsController(IUseCase<StartRunInput, StartRunOutput> start, IUseCase<GetRunInput, GetRunOutput> get,
-    IUseCase<CancelRunInput, CancelRunOutput> cancel, IUseCase<GetRunHistoryInput, GetRunHistoryOutput> history) : ApiController
+    IUseCase<CancelRunInput, CancelRunOutput> cancel, IUseCase<GetRunHistoryInput, GetRunHistoryOutput> history,
+    IUseCase<RetryRunInput, RetryRunOutput> retry) : ApiController
 {
     [HttpGet]
     [Authorize(Policy = "PipelineRead")]
@@ -37,4 +38,14 @@ public sealed class RunsController(IUseCase<StartRunInput, StartRunOutput> start
     [Authorize(Policy = "PipelineOperator")]
     public async Task<ActionResult<object>> Cancel(Guid id, CancellationToken ct) =>
         Respond(await cancel.Handle(new(id), ct), output => (object)new { output.CancellationRequested });
+
+    [HttpPost("{id:guid}/retry")]
+    [Authorize(Policy = "PipelineOperator")]
+    public async Task<ActionResult<RunResponse>> Retry(Guid id, CancellationToken ct)
+    {
+        var triggeredBy = User.FindFirstValue(ClaimTypes.Email) ?? User.Identity?.Name;
+        var result = await retry.Handle(new(id, triggeredBy), ct);
+        if (result.IsError) return Respond(result, output => RunResponse.MapFrom(output.Run));
+        return Accepted($"/api/v1/runs/{result.Value.Run.Id}", RunResponse.MapFrom(result.Value.Run));
+    }
 }

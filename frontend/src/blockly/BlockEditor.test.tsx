@@ -6,7 +6,7 @@ vi.mock('blockly/core', async importOriginal => {
   const actual = await importOriginal<typeof import('blockly/core') & { default?: typeof import('blockly/core') }>();
   return { ...actual.default, ...actual, inject: vi.fn(), svgResize: vi.fn() };
 });
-vi.mock('./workspace', () => ({ seedWorkspace: vi.fn(), toolbox: {} }));
+vi.mock('./workspace', () => ({ seedWorkspace: vi.fn(), setTriggerBlockOptions: vi.fn(), toolbox: {} }));
 
 describe('BlockEditor selection', () => {
   const addChangeListener = vi.fn<(listener: (event: Blockly.Events.Abstract) => void) => void>();
@@ -45,6 +45,25 @@ describe('BlockEditor selection', () => {
     act(() => addChangeListener.mock.calls[0][0](new Blockly.Events.BlockDelete()));
 
     expect(onChange).toHaveBeenCalledOnce();
+  });
+
+  it('reports workspace restore errors without crashing the editor', () => {
+    const onRestoreError = vi.fn();
+    const load = vi.spyOn(Blockly.serialization.workspaces, 'load').mockImplementationOnce(() => {
+      throw new TypeError('Invalid block definition for type: trigger_play');
+    });
+    const { unmount } = render(<BlockEditor
+      onChange={vi.fn()}
+      onSelect={vi.fn()}
+      onRestoreError={onRestoreError}
+      initialWorkspace={{ blocks: { languageVersion: 0, blocks: [{ type: 'trigger_play', id: 'old-play' }] } }}
+    />);
+
+    expect(onRestoreError).toHaveBeenCalledWith(
+      'This pipeline workspace contains a block the editor no longer supports. The saved pipeline was not changed.',
+    );
+    expect(unmount).not.toThrow();
+    load.mockRestore();
   });
 
   it('keeps workspace scrollbars and canvas panning enabled', () => {

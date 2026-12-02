@@ -28,6 +28,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
   function data(changes: BlockDataChanges) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
   const configuration = getBlockData(block);
   const mappings = configuration.mappings ?? [];
+  const watchedPath = block.type === 'trigger_file' ? String(block.getFieldValue('PATH') ?? '').trim() : '';
   const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
   const headerOption = () => <VariableModeField label="Header row" variable={!!configuration.hasHeaderVariable}
     variableValue={configuration.hasHeaderVariable ?? ''} placeholder="${env.HAS_HEADER}"
@@ -58,6 +59,12 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
 
   return <section aria-label="Block properties">
     <h2>{block.type.replace('pipeline_', '').replace('predicate_', '')} properties</h2>
+    {block.type === 'trigger_file' && <>
+      <label>File to monitor<Input aria-label="File to monitor" value={watchedPath}
+        onChange={event => field('PATH', event.target.value)} placeholder="incoming/test.txt" /></label>
+      <p className="muted">Monitors <code>{watchedPath || 'path under input root'}</code> on the server, relative to its configured input folder. With Docker Compose, that folder is the project’s <code>data/input</code>. Uploaded files are available under <code>managed/shared/</code> or <code>managed/&lt;pipeline-id&gt;/</code>; use that relative path here to watch an uploaded file.</p>
+      <p className="muted">The file trigger polls every 2 seconds. “Added” fires when the watched path appears; “updated” fires when its contents or timestamp changes.</p>
+    </>}
     {['pipeline_csv', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) &&
       <p>Connect a text expression to set the server file path.</p>}
     {['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_lookup'].includes(block.type) && <>
