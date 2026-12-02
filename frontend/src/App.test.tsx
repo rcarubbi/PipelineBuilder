@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import * as Blockly from 'blockly/core';
 import { App } from './App';
 import { api } from './pipeline/api';
-import { compileWorkspace, seedWorkspace } from './blockly/workspace';
+import { compileWorkspace, definitionToWorkspace, seedWorkspace } from './blockly/workspace';
+import { pipelineTemplates } from './pipeline/templates';
 import type { Run, SavedPipeline } from './pipeline/types';
 
 vi.mock('./pipeline/api', () => ({ api: { load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn() } }));
@@ -284,7 +285,7 @@ it('does not replace a failed load with an editable new pipeline', async () => {
 it('creates a new draft without loading a saved pipeline or showing old header content', async () => {
   render(<App />);
   expect(await screen.findByLabelText('Pipeline name')).toHaveValue('New pipeline');
-  await waitFor(() => expect(screen.getByLabelText('Test block editor').getAttribute('data-block-types')?.split(',')).not.toContain('trigger_play'));
+  await waitFor(() => expect(screen.getByLabelText('Test block editor')).toHaveAttribute('data-block-types', ''));
   expect(api.load).not.toHaveBeenCalled();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
@@ -294,6 +295,37 @@ it('creates a new draft without loading a saved pipeline or showing old header c
   expect(navigation.getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
   expect(screen.queryByText('CSV in. Typed transformations. Parquet out.')).not.toBeInTheDocument();
   expect(screen.queryByText('POC · server files · fail-fast')).not.toBeInTheDocument();
+});
+
+it('saves the join example with its default environment so it can run immediately', async () => {
+  const template = pipelineTemplates.find(item => item.id === 'api-orders-territory-join')!;
+  render(<App initialDraft={template} />);
+
+  expect(await screen.findByLabelText('Pipeline name')).toHaveValue(template.name);
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(api.save).toHaveBeenCalledWith(expect.any(String), 0,
+    expect.objectContaining({ environments: { development: {} } })));
+});
+
+it('persists the fallback environment before running an older saved join template', async () => {
+  const template = pipelineTemplates.find(item => item.id === 'api-orders-territory-join')!;
+  const existing: SavedPipeline = {
+    id: 'pipeline-1', revision: 4,
+    document: {
+      name: template.name, definition: template.definition,
+      workspace: definitionToWorkspace(template.definition), environments: {},
+    },
+  };
+  vi.mocked(api.save).mockResolvedValue({ ...existing, revision: 5 });
+  vi.mocked(api.run).mockResolvedValue({ id: 'run-join', environment: 'development' } as Run);
+  render(<App pipelineId={existing.id} initialPipeline={existing} />);
+
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'Save & run' }));
+
+  await waitFor(() => expect(api.save).toHaveBeenCalledWith(existing.id, 4,
+    expect.objectContaining({ environments: { development: {} } })));
+  expect(api.run).toHaveBeenCalledWith(existing.id, 5, 'development');
 });
 
 it('keeps variable management in Blockly without a separate environment panel', async () => {

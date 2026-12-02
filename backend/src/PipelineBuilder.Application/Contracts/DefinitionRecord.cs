@@ -32,6 +32,7 @@ public sealed record TextUtcRecord(string Id, string Format, TextExpressionRecor
 [JsonDerivedType(typeof(ValidateRowsRecord), "validateRows")]
 [JsonDerivedType(typeof(GroupAggregateRecord), "groupAggregate")]
 [JsonDerivedType(typeof(LookupRecord), "lookup")]
+[JsonDerivedType(typeof(JoinRecord), "join")]
 [JsonDerivedType(typeof(ParquetRecord), "parquet")]
 [JsonDerivedType(typeof(CsvOutputRecord), "csvOutput")]
 [JsonDerivedType(typeof(ParquetInputRecord), "parquetInput")]
@@ -49,6 +50,11 @@ public sealed record AggregationRecord(string Operation, string? Source, ColumnR
 public sealed record GroupAggregateRecord(string Id, string[] GroupBy, AggregationRecord[] Aggregations, int MaxGroups = 10000) : StepRecord(Id);
 public sealed record LookupRecord(string Id, string Path, ColumnRecord[] Schema, string Key, string LookupKey, MappingRecord[] Columns,
     string OnMissing = "Fail", string Delimiter = ",", TextExpressionRecord? PathExpression = null) : StepRecord(Id);
+public sealed record JoinKeyRecord(string LeftColumn, string RightColumn);
+public sealed record JoinColumnRecord(string Source, ColumnRecord Target);
+public sealed record JoinRecord(string Id, string Path, string Format, ColumnRecord[] RightSchema, JoinKeyRecord[] Keys,
+    JoinColumnRecord[] Columns, string JoinType = "Left", string Delimiter = ",", bool HasHeader = true,
+    TextExpressionRecord? PathExpression = null) : StepRecord(Id);
 public sealed record ParquetRecord(string Id, string Path, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
 public sealed record CsvOutputRecord(string Id, string Path, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
 public sealed record ParquetInputRecord(string Id, string Path, ColumnRecord[] Schema, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
@@ -125,6 +131,10 @@ public static class DefinitionMapping
         LookupRecord lookup => new LookupStep(lookup.Id, lookup.Path, lookup.Schema.Select(MapTo).ToArray(), lookup.Key, lookup.LookupKey,
             lookup.Columns.Select(m => new LookupMapping(m.Source, m.Target.MapTo())).ToArray(),
             Enum.Parse<LookupMissingAction>(lookup.OnMissing, true), lookup.Delimiter),
+        JoinRecord join => new JoinStep(join.Id, join.Path, join.Format, join.RightSchema.Select(MapTo).ToArray(),
+            join.Keys.Select(key => new JoinKeyPair(key.LeftColumn, key.RightColumn)).ToArray(),
+            join.Columns.Select(column => new JoinColumnMapping(column.Source, column.Target.MapTo())).ToArray(),
+            Enum.Parse<JoinType>(join.JoinType, true), join.Delimiter, join.HasHeader),
         ParquetRecord parquet => new ParquetStep(parquet.Id, parquet.Path),
         CsvOutputRecord csv => new CsvOutputStep(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputStep(parquet.Id, parquet.Path, parquet.Schema.Select(MapTo).ToArray()),

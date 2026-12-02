@@ -68,6 +68,7 @@ Blockly.common.defineBlocksWithJsonArray([
   { type: 'pipeline_validateRows', message0: 'Validate rows: %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_groupAggregate', message0: 'Group & aggregate rows', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Group rows and calculate Count, Sum, Min or Max.' },
   { type: 'pipeline_lookup', message0: 'Lookup from CSV %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Enrich rows from a bounded reference CSV.' },
+  { type: 'pipeline_join', message0: 'Join rows from %1', args0: [{ type: 'input_value', name: 'RIGHT_PATH', check: 'String' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Join the current rows to a bounded CSV or Parquet reference by typed keys.' },
   { type: 'pipeline_parquet', message0: 'Write Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_csvOutput', message0: 'Write CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
@@ -116,7 +117,7 @@ export const toolbox = {
   kind: 'categoryToolbox', contents: [
     { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Input', colour: '165', contents: ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
@@ -160,6 +161,8 @@ export function getBlockData(block: Blockly.Block): {
   hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
   groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; columns?: Mapping[];
   key?: string; lookupKey?: string; onMissing?: 'Fail' | 'Keep' | 'Skip'; delimiter?: string;
+  rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
+  joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
   managedInputPath?: string; managedInputName?: string; managedInputId?: string;
 } {
   const data = block.data ? JSON.parse(block.data) : {};
@@ -184,6 +187,7 @@ export function schemaBefore(block: Blockly.Block): Column[] {
       ];
     }
     if (cursor.type === 'pipeline_lookup') schema = [...schema, ...(getBlockData(cursor).columns ?? []).map((m: Mapping) => m.target)];
+    if (cursor.type === 'pipeline_join') schema = [...schema, ...(getBlockData(cursor).joinColumns ?? []).map(column => column.target)];
   }
   return schema;
 }
@@ -299,6 +303,23 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
           schema, key: String(data.key ?? ''), lookupKey: String(data.lookupKey ?? ''), columns,
           onMissing: data.onMissing === 'Keep' || data.onMissing === 'Skip' ? data.onMissing : 'Fail',
           delimiter: String(data.delimiter ?? ',') });
+        break;
+      }
+      case 'pipeline_join': {
+        const data = getBlockData(block);
+        const rightSchema = data.rightSchema ?? [];
+        const keys = data.keys ?? [];
+        const columns = data.joinColumns ?? [];
+        if (!rightSchema.length || !rightSchema.every(validColumn) || !keys.length || !columns.length ||
+            !columns.every(column => column && typeof column.source === 'string' && validColumn(column.target)))
+          throw new Error('Discover a join schema and select join keys and output columns.');
+        steps.push({ type: 'join', id: block.id, path: 'expression',
+          pathExpression: data.managedInputPath
+            ? { kind: 'literal', id: `${block.id}-managed-right-path`, value: String(data.managedInputPath) }
+            : compileText(block.getInputTargetBlock('RIGHT_PATH')),
+          format: data.format === 'parquet' ? 'parquet' : 'csv', rightSchema, keys, columns,
+          joinType: data.joinType === 'Inner' ? 'Inner' : 'Left', delimiter: String(data.delimiter ?? ','),
+          hasHeader: data.hasHeader !== false });
         break;
       }
       case 'pipeline_parquet': steps.push({ type: 'parquet', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')) }); break;
@@ -479,7 +500,7 @@ export function restoreEnvironmentBlocks(
 const knownBlockTypes = new Set<string>([
   'trigger_schedule', 'trigger_file', 'trigger_pipeline',
   'pipeline_csv', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate',
-  'pipeline_lookup', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
+  'pipeline_lookup', 'pipeline_join', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
   'pipeline_csvOutput', 'pipeline_excelOutput', 'pipeline_apiInput', 'pipeline_postgresInput',
   'predicate_compare', 'predicate_null', 'predicate_logic', 'predicate_not',
   'value_literal', 'value_concat', 'value_utc', 'value_environment', 'value_current_environment',
@@ -653,6 +674,11 @@ export function definitionToWorkspace(definition: Definition): Record<string, un
     else if (step.type === 'lookup') {
       block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
       block.data = JSON.stringify({ schema: step.schema, key: step.key, lookupKey: step.lookupKey, columns: step.columns, onMissing: step.onMissing, delimiter: step.delimiter });
+    }
+    else if (step.type === 'join') {
+      block.inputs = { RIGHT_PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-right-path`, value: step.path }) } };
+      block.data = JSON.stringify({ rightSchema: step.rightSchema, keys: step.keys, joinColumns: step.columns,
+        joinType: step.joinType, format: step.format, delimiter: step.delimiter, hasHeader: step.hasHeader });
     }
     else if (step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput') {
       block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };

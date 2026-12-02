@@ -18,6 +18,8 @@ type BlockDataChanges = {
   hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
   groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; key?: string; lookupKey?: string;
   columns?: Mapping[]; onMissing?: string; delimiter?: string;
+  rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
+  joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
   managedInputPath?: string; managedInputName?: string; managedInputId?: string;
 };
 
@@ -38,15 +40,15 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       onCheckedChange={checked => field('HEADER', checked ? 'TRUE' : 'FALSE')} />
   </VariableModeField>;
   function mapping(index: number, changes: Partial<Mapping>) { data({ mappings: mappings.map((m, i) => i === index ? { ...m, ...changes } : m) }); }
-  function selectInput(id: string) {
+  function selectInput(id: string, inputName = 'PATH') {
     if (!id) return;
     const selected = inputFiles.find(file => file.id === id);
     if (!selected) return;
     const extension = selected.name.slice(selected.name.lastIndexOf('.'));
     const value = `managed:${selected.pipelineId ?? 'shared'}:${selected.id}${extension}`;
-    const input = block.getInput('PATH');
+    const input = block.getInput(inputName);
     if (!input) return;
-    const current = block.getInputTargetBlock('PATH');
+    const current = block.getInputTargetBlock(inputName);
     if (current?.type === 'value_literal') current.setFieldValue(selected.name, 'VALUE');
     else {
       current?.dispose();
@@ -54,7 +56,10 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       literal.setFieldValue(selected.name, 'VALUE');
       if (input.connection && literal.outputConnection) input.connection.connect(literal.outputConnection);
     }
-    data({ managedInputPath: value, managedInputName: selected.name, managedInputId: selected.id });
+    data({ managedInputPath: value, managedInputName: selected.name, managedInputId: selected.id,
+      ...(block.type === 'pipeline_join' && inputName === 'RIGHT_PATH' ? {
+        format: extension.toLowerCase() === '.parquet' ? 'parquet' : 'csv', rightSchema: [], keys: [], joinColumns: [],
+      } : {}) });
   }
 
   return <section aria-label="Block properties">
@@ -282,6 +287,83 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         <label>When no match<Select value={String(configuration.onMissing ?? 'Fail')} onChange={event => data({ onMissing: event.target.value })}>
           <option value="Fail">Fail run</option><option value="Keep">Keep row with empty values</option><option value="Skip">Skip unmatched row</option>
         </Select></label>
+      </>;
+    })()}
+    {block.type === 'pipeline_join' && (() => {
+      const rightSchema = configuration.rightSchema ?? [];
+      const keys = configuration.keys ?? [];
+      const joinColumns = configuration.joinColumns ?? [];
+      const setKey = (index: number, changes: Partial<(typeof keys)[number]>) => data({
+        keys: keys.map((key, keyIndex) => keyIndex === index ? { ...key, ...changes } : key),
+      });
+      const setOutput = (index: number, source: string) => {
+        const sourceColumn = rightSchema.find(column => column.name === source);
+        if (!sourceColumn) return;
+        const current = joinColumns[index];
+        const target = { ...sourceColumn, name: current?.target.name || `right_${sourceColumn.name}`,
+          nullable: configuration.joinType !== 'Inner' || sourceColumn.nullable };
+        data({ joinColumns: joinColumns.map((column, columnIndex) => columnIndex === index ? { source, target } : column) });
+      };
+      return <>
+        <p className="muted">Key columns must have the same type. Null keys do not match, and duplicate right-side keys fail. The reference is limited to 50 MiB and 100,000 rows.</p>
+        <label>Right-side uploaded file<Select aria-label="Right-side join file" value={String(configuration.managedInputId ?? '')}
+          onChange={event => selectInput(event.target.value, 'RIGHT_PATH')}>
+          <option value="">Choose a CSV or Parquet file</option>
+          {inputFiles.filter(file => configuration.format === 'parquet' ? /\.parquet$/i.test(file.name) : /\.csv$/i.test(file.name)).map(file =>
+            <option key={file.id} value={file.id}>{file.name}{file.pipelineId ? ' · Pipeline file' : ' · Shared'}</option>)}
+        </Select></label>
+        <label>Right-side format<Select value={String(configuration.format ?? 'csv')} onChange={event => {
+          block.getInputTargetBlock('RIGHT_PATH')?.dispose();
+          data({ format: event.target.value as 'csv' | 'parquet', managedInputPath: '', managedInputName: '', managedInputId: '',
+            rightSchema: [], keys: [], joinColumns: [] });
+        }}>
+          <option value="csv">CSV</option><option value="parquet">Parquet</option>
+        </Select></label>
+        {configuration.format !== 'parquet' && <>
+          <label>Delimiter<Input maxLength={1} value={String(configuration.delimiter ?? ',')} onChange={event => data({ delimiter: event.target.value })} /></label>
+          <SwitchField label="Right-side header row" checked={configuration.hasHeader !== false} onCheckedChange={checked => data({ hasHeader: checked })} />
+        </>}
+        <IconButton icon="search" label="Discover right-side schema" onClick={onDiscover} />
+        <ColumnEditor columns={rightSchema} onChange={schema => data({ rightSchema: schema })} />
+        <label>Join type<Select value={String(configuration.joinType ?? 'Left')} onChange={event => {
+          const joinType = event.target.value as 'Inner' | 'Left';
+          data({ joinType, joinColumns: joinColumns.map(column => ({ ...column,
+            target: { ...column.target, nullable: joinType === 'Left' || rightSchema.find(item => item.name === column.source)?.nullable === true } })) });
+        }}>
+          <option value="Left">Left (keep unmatched left rows)</option><option value="Inner">Inner (matched rows only)</option>
+        </Select></label>
+        <fieldset><legend>Match keys</legend>
+          {keys.map((key, index) => <fieldset key={index}>
+            <legend>Key pair {index + 1}</legend>
+            <label>Left column<Select value={key.leftColumn} onChange={event => setKey(index, { leftColumn: event.target.value })}>
+              <option value="">Select left column</option>{inputSchema.map(column => <option key={column.name}>{column.name}</option>)}
+            </Select></label>
+            <label>Right column<Select value={key.rightColumn} onChange={event => setKey(index, { rightColumn: event.target.value })}>
+              <option value="">Select right column</option>{rightSchema.map(column => <option key={column.name}>{column.name}</option>)}
+            </Select></label>
+            <IconButton icon="trash" label={`Remove key pair ${index + 1}`} onClick={() => data({ keys: keys.filter((_, keyIndex) => keyIndex !== index) })} />
+          </fieldset>)}
+          <IconButton icon="add" label="Add join key pair" onClick={() => data({ keys: [...keys, {
+            leftColumn: inputSchema[0]?.name ?? '', rightColumn: rightSchema[0]?.name ?? '',
+          }] })} />
+        </fieldset>
+        <fieldset><legend>Right-side output columns</legend>
+          {joinColumns.map((column, index) => <fieldset key={index}>
+            <legend>Output {index + 1}</legend>
+            <label>Right column<Select value={column.source} onChange={event => setOutput(index, event.target.value)}>
+              <option value="">Select right column</option>{rightSchema.map(item => <option key={item.name}>{item.name}</option>)}
+            </Select></label>
+            <label>Output name<Input value={column.target.name} onChange={event => data({ joinColumns: joinColumns.map((item, itemIndex) =>
+              itemIndex === index ? { ...item, target: { ...item.target, name: event.target.value } } : item) })} /></label>
+            <IconButton icon="trash" label={`Remove join output ${index + 1}`} onClick={() => data({ joinColumns: joinColumns.filter((_, itemIndex) => itemIndex !== index) })} />
+          </fieldset>)}
+          <IconButton icon="add" label="Add right-side output column" onClick={() => {
+            const source = rightSchema[0];
+            if (!source) return;
+            data({ joinColumns: [...joinColumns, { source: source.name, target: { ...source,
+              name: `right_${source.name}`, nullable: configuration.joinType !== 'Inner' || source.nullable } }] });
+          }} />
+        </fieldset>
       </>;
     })()}
     {(block.type === 'predicate_compare' || block.type === 'predicate_null') && <label>Column<Input value={block.getFieldValue('COLUMN')} onChange={e => field('COLUMN', e.target.value)} /></label>}

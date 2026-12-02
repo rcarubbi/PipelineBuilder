@@ -77,6 +77,8 @@ public sealed class PipelineFilesTests
             new GroupAggregateRecord("aggregate", ["region"], [new("Sum", "sales", new("total", ColumnTypeRecord.Decimal, true))]),
             new LookupRecord("lookup", "reference.csv", [new("key", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)],
                 "region", "key", [new("name", new("display_name", ColumnTypeRecord.String, true))], "Keep"),
+            new JoinRecord("join", "accounts.parquet", "parquet", [new("account_id", ColumnTypeRecord.Int64)],
+                [new("id", "account_id")], [new("account_id", new("account_id", ColumnTypeRecord.Int64, true))]),
             new CsvOutputRecord("out", "result.csv")
         ]);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -85,10 +87,11 @@ public sealed class PipelineFilesTests
             ?? throw new AssertFailedException("Definition JSON deserialized to null.");
 
         restored.MapTo().Steps.Select(step => step.GetType()).ShouldBe([
-            typeof(CsvStep), typeof(GroupAggregateStep), typeof(LookupStep), typeof(CsvOutputStep)
+            typeof(CsvStep), typeof(GroupAggregateStep), typeof(LookupStep), typeof(JoinStep), typeof(CsvOutputStep)
         ]);
         restored.Steps[1].ShouldBeOfType<GroupAggregateRecord>().GroupBy.ShouldBe(["region"]);
         restored.Steps[2].ShouldBeOfType<LookupRecord>().OnMissing.ShouldBe("Keep");
+        restored.Steps[3].ShouldBeOfType<JoinRecord>().JoinType.ShouldBe("Left");
     }
 
     [TestMethod]
@@ -125,6 +128,100 @@ public sealed class PipelineFilesTests
         logs.ShouldContain(log => log.StepId == "csv" && log.Status == "Running" && log.FinishedAt == null);
         logs.ShouldAllBe(log => log.StartedAt != default);
     }
+
+    [TestMethod]
+    public async Task Execute_When_LeftJoinHasUnmatchedAndNullKeys_Then_PreservesLeftRowsWithNullEnrichment()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/trades.csv"),
+            "account,symbol,quantity\n7,ALPHA,10\n7,BETA,4\n,ALPHA,2\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"),
+            "account_id,ticker,region\n7,ALPHA,West\n7,BETA,East\n", _ct);
+
+        var result = await _sut.Execute(JoinDefinition("reference.csv", "csv", "left.csv", JoinType.Left),
+            _ => Task.FromResult(false), _ct);
+
+        result.RowsRead.ShouldBe(3);
+        result.RowsWritten.ShouldBe(3);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/left.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("account,symbol,quantity,region\n7,ALPHA,10,West\n7,BETA,4,East\n,ALPHA,2,\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_InnerJoinHasUnmatchedLeftRows_Then_OnlyWritesMatches()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/trades.csv"),
+            "account,symbol,quantity\n7,ALPHA,10\n7,BETA,4\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"),
+            "account_id,ticker,region\n7,ALPHA,West\n", _ct);
+
+        var result = await _sut.Execute(JoinDefinition("reference.csv", "csv", "inner.csv", JoinType.Inner),
+            _ => Task.FromResult(false), _ct);
+
+        result.RowsRead.ShouldBe(2);
+        result.RowsWritten.ShouldBe(1);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/inner.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("account,symbol,quantity,region\n7,ALPHA,10,West\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_JoinRightKeyIsDuplicated_Then_FailsWithoutPublishingOutput()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/trades.csv"), "account,symbol,quantity\n7,ALPHA,10\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"),
+            "account_id,ticker,region\n7,ALPHA,West\n7,ALPHA,East\n", _ct);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(
+            JoinDefinition("reference.csv", "csv", "duplicate.csv", JoinType.Left), _ => Task.FromResult(false), _ct));
+
+        error.Message.ShouldContain("Join reference key is duplicated");
+        error.BlockId.ShouldBe("join");
+        File.Exists(Path.Combine(_root, "output/duplicate.csv")).ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task Execute_When_JoinReferenceExceedsFileLimit_Then_FailsBeforeReadingIt()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/trades.csv"), "account,symbol,quantity\n7,ALPHA,10\n", _ct);
+        var oversizedReference = Path.Combine(_root, "input/large.csv");
+        await using (var stream = new FileStream(oversizedReference, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            stream.SetLength(50L * 1024 * 1024 + 1);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(
+            JoinDefinition("large.csv", "csv", "too-large.csv", JoinType.Left), _ => Task.FromResult(false), _ct));
+
+        error.Message.ShouldBe("Join reference exceeds the 50 MiB file limit.");
+        error.BlockId.ShouldBe("join");
+        File.Exists(Path.Combine(_root, "output/too-large.csv")).ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task Execute_When_RightReferenceIsParquet_Then_JoinsTypedKeys()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/trades.csv"), "account,symbol,quantity\n7,ALPHA,10\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"), "account_id,ticker,region\n7,ALPHA,West\n", _ct);
+        var rightAsParquet = new DefinitionRecord(1, [
+            new CsvRecord("source", "reference.csv", [new("account_id", ColumnTypeRecord.Int64), new("ticker", ColumnTypeRecord.String), new("region", ColumnTypeRecord.String)]),
+            new ParquetRecord("output", "reference.parquet")
+        ]);
+        await _sut.Execute(rightAsParquet, _ => Task.FromResult(false), _ct);
+        File.Copy(Path.Combine(_root, "output/reference.parquet"), Path.Combine(_root, "input/reference.parquet"));
+
+        var result = await _sut.Execute(JoinDefinition("reference.parquet", "parquet", "parquet-join.csv", JoinType.Inner),
+            _ => Task.FromResult(false), _ct);
+
+        result.RowsWritten.ShouldBe(1);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/parquet-join.csv"), _ct)).Replace("\r\n", "\n")
+            .ShouldBe("account,symbol,quantity,region\n7,ALPHA,10,West\n");
+    }
+
+    private static DefinitionRecord JoinDefinition(string rightPath, string format, string outputPath, JoinType type) => new(1, [
+        new CsvRecord("trades", "trades.csv", [new("account", ColumnTypeRecord.Int64, true), new("symbol", ColumnTypeRecord.String), new("quantity", ColumnTypeRecord.Int64)]),
+        new JoinRecord("join", rightPath, format,
+            [new("account_id", ColumnTypeRecord.Int64), new("ticker", ColumnTypeRecord.String), new("region", ColumnTypeRecord.String)],
+            [new("account", "account_id"), new("symbol", "ticker")],
+            [new("region", new("region", ColumnTypeRecord.String, type == JoinType.Left))], type.ToString()),
+        new CsvOutputRecord("out", outputPath)
+    ]);
 
     [TestMethod]
     public async Task Execute_When_InvalidRowsAreSkipped_Then_SeparatesRejectedFromFilteredCounts()

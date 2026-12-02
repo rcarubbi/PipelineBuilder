@@ -35,6 +35,31 @@ public sealed class DesignerQueriesTests
     }
     private void CreateSut() => _sut = new(_db);
 
+    [TestMethod]
+    public async Task GetPipeline_When_DocumentContainsJoin_Then_PreservesEnvironmentAndCanStartRun()
+    {
+        var pipelineId = Guid.NewGuid();
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("input", "trades.csv", [new("account", ColumnTypeRecord.Int64)]),
+            new JoinRecord("join", "accounts.csv", "csv",
+                [new("account_id", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+                [new("account", "account_id")],
+                [new("region", new("region", ColumnTypeRecord.String, true))]),
+            new CsvOutputRecord("output", "joined.csv")
+        ]);
+        var document = new DocumentRecord("Join persistence", definition, JsonSerializer.SerializeToElement(new { }),
+            new() { ["development"] = new() });
+        var repository = new PipelineRepository(_db);
+        await repository.Save(pipelineId, 0, document, _ct);
+
+        var loaded = (await _sut.GetPipeline(pipelineId, _ct))!;
+        loaded.Document.Environments.Keys.ShouldBe(["development"]);
+        loaded.Document.Definition.Steps.OfType<JoinRecord>().ShouldHaveSingleItem();
+
+        var snapshot = RunSnapshotFactory.Create(loaded, "development", RunTriggers.Manual);
+        snapshot.IsError.ShouldBeFalse();
+    }
+
     [TestCleanup]
     public async Task Cleanup()
     {

@@ -159,6 +159,22 @@ public static partial class RunSnapshotFactory
                         Schema = lookup.Schema.Select(ResolveColumn).ToArray(),
                         Columns = lookup.Columns.Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
                     },
+                    JoinRecord join => join with
+                    {
+                        Path = join.PathExpression is null ? Resolve(join.Path) : Evaluate(join.PathExpression, 0),
+                        PathExpression = null,
+                        RightSchema = join.RightSchema.Select(ResolveColumn).ToArray(),
+                        Keys = join.Keys.Select(key => key with
+                        {
+                            LeftColumn = Resolve(key.LeftColumn),
+                            RightColumn = Resolve(key.RightColumn)
+                        }).ToArray(),
+                        Columns = join.Columns.Select(column => column with
+                        {
+                            Source = Resolve(column.Source),
+                            Target = ResolveColumn(column.Target)
+                        }).ToArray()
+                    },
                     ApiInputRecord api => api with
                     {
                         Url = Resolve(api.Url), Method = Resolve(api.Method), Format = Resolve(api.Format),

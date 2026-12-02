@@ -39,6 +39,29 @@ public sealed class StartRunCommandTests
     }
 
     [TestMethod]
+    public async Task Handle_When_DevelopmentEnvironmentContainsEmptyUnusedVariable_Then_QueuesRun()
+    {
+        _pipeline = _pipeline with
+        {
+            Document = _pipeline.Document with
+            {
+                Definition = new DefinitionRecord(1, [
+                    new CsvRecord("csv", "trades.csv", [new("account", ColumnTypeRecord.Int64)]),
+                    new ParquetRecord("out", "result.parquet")
+                ]),
+                Environments = new() { ["development"] = new() { ["name"] = "" } }
+            }
+        };
+        _queries.Setup(queries => queries.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
+
+        var result = await _sut.Handle(new(_pipeline.Id, 2, "development"), _ct);
+
+        result.IsError.ShouldBeFalse();
+        _repository.Verify(repository => repository.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(snapshot =>
+            snapshot.Environment == "development" && snapshot.Variables["name"] == ""), _ct), Times.Once);
+    }
+
+    [TestMethod]
     public async Task Handle_When_TriggeredByIsProvided_Then_StoresActorOnQueuedSnapshot()
     {
         const string actor = "operator@example.test";
@@ -90,6 +113,34 @@ public sealed class StartRunCommandTests
             ((ParquetRecord)s.Definition.Steps[1]).Path.StartsWith("export-") &&
             ((ParquetRecord)s.Definition.Steps[1]).Path.Length == 15 &&
             ((ParquetRecord)s.Definition.Steps[1]).PathExpression == null), _ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_When_JoinPathUsesEnvironmentExpression_Then_ResolvesReferencePathInSnapshot()
+    {
+        var definition = new DefinitionRecord(1, [
+            new CsvRecord("csv", "${INPUT}", [new("account", ColumnTypeRecord.Int64)]),
+            new JoinRecord("join", "expression", "csv", [new("account_id", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+                [new("account", "account_id")], [new("region", new("region", ColumnTypeRecord.String, true))],
+                PathExpression: new TextEnvironmentRecord("join-path", "REFERENCE")),
+            new CsvOutputRecord("out", "${OUTPUT}")
+        ]);
+        _pipeline = _pipeline with
+        {
+            Document = _pipeline.Document with
+            {
+                Definition = definition,
+                Environments = new() { ["test"] = new() { ["INPUT"] = "trades.csv", ["REFERENCE"] = "accounts.csv", ["OUTPUT"] = "joined.csv" } }
+            }
+        };
+        _queries.Setup(queries => queries.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
+
+        var result = await _sut.Handle(new(_pipeline.Id, 2, "test"), _ct);
+
+        result.IsError.ShouldBeFalse();
+        _repository.Verify(repository => repository.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(snapshot =>
+            ((JoinRecord)snapshot.Definition.Steps[1]).Path == "accounts.csv" &&
+            ((JoinRecord)snapshot.Definition.Steps[1]).PathExpression == null), _ct), Times.Once);
     }
 
     [TestMethod]

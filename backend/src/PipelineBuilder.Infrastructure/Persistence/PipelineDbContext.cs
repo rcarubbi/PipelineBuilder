@@ -285,7 +285,7 @@ internal static class StoredJson
             type.ValueKind != JsonValueKind.String)
             return false;
         return type.GetString() is "csv" or "map" or "filter" or "validateRows" or "groupAggregate" or
-            "lookup" or "parquet" or "csvOutput" or "parquetInput" or "excelInput" or "excelOutput" or
+            "lookup" or "join" or "parquet" or "csvOutput" or "parquetInput" or "excelInput" or "excelOutput" or
             "apiInput" or "postgresInput";
     }
 

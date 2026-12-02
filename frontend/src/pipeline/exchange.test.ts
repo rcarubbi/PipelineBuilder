@@ -139,6 +139,23 @@ it('rebuilds Blockly and default variables from a definition-only file', () => {
   } finally { workspace.dispose(); }
 });
 
+it('preserves environments attached to a bare definition import', () => {
+  const definition = structuredClone(saved.document.definition);
+  const imported = parseImport(JSON.stringify({
+    ...definition,
+    environments: { development: { name: '' } },
+  }), 'join-example.json');
+
+  expect(imported.environments).toEqual({ development: { name: '' } });
+});
+
+it('rejects malformed environment values on a bare definition import', () => {
+  const definition = structuredClone(saved.document.definition);
+
+  expect(() => parseImport(JSON.stringify({ ...definition, environments: { development: { name: 7 } } }), 'invalid.json'))
+    .toThrow('Each environment must contain named variables with text values.');
+});
+
 it('rejects an exported workspace that disagrees with its executable definition', () => {
   const workspace = new Blockly.Workspace();
   Blockly.serialization.workspaces.load(saved.document.workspace, workspace);

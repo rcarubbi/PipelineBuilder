@@ -147,6 +147,48 @@ describe('pipeline workspace', () => {
     } finally { restored.dispose(); }
   });
 
+  it('compiles and restores a typed composite-key join', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_csv');
+    input.data = JSON.stringify({ schema: [
+      { name: 'account', type: 'int64', nullable: false }, { name: 'symbol', type: 'string', nullable: false },
+    ] });
+    const sourcePath = workspace.newBlock('value_literal');
+    sourcePath.setFieldValue('trades.csv', 'VALUE');
+    input.getInput('PATH')!.connection!.connect(sourcePath.outputConnection!);
+
+    const join = workspace.newBlock('pipeline_join');
+    join.data = JSON.stringify({
+      rightSchema: [
+        { name: 'account_id', type: 'int64', nullable: false }, { name: 'ticker', type: 'string', nullable: false },
+        { name: 'region', type: 'string', nullable: false },
+      ],
+      keys: [{ leftColumn: 'account', rightColumn: 'account_id' }, { leftColumn: 'symbol', rightColumn: 'ticker' }],
+      joinColumns: [{ source: 'region', target: { name: 'region', type: 'string', nullable: true } }],
+      joinType: 'Left', format: 'csv', delimiter: ',', hasHeader: true,
+      managedInputPath: 'managed:shared:reference.csv',
+    });
+    input.nextConnection!.connect(join.previousConnection!);
+
+    const output = workspace.newBlock('pipeline_csvOutput');
+    const outputPath = workspace.newBlock('value_literal');
+    outputPath.setFieldValue('enriched.csv', 'VALUE');
+    output.getInput('PATH')!.connection!.connect(outputPath.outputConnection!);
+    join.nextConnection!.connect(output.previousConnection!);
+
+    const compiled = compileWorkspace(workspace);
+    expect(compiled.steps[1]).toMatchObject({
+      type: 'join', format: 'csv', joinType: 'Left',
+      keys: [{ leftColumn: 'account', rightColumn: 'account_id' }, { leftColumn: 'symbol', rightColumn: 'ticker' }],
+    });
+    expect(inferSchemas(compiled)[1].output.map(column => column.name)).toEqual(['account', 'symbol', 'region']);
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(compiled), restored);
+      expect(compileWorkspace(restored)).toEqual(compiled);
+    } finally { restored.dispose(); }
+  });
+
   it.each(pipelineTemplates)('round-trips the $name starter template as Blockly blocks', template => {
     workspace.clear();
     Blockly.serialization.workspaces.load(definitionToWorkspace(template.definition), workspace);

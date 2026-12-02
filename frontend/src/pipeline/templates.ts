@@ -99,4 +99,26 @@ export const pipelineTemplates: PipelineTemplate[] = [
       { type: 'csvOutput', id: 'api-summary', path: 'api_open_orders_by_territory.csv', delimiter: ',', hasHeader: true },
     ] },
   },
+  {
+    id: 'api-orders-territory-join',
+    name: 'API orders enriched with territories (join)',
+    description: 'Keep open API orders and enrich them with territory names from the sample CSV using a left join.',
+    source: 'Sample API + CSV join',
+    definition: { formatVersion: 1, steps: [
+      { type: 'apiInput', id: 'orders-api', url: 'http://sample-api:8081/orders', schema: [
+        { name: 'order_id', type: 'int64', nullable: false },
+        { name: 'territory_code', type: 'string', nullable: false },
+        { name: 'status', type: 'string', nullable: false },
+        { name: 'amount', type: 'decimal', nullable: false, precision: 12, scale: 2 },
+      ], dataPath: 'orders', method: 'GET', format: 'json', authentication: 'none', useLinkHeader: false },
+      { type: 'filter', id: 'open-orders', criteria: { kind: 'compare', column: 'status', operator: 'equal', value: 'open' } },
+      { type: 'join', id: 'territory-join', path: 'territories.csv', format: 'csv', rightSchema: [
+        { name: 'territory_code', type: 'string', nullable: false },
+        { name: 'territory_name', type: 'string', nullable: false },
+      ], keys: [{ leftColumn: 'territory_code', rightColumn: 'territory_code' }], columns: [
+        { source: 'territory_name', target: { name: 'territory_name', type: 'string', nullable: true } },
+      ], joinType: 'Left', delimiter: ',', hasHeader: true },
+      { type: 'csvOutput', id: 'orders-csv', path: 'api_open_orders_with_territories.csv', delimiter: ',', hasHeader: true },
+    ] },
+  },
 ];

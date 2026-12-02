@@ -148,6 +148,44 @@ public sealed class PipelineValidationTests
     }
 
     [TestMethod]
+    public void Analyze_When_CompositeLeftJoinIsValid_Then_AppendsNullableReferenceColumns()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "trades.csv", [new("account", ColumnType.Int64), new("symbol", ColumnType.String)]),
+            new JoinStep("join", "accounts.parquet", "parquet",
+                [new("account_id", ColumnType.Int64), new("ticker", ColumnType.String), new("region", ColumnType.String)],
+                [new("account", "account_id"), new("symbol", "ticker")],
+                [new("region", new("region", ColumnType.String, true))]),
+            new CsvOutputStep("out", "enriched.csv")
+        ]);
+
+        var result = PipelineValidation.Analyze(_sut);
+
+        result.Issues.ShouldBeEmpty();
+        result.Schemas[1].Output.ShouldBe([
+            new Column("account", ColumnType.Int64), new Column("symbol", ColumnType.String), new Column("region", ColumnType.String, true)
+        ]);
+    }
+
+    [TestMethod]
+    public void Analyze_When_JoinHasDuplicateKeyOrOutputCollision_Then_RejectsDefinition()
+    {
+        _sut = new(1, [
+            new CsvStep("csv", "trades.csv", [new("account", ColumnType.Int64)]),
+            new JoinStep("join", "accounts.csv", "csv", [new("account_id", ColumnType.String), new("region", ColumnType.String)],
+                [new("account", "account_id"), new("account", "account_id")],
+                [new("region", new("account", ColumnType.String, true))]),
+            new CsvOutputStep("out", "enriched.csv")
+        ]);
+
+        var issues = PipelineValidation.Analyze(_sut).Issues;
+
+        issues.ShouldContain(issue => issue.BlockId == "join" && issue.Message.Contains("same column type"));
+        issues.ShouldContain(issue => issue.BlockId == "join" && issue.Message.Contains("unique on each side"));
+        issues.ShouldContain(issue => issue.BlockId == "join" && issue.Message.Contains("duplicates an existing column"));
+    }
+
+    [TestMethod]
     public void Analyze_When_ApiInputUsesServerSecretReference_Then_AcceptsApiSource()
     {
         var pipeline = new PipelineDefinition(1, [

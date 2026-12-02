@@ -78,3 +78,26 @@ it('configures PostgreSQL connection fields and SQL through variable modes', asy
     expect(discover).toHaveBeenCalledOnce();
   } finally { workspace.dispose(); }
 });
+
+it('updates right-side output nullability when switching join types', async () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const block = workspace.newBlock('pipeline_join');
+    block.data = JSON.stringify({
+      rightSchema: [{ name: 'region', type: 'string', nullable: false }],
+      keys: [{ leftColumn: 'account', rightColumn: 'account_id' }],
+      joinColumns: [{ source: 'region', target: { name: 'region', type: 'string', nullable: true } }],
+      joinType: 'Left', format: 'csv', delimiter: ',', hasHeader: true,
+    });
+    const { rerender } = render(<BlockProperties block={block} inputSchema={[{ name: 'account', type: 'int64', nullable: false }]}
+      onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText('Join type'), { target: { value: 'Inner' } });
+    rerender(<BlockProperties block={block} inputSchema={[{ name: 'account', type: 'int64', nullable: false }]}
+      onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(JSON.parse(block.data!)).toMatchObject({
+      joinType: 'Inner', joinColumns: [{ target: { nullable: false } }],
+    });
+  } finally { workspace.dispose(); }
+});

@@ -151,7 +151,13 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             {
                 var step = pipeline.Steps[i];
                 activeBlock = step.Id;
-                if (step is LookupStep lookup)
+                if (step is JoinStep join)
+                {
+                    await stepLogs.Start(step, ct);
+                    var reference = await LoadJoin(join, paths.Input(join.Path), isCancelled, ct);
+                    rows = ApplyJoin(rows, join, reference, isCancelled, ct);
+                }
+                else if (step is LookupStep lookup)
                 {
                     await stepLogs.Start(step, ct);
                     var reference = await LoadLookup(lookup, paths.Input(lookup.Path), ct);
@@ -336,8 +342,97 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         public object?[] Values { get; } = values;
     }
     private sealed record LookupIndex(Dictionary<object, Dictionary<string, object?>> Rows);
+    private sealed record JoinIndex(Dictionary<string, object?[]> Rows);
     private const long MaxLookupBytes = 50 * 1024 * 1024;
     private const int MaxLookupRows = 100_000;
+    private const long MaxJoinReferenceBytes = 50 * 1024 * 1024;
+    private const long MaxJoinIndexBytes = 50 * 1024 * 1024;
+    private const int MaxJoinRows = 100_000;
+
+    private async Task<JoinIndex> LoadJoin(JoinStep join, string path,
+        Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
+    {
+        if (new FileInfo(path).Length > MaxJoinReferenceBytes)
+            throw new PipelineDataException("Join reference exceeds the 50 MiB file limit.", join.Id);
+        if (join.Format == "parquet") await ValidateParquetJoinSize(path, join.Id, ct);
+
+        PipelineStep referenceInput = join.Format == "csv"
+            ? new CsvStep(join.Id, path, join.RightSchema, join.Delimiter, join.HasHeader)
+            : new ParquetInputStep(join.Id, path, join.RightSchema);
+        var rightKeyColumns = join.Keys.Select(key => key.RightColumn).ToArray();
+        Dictionary<string, object?[]> index = new(StringComparer.Ordinal);
+        long indexBytes = 0;
+        var rowNumber = 0;
+        await foreach (var row in PipelineInputReader.Read(referenceInput, path, apiClient, postgresResilience, ct))
+        {
+            rowNumber++;
+            if (rowNumber % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            if (rowNumber > MaxJoinRows)
+                throw new PipelineDataException($"Join reference exceeds the {MaxJoinRows} row limit.", join.Id);
+            var key = CreateJoinKey(row, rightKeyColumns);
+            if (key is null) continue;
+
+            var values = join.Columns.Select(column => row[column.Source]).ToArray();
+            indexBytes += Encoding.Unicode.GetByteCount(key) + 128L + values.Length * 16L +
+                values.Sum(value => (long)Encoding.Unicode.GetByteCount(ValueConversion.Format(value) ?? ""));
+            if (indexBytes > MaxJoinIndexBytes)
+                throw new PipelineDataException("Join reference index exceeds the 50 MiB memory budget.", join.Id);
+            if (!index.TryAdd(key, values))
+                throw new PipelineDataException($"Join reference key is duplicated at row {rowNumber}.", join.Id);
+        }
+        return new(index);
+    }
+
+    private static async Task ValidateParquetJoinSize(string path, string blockId, CancellationToken ct)
+    {
+        await using var reader = await ParquetReader.CreateAsync(path, cancellationToken: ct);
+        var metadata = reader.Metadata ?? throw new PipelineDataException("Parquet join reference metadata is missing.", blockId);
+        if (metadata.NumRows > MaxJoinRows ||
+            metadata.RowGroups.Aggregate(0L, (total, group) => checked(total + group.TotalByteSize)) > MaxJoinIndexBytes)
+            throw new PipelineDataException("Parquet join reference exceeds the row or decoded-size limit.", blockId);
+    }
+
+    private static async IAsyncEnumerable<PipelineRow> ApplyJoin(IAsyncEnumerable<PipelineRow> rows, JoinStep step,
+        JoinIndex index, Func<CancellationToken, Task<bool>> isCancelled,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var leftKeyColumns = step.Keys.Select(key => key.LeftColumn).ToArray();
+        long processed = 0;
+        await foreach (var entry in rows)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            var key = CreateJoinKey(entry.Values, leftKeyColumns);
+            if (key is null || !index.Rows.TryGetValue(key, out var reference))
+            {
+                if (step.Type == JoinType.Inner) continue;
+                reference = [];
+            }
+
+            var result = new Dictionary<string, object?>(entry.Values, StringComparer.Ordinal);
+            for (var i = 0; i < step.Columns.Length; i++)
+            {
+                var mapping = step.Columns[i];
+                var value = reference.Length == 0 ? null : reference[i];
+                result[mapping.Target.Name] = ConvertValue(ValueConversion.Format(value), mapping.Target, null,
+                    entry.RecordNumber, step.Id);
+            }
+            yield return new(result, entry.RecordNumber);
+        }
+    }
+
+    private static string? CreateJoinKey(IReadOnlyDictionary<string, object?> row, string[] columns)
+    {
+        StringBuilder builder = new();
+        foreach (var column in columns)
+        {
+            var value = row[column];
+            if (value is null) return null;
+            var formatted = ValueConversion.Format(value) ?? "";
+            builder.Append(formatted.Length).Append(':').Append(formatted);
+        }
+        return builder.ToString();
+    }
 
     private static async IAsyncEnumerable<PipelineRow> ApplyRowTransform(IAsyncEnumerable<PipelineRow> rows, PipelineStep step,
         Column[] schema, RunState state, Func<CancellationToken, Task<bool>> isCancelled,

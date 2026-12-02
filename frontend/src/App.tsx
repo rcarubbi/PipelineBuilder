@@ -32,7 +32,8 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       restoreEnvironmentBlocks(initialPipeline.document.workspace, initialPipeline.document.environments),
       initialPipeline.document.triggers,
     )
-      : initialDraft ? definitionToWorkspace(initialDraft.definition) : undefined);
+      : initialDraft ? definitionToWorkspace(initialDraft.definition) : pipelineId ? undefined
+        : { blocks: { languageVersion: 0, blocks: [] } });
   const [loading, setLoading] = useState(!!pipelineId && !initialPipeline);
   const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? {})[0] ?? 'development');
   const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>({});
@@ -57,6 +58,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const [leaveUrl, setLeaveUrl] = useState<string | null>(null);
   const [deletingBlock, setDeletingBlock] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
+  const savedEnvironments = useRef(JSON.stringify(initialPipeline?.document.environments ?? {}));
 
   const refresh = useCallback(() => {
     setChangeNumber(n => n + 1);
@@ -115,6 +117,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     api.load(pipelineId).then(result => {
       if (disposed) return;
       setName(result.document.name); setRevision(result.revision);
+      savedEnvironments.current = JSON.stringify(result.document.environments);
       setEnvironment(Object.keys(result.document.environments)[0] ?? 'development');
         setInitialWorkspace(restoreTriggerBlocks(
           restoreEnvironmentBlocks(result.document.workspace, result.document.environments), result.document.triggers,
@@ -162,11 +165,13 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   async function save() {
     const workspace = editor.current!.workspace();
     const workspaceState = Blockly.serialization.workspaces.save(workspace);
-    const environments = compileEnvironments(workspace);
+    const environments = pipelineEnvironments(workspace, environment);
     const currentSignature = JSON.stringify({ name, workspace: workspaceState });
-    if (revision > 0 && currentSignature === savedSignature.current) return { id, revision };
+    if (revision > 0 && currentSignature === savedSignature.current &&
+        JSON.stringify(environments) === savedEnvironments.current) return { id, revision };
     const result = await api.save(id, revision, { name, definition: compileWorkspace(workspace), workspace: workspaceState, environments, triggers: compileTriggers(workspace) });
     savedSignature.current = currentSignature;
+    savedEnvironments.current = JSON.stringify(environments);
     setRevision(result.revision); setChangeNumber(n => n + 1);
     history.replaceState(null, '', `?page=designer&pipeline=${id}`);
     setMessage(`Saved revision ${result.revision}.`);
@@ -179,7 +184,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       name,
       definition: compileWorkspace(workspace),
       workspace: Blockly.serialization.workspaces.save(workspace),
-      environments: compileEnvironments(workspace),
+      environments: pipelineEnvironments(workspace, environment),
       triggers: compileTriggers(workspace),
     };
   }
@@ -198,7 +203,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   }
 
   async function discover() {
-    if (!selected || !['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput', 'pipeline_lookup'].includes(selected.type)) return;
+    if (!selected || !['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput', 'pipeline_lookup', 'pipeline_join'].includes(selected.type)) return;
     if (selected.type === 'pipeline_postgresInput') {
       const configuration = getBlockData(selected);
       const postgres = configuration.postgres ?? {};
@@ -235,14 +240,25 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       setMessage('Sampled API response. Review and save the proposed schema.');
       return;
     }
-    const path = selected.getInputTargetBlock('PATH');
-    const selectedPath = getBlockData(selected).managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
+    const data = getBlockData(selected);
+    const path = selected.getInputTargetBlock(selected.type === 'pipeline_join' ? 'RIGHT_PATH' : 'PATH');
+    const selectedPath = data.managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
     if (!selectedPath) throw new Error('Choose an uploaded input file first.');
-    const format = selected.type === 'pipeline_csv' || selected.type === 'pipeline_lookup' ? 'csv' : selected.type === 'pipeline_parquetInput' ? 'parquet' : 'excel';
-    const delimiter = selected.type === 'pipeline_lookup' ? String(getBlockData(selected).delimiter ?? ',') : selected.type === 'pipeline_csv' ? selected.getFieldValue('DELIMITER') : ',';
-    const result = await api.discover(selectedPath, delimiter, selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE', format, selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
-    selected.data = JSON.stringify(selected.type === 'pipeline_lookup' ? { ...getBlockData(selected), schema: result.schema } : { schema: result.schema }); refresh();
-    setMessage(format === 'parquet' ? 'Loaded Parquet metadata. Review and save the proposed schema.' : `Sampled up to ${result.sampleLimit} records. Review and save the proposed schema.`);
+    const format = selected.type === 'pipeline_csv' || selected.type === 'pipeline_lookup' ? 'csv'
+      : selected.type === 'pipeline_join' ? String(data.format ?? 'csv')
+        : selected.type === 'pipeline_parquetInput' ? 'parquet' : 'excel';
+    const delimiter = selected.type === 'pipeline_lookup' || selected.type === 'pipeline_join'
+      ? String(data.delimiter ?? ',') : selected.type === 'pipeline_csv' ? selected.getFieldValue('DELIMITER') : ',';
+    const hasHeader = selected.type === 'pipeline_join' ? data.hasHeader !== false
+      : selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE';
+    const result = await api.discover(selectedPath, delimiter, hasHeader, format,
+      selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
+    selected.data = JSON.stringify(selected.type === 'pipeline_lookup'
+      ? { ...data, schema: result.schema }
+      : selected.type === 'pipeline_join' ? { ...data, rightSchema: result.schema }
+        : { schema: result.schema });
+    refresh();
+    setMessage(format === 'parquet' ? 'Loaded Parquet metadata. Review the reference columns.' : `Sampled up to ${result.sampleLimit} records. Review the reference columns.`);
   }
 
   function moveSelected(direction: -1 | 1) {
@@ -409,4 +425,10 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       <ConfirmDialog open={!!deletingBlock} title="Remove step?" description="This step will be removed from the pipeline." confirmLabel="Remove step" onCancel={() => setDeletingBlock(null)} onConfirm={() => { if (!deletingBlock) return; editor.current?.workspace().getBlockById(deletingBlock)?.dispose(true); setDeletingBlock(null); setSelectedId(null); refresh(); }} />
     </main>
   </>;
+}
+
+function pipelineEnvironments(workspace: Blockly.Workspace, fallback: string): Record<string, Record<string, string>> {
+  const environments = compileEnvironments(workspace);
+  if (Object.keys(environments).length === 0) environments[fallback] = {};
+  return environments;
 }

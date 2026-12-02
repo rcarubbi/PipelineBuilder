@@ -5,6 +5,8 @@ export interface Column {
   typeVariable?: string; nullableVariable?: string; precisionVariable?: string; scaleVariable?: string;
 }
 export interface Mapping { source: string; target: Column; format?: string | null }
+export interface JoinKey { leftColumn: string; rightColumn: string }
+export interface JoinColumn { source: string; target: Column }
 export type AggregateOperation = 'Count' | 'Sum' | 'Min' | 'Max';
 export interface Aggregation { operation: AggregateOperation; source?: string; target: Column }
 export type ComparisonOperator = 'equal' | 'notEqual' | 'greater' | 'greaterOrEqual' | 'less' | 'lessOrEqual';
@@ -28,6 +30,7 @@ export type Step =
   | { type: 'validateRows'; id: string; rules: { name: string; criteria: Predicate }[]; onInvalid: 'Fail' | 'Skip' }
   | { type: 'groupAggregate'; id: string; groupBy: string[]; aggregations: Aggregation[]; maxGroups: number }
   | { type: 'lookup'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; key: string; lookupKey: string; columns: Mapping[]; onMissing: 'Fail' | 'Keep' | 'Skip'; delimiter: string }
+  | { type: 'join'; id: string; path: string; pathExpression?: TextExpression; format: 'csv' | 'parquet'; rightSchema: Column[]; keys: JoinKey[]; columns: JoinColumn[]; joinType: 'Inner' | 'Left'; delimiter: string; hasHeader: boolean }
   | { type: 'parquet'; id: string; path: string; pathExpression?: TextExpression }
   | { type: 'csvOutput'; id: string; path: string; pathExpression?: TextExpression; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { type: 'excelOutput'; id: string; path: string; pathExpression?: TextExpression; sheet: string; hasHeader: boolean; hasHeaderVariable?: string };
@@ -80,6 +83,7 @@ export function inferSchemas(definition: Definition): Analysis['schemas'] {
       ...step.aggregations.map(aggregation => aggregation.target),
     ];
     if (step.type === 'lookup') current = [...current, ...step.columns.map(mapping => mapping.target)];
+    if (step.type === 'join') current = [...current, ...step.columns.map(column => column.target)];
     if (step.type === 'validateRows') { /* validation preserves schema */ }
     return { blockId: step.id, input, output: step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput' ? [] : current };
   });

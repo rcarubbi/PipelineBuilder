@@ -27,6 +27,11 @@ public enum LookupMissingAction { Fail, Keep, Skip }
 public sealed record LookupMapping(string Source, Column Target);
 public sealed record LookupStep(string Id, string Path, Column[] Schema, string Key, string LookupKey, LookupMapping[] Columns,
     LookupMissingAction OnMissing = LookupMissingAction.Fail, string Delimiter = ",") : PipelineStep(Id);
+public enum JoinType { Inner, Left }
+public sealed record JoinKeyPair(string LeftColumn, string RightColumn);
+public sealed record JoinColumnMapping(string Source, Column Target);
+public sealed record JoinStep(string Id, string Path, string Format, Column[] RightSchema, JoinKeyPair[] Keys,
+    JoinColumnMapping[] Columns, JoinType Type = JoinType.Left, string Delimiter = ",", bool HasHeader = true) : PipelineStep(Id);
 public sealed record ParquetStep(string Id, string Path) : PipelineStep(Id);
 public sealed record CsvOutputStep(string Id, string Path, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
 public sealed record ExcelOutputStep(string Id, string Path, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
@@ -157,6 +162,68 @@ public static class PipelineValidation
                     }
                     if (lookup.Columns is not { Length: > 0 }) issues.Add(new(step.Id, "Select at least one lookup output column."));
                     current = [..current, ..(lookup.Columns ?? []).Where(m => m is not null).Select(m => m.Target)];
+                    break;
+                }
+                case JoinStep join:
+                {
+                    if (index == 0 || index == definition.Steps.Length - 1 || string.IsNullOrWhiteSpace(join.Path))
+                        issues.Add(new(step.Id, "Join requires an input path and must be between the main input and output."));
+                    if (join.Format is not ("csv" or "parquet"))
+                        issues.Add(new(step.Id, "Join reference format must be CSV or Parquet."));
+                    if (join.Format == "csv" && (join.Delimiter is null || join.Delimiter.Length != 1 || join.Delimiter is "\r" or "\n" or "\""))
+                        issues.Add(new(step.Id, "Choose one valid join CSV delimiter."));
+                    if (join.RightSchema is not { Length: >= 1 and <= 200 } ||
+                        join.RightSchema.Any(column => column is null || string.IsNullOrWhiteSpace(column.Name)) ||
+                        join.RightSchema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != join.RightSchema.Length)
+                        issues.Add(new(step.Id, "Join reference schema needs 1 to 200 uniquely named columns."));
+                    else
+                        foreach (var column in join.RightSchema)
+                        {
+                            if (!Enum.IsDefined(column.Type)) issues.Add(new(step.Id, $"Unknown join reference column type for '{column.Name}'."));
+                            if (column.Type == ColumnType.Decimal && (column.Precision is < 1 or > 28 ||
+                                column.Scale < 0 || column.Scale > column.Precision))
+                                issues.Add(new(step.Id, $"Invalid decimal precision or scale for join reference column '{column.Name}'."));
+                        }
+                    if (!Enum.IsDefined(join.Type)) issues.Add(new(step.Id, "Choose an Inner or Left join."));
+                    var leftKeys = new HashSet<string>(StringComparer.Ordinal);
+                    var rightKeys = new HashSet<string>(StringComparer.Ordinal);
+                    if (join.Keys is not { Length: >= 1 and <= 200 })
+                        issues.Add(new(step.Id, "Choose at least one pair of join keys."));
+                    foreach (var key in join.Keys ?? [])
+                    {
+                        if (key is null || string.IsNullOrWhiteSpace(key.LeftColumn) || string.IsNullOrWhiteSpace(key.RightColumn) ||
+                            !leftKeys.Add(key.LeftColumn) || !rightKeys.Add(key.RightColumn))
+                        {
+                            issues.Add(new(step.Id, "Join key columns must be present and unique on each side."));
+                            continue;
+                        }
+                        var leftColumn = current.FirstOrDefault(column => column.Name == key.LeftColumn);
+                        var rightColumn = join.RightSchema?.FirstOrDefault(column => column.Name == key.RightColumn);
+                        if (leftColumn is null) issues.Add(new(step.Id, $"Unknown left join key '{key.LeftColumn}'."));
+                        if (rightColumn is null) issues.Add(new(step.Id, $"Unknown right join key '{key.RightColumn}'."));
+                        else if (leftColumn is not null && leftColumn.Type != rightColumn.Type)
+                            issues.Add(new(step.Id, "Join keys must have the same column type."));
+                    }
+                    var outputNames = new HashSet<string>(current.Select(column => column.Name), StringComparer.Ordinal);
+                    foreach (var mapping in join.Columns ?? [])
+                    {
+                        var source = join.RightSchema?.FirstOrDefault(column => column.Name == mapping?.Source);
+                        if (mapping is null || source is null || string.IsNullOrWhiteSpace(mapping.Target?.Name))
+                        {
+                            issues.Add(new(step.Id, $"Unknown or invalid join output column '{mapping?.Source}'."));
+                            continue;
+                        }
+                        if (source.Type != mapping.Target.Type)
+                            issues.Add(new(step.Id, "Join output type must match its reference column."));
+                        if (join.Type == JoinType.Left && !mapping.Target.Nullable ||
+                            join.Type == JoinType.Inner && mapping.Target.Nullable != source.Nullable)
+                            issues.Add(new(step.Id, "Join output nullability must match the selected join type."));
+                        if (!outputNames.Add(mapping.Target.Name))
+                            issues.Add(new(step.Id, $"Join output column '{mapping.Target.Name}' duplicates an existing column."));
+                    }
+                    if (join.Columns is not { Length: > 0 })
+                        issues.Add(new(step.Id, "Select at least one right-side join output column."));
+                    current = [..current, ..(join.Columns ?? []).Where(mapping => mapping is not null).Select(mapping => mapping.Target)];
                     break;
                 }
                 case ParquetStep parquet:

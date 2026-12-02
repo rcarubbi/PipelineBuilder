@@ -52,6 +52,16 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
                         lookup.OnMissing is not ("Fail" or "Keep" or "Skip"))
                         context.AddFailure("Configure a reference CSV, matching keys, nullable output columns, and Fail, Keep or Skip behavior.");
                     break;
+                case JoinRecord join:
+                    if (string.IsNullOrWhiteSpace(join.Path) || join.Format is not ("csv" or "parquet") ||
+                        !ValidColumns(join.RightSchema) || join.Keys is not { Length: >= 1 } ||
+                        join.Keys.Any(key => key is null || string.IsNullOrWhiteSpace(key.LeftColumn) || string.IsNullOrWhiteSpace(key.RightColumn)) ||
+                        join.Columns is not { Length: > 0 } ||
+                        join.Columns.Any(column => column is null || string.IsNullOrWhiteSpace(column.Source) || column.Target is null) ||
+                        join.JoinType is not ("Inner" or "Left") ||
+                        join.Format == "csv" && (join.Delimiter is null || join.Delimiter.Length != 1 || join.Delimiter is "\r" or "\n" or "\""))
+                        context.AddFailure("Configure a CSV or Parquet right input, key pairs, output columns and an Inner or Left join.");
+                    break;
                 case ParquetRecord parquet:
                     if (parquet.Path is null) context.AddFailure("Output path is required.");
                     break;

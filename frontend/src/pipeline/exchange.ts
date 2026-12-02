@@ -40,6 +40,16 @@ function normalizeDefinition(value: unknown): Definition {
   return { formatVersion: 1, steps, variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [] };
 }
 
+function normalizeEnvironments(value: unknown): PipelineDocument['environments'] {
+  if (!isRecord(value)) throw new Error('Pipeline environments must be a JSON object.');
+  return Object.fromEntries(Object.entries(value).map(([environment, rawVariables]) => {
+    if (!environment.trim() || !isRecord(rawVariables) ||
+        Object.entries(rawVariables).some(([name, item]) => !name.trim() || typeof item !== 'string'))
+      throw new Error('Each environment must contain named variables with text values.');
+    return [environment, rawVariables as Record<string, string>];
+  }));
+}
+
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
   if (isRecord(value)) return `{${Object.keys(value).filter(key => value[key] !== null).sort().map(key => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`;
@@ -82,7 +92,7 @@ export function parseImport(text: string, fileName: string): PipelineDocument {
   if (parsed.format === 'pipeline-builder/pipeline') {
     if (parsed.formatVersion !== 1 || !isRecord(parsed.pipeline)) throw new Error('Unsupported pipeline export format or version.');
     const source = parsed.pipeline;
-    if (typeof source.name !== 'string' || !isRecord(source.environments)) throw new Error('Pipeline export is missing its name or environments.');
+    if (typeof source.name !== 'string') throw new Error('Pipeline export is missing its name.');
     const definition = normalizeDefinition(source.definition);
     const workspace = source.workspace === undefined ? definitionWorkspace(definition) : (() => {
       if (!isRecord(source.workspace)) throw new Error('Pipeline workspace must be a JSON object.');
@@ -97,7 +107,7 @@ export function parseImport(text: string, fileName: string): PipelineDocument {
       } finally { candidate.dispose(); }
       return source.workspace as Record<string, unknown>;
     })();
-    return { name: source.name, definition, workspace, environments: source.environments as PipelineDocument['environments'] };
+    return { name: source.name, definition, workspace, environments: normalizeEnvironments(source.environments) };
   }
 
   if (parsed.format !== undefined) throw new Error('Unsupported pipeline export format.');
@@ -105,7 +115,9 @@ export function parseImport(text: string, fileName: string): PipelineDocument {
   return {
     name: fileNameWithoutExtension(fileName), definition,
     workspace: definitionWorkspace(definition),
-    environments: { default: Object.fromEntries(referencedVariables(definition).map(variable => [variable, ''])) },
+    environments: parsed.environments === undefined
+      ? { default: Object.fromEntries(referencedVariables(definition).map(variable => [variable, ''])) }
+      : normalizeEnvironments(parsed.environments),
   };
 }
 

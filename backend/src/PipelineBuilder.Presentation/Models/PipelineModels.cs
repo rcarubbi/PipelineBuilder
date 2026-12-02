@@ -26,6 +26,7 @@ public sealed record DefinitionModel([property: JsonRequired] int FormatVersion,
 [JsonDerivedType(typeof(ValidateRowsModel), "validateRows")]
 [JsonDerivedType(typeof(GroupAggregateModel), "groupAggregate")]
 [JsonDerivedType(typeof(LookupModel), "lookup")]
+[JsonDerivedType(typeof(JoinModel), "join")]
 [JsonDerivedType(typeof(ParquetModel), "parquet")]
 [JsonDerivedType(typeof(CsvOutputModel), "csvOutput")]
 [JsonDerivedType(typeof(ParquetInputModel), "parquetInput")]
@@ -47,6 +48,10 @@ public abstract record StepModel(string Id)
         LookupRecord lookup => new LookupModel(lookup.Id, lookup.Path, lookup.Schema.Select(ColumnModel.MapFrom).ToArray(), lookup.Key, lookup.LookupKey,
             lookup.Columns.Select(mapping => new MappingModel(mapping.Source, ColumnModel.MapFrom(mapping.Target))).ToArray(),
             lookup.OnMissing, lookup.Delimiter, lookup.PathExpression),
+        JoinRecord join => new JoinModel(join.Id, join.Path, join.Format, join.RightSchema.Select(ColumnModel.MapFrom).ToArray(),
+            join.Keys.Select(key => new JoinKeyModel(key.LeftColumn, key.RightColumn)).ToArray(),
+            join.Columns.Select(column => new JoinColumnModel(column.Source, ColumnModel.MapFrom(column.Target))).ToArray(),
+            join.JoinType, join.Delimiter, join.HasHeader, join.PathExpression),
         ParquetRecord parquet => new ParquetModel(parquet.Id, parquet.Path, parquet.PathExpression),
         CsvOutputRecord csv => new CsvOutputModel(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputModel(parquet.Id, parquet.Path, parquet.Schema.Select(ColumnModel.MapFrom).ToArray(), parquet.PathExpression),
@@ -246,6 +251,18 @@ public sealed record LookupModel(string Id, string Path, ColumnModel[] Schema, s
 {
     public override StepRecord MapTo() => new LookupRecord(Id, Path, Schema?.Select(column => column.MapTo()).ToArray()!, Key, LookupKey,
         Columns?.Select(mapping => new MappingRecord(mapping.Source, mapping.Target.MapTo())).ToArray()!, OnMissing, Delimiter, PathExpression);
+}
+public sealed record JoinKeyModel(string LeftColumn, string RightColumn);
+public sealed record JoinColumnModel(string Source, ColumnModel Target);
+public sealed record JoinModel(string Id, string Path, string Format, ColumnModel[] RightSchema, JoinKeyModel[] Keys,
+    JoinColumnModel[] Columns, string JoinType = "Left", string Delimiter = ",", bool HasHeader = true,
+    TextExpressionRecord? PathExpression = null) : StepModel(Id)
+{
+    public override StepRecord MapTo() => new JoinRecord(Id, Path, Format,
+        RightSchema?.Select(column => column?.MapTo()!).ToArray()!,
+        Keys?.Select(key => new JoinKeyRecord(key.LeftColumn, key.RightColumn)).ToArray()!,
+        Columns?.Select(column => new JoinColumnRecord(column.Source, column.Target?.MapTo()!)).ToArray()!,
+        JoinType, Delimiter, HasHeader, PathExpression);
 }
 public sealed record ValidationRuleModel(string Name, PredicateModel Criteria);
 public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, string OnInvalid = "Fail") : StepModel(Id)

@@ -73,6 +73,13 @@ it('lets a user choose a blank canvas or open an example as an unsaved template 
   await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
   await user.click(screen.getByRole('button', { name: /Blank canvas/ }));
   expect(openDesigner).toHaveBeenLastCalledWith(undefined, null);
+
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: /API orders enriched with territories \(join\)/ }));
+  expect(openDesigner).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+    id: 'api-orders-territory-join',
+    definition: expect.objectContaining({ steps: expect.arrayContaining([expect.objectContaining({ type: 'join' })]) }),
+  }));
 });
 
 it('runs the saved revision in the environment selected by the user', async () => {
