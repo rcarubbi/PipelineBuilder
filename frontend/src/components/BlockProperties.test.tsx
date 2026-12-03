@@ -22,7 +22,7 @@ it('shows the server input path watched by a file trigger', () => {
 it('selects a discovered nested API data path and refreshes its schema sample', async () => {
   const workspace = new Blockly.Workspace();
   try {
-    const block = workspace.newBlock('pipeline_apiInput');
+    const block = workspace.newBlock('provider_api');
     block.data = JSON.stringify({
       schema: [{ name: 'id', type: 'int64', nullable: false }],
       api: { dataPath: '', dataPaths: ['payload.items', 'result.rows'] },
@@ -57,7 +57,7 @@ it('selects a discovered nested API data path and refreshes its schema sample', 
 it('configures PostgreSQL connection fields and SQL through variable modes', async () => {
   const workspace = new Blockly.Workspace();
   try {
-    const block = workspace.newBlock('pipeline_postgresInput');
+    const block = workspace.newBlock('provider_postgres');
     block.data = JSON.stringify({ schema: [], postgres: { host: 'localhost', port: '5432', sslMode: 'Prefer' } });
     const discover = vi.fn();
     const onChange = vi.fn();
@@ -84,11 +84,13 @@ it('updates right-side output nullability when switching join types', async () =
   try {
     const block = workspace.newBlock('pipeline_join');
     block.data = JSON.stringify({
-      rightSchema: [{ name: 'region', type: 'string', nullable: false }],
       keys: [{ leftColumn: 'account', rightColumn: 'account_id' }],
       joinColumns: [{ source: 'region', target: { name: 'region', type: 'string', nullable: true } }],
-      joinType: 'Left', format: 'csv', delimiter: ',', hasHeader: true,
+      joinType: 'Left',
     });
+    const provider = workspace.newBlock('provider_csv', 'join-provider');
+    provider.data = JSON.stringify({ schema: [{ name: 'region', type: 'string', nullable: false }] });
+    block.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
     const { rerender } = render(<BlockProperties block={block} inputSchema={[{ name: 'account', type: 'int64', nullable: false }]}
       onChange={vi.fn()} onDiscover={vi.fn()} />);
 

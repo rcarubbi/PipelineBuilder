@@ -158,7 +158,8 @@ public sealed class LocalAccountServiceTests
         services.AddInfrastructure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Pipelines"] = _postgres.GetConnectionString(),
-            ["Cors:AllowedOrigins:0"] = "https://designer.example.test"
+            ["Cors:AllowedOrigins:0"] = "https://designer.example.test",
+            ["Email:FrontendUrl"] = "https://designer.example.test"
         }).Build(), new TestEnvironment());
         await using var provider = services.BuildServiceProvider();
         await using (var scope = provider.CreateAsyncScope())
@@ -201,7 +202,8 @@ public sealed class LocalAccountServiceTests
         services.AddInfrastructure(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Pipelines"] = _postgres.GetConnectionString(),
-            ["Cors:AllowedOrigins:0"] = "https://designer.example.test"
+            ["Cors:AllowedOrigins:0"] = "https://designer.example.test",
+            ["Email:FrontendUrl"] = "https://designer.example.test"
         }).Build(), new TestEnvironment());
         await using var provider = services.BuildServiceProvider();
         await using (var scope = provider.CreateAsyncScope())
@@ -235,6 +237,7 @@ public sealed class LocalAccountServiceTests
         {
             ["ConnectionStrings:Pipelines"] = _postgres.GetConnectionString(),
             ["Cors:AllowedOrigins:0"] = "https://designer.example.test",
+            ["Email:FrontendUrl"] = "https://designer.example.test",
             ["Email:SmtpHost"] = "127.0.0.1",
             ["Email:SmtpPort"] = "1"
         }).Build(), new TestEnvironment());

@@ -12,8 +12,10 @@ using Npgsql;
 using Polly;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Files;
+using PipelineBuilder.Infrastructure.Persistence;
 using Shouldly;
 using Testcontainers.PostgreSql;
 
@@ -28,6 +30,34 @@ public sealed class PipelineFilesTests
     private HttpClient _apiHttpClient = null!;
     private readonly CancellationToken _ct = new CancellationTokenSource().Token;
     public PipelineFilesTests() => CreateSut();
+
+    [TestMethod]
+    public void StoredDocument_When_V2ContainsActionProviderSteps_Then_RestoresEnvironments()
+    {
+        const string json = """
+            {
+              "name": "Example",
+              "definition": { "formatVersion": 2, "steps": [
+                { "type": "read", "id": "read", "provider": { "providerType": "csv", "id": "source", "path": "input.csv", "schema": [{ "name": "id", "type": "int64" }], "delimiter": ",", "hasHeader": true } },
+                { "type": "join", "id": "join", "provider": { "providerType": "parquet", "id": "join-reference", "path": "reference.parquet", "schema": [{ "name": "id", "type": "int64" }] }, "keys": [{ "leftColumn": "id", "rightColumn": "id" }], "columns": [{ "source": "id", "target": { "name": "reference_id", "type": "int64", "nullable": true } }], "joinType": "Left" },
+                { "type": "lookup", "id": "lookup", "provider": { "providerType": "csv", "id": "lookup-reference", "path": "lookup.csv", "schema": [{ "name": "id", "type": "int64" }], "delimiter": ",", "hasHeader": true }, "key": "id", "lookupKey": "id", "columns": [{ "source": "id", "target": { "name": "lookup_id", "type": "int64", "nullable": true } }], "onMissing": "Fail" },
+                { "type": "write", "id": "write", "provider": { "providerType": "parquet", "id": "destination", "path": "output.parquet" } }
+              ] },
+              "workspace": {},
+              "environments": { "development": { "INPUT": "input.csv" } }
+            }
+            """;
+
+        var restored = StoredJson.DeserializeDocument(json);
+
+        restored.Name.ShouldBe("Example");
+        restored.Environments.ShouldContainKey("development");
+        restored.Definition.FormatVersion.ShouldBe(2);
+        restored.Definition.Steps[0].ShouldBeOfType<ReadRecord>().Provider.ShouldBeOfType<CsvProviderRecord>();
+        restored.Definition.Steps[1].ShouldBeOfType<JoinRecord>().Provider.ShouldBeOfType<ParquetProviderRecord>();
+        restored.Definition.Steps[2].ShouldBeOfType<LookupRecord>().Provider.ShouldBeOfType<CsvProviderRecord>();
+        RunSnapshotFactory.Create(new(Guid.NewGuid(), 1, restored), "development", RunTriggers.Manual).IsError.ShouldBeFalse();
+    }
 
     private void CreateSut()
     {
@@ -112,6 +142,117 @@ public sealed class PipelineFilesTests
         string?[] names = new string?[2];
         await group.ReadAsync(parquet.Schema.DataFields[1], names, cancellationToken: _ct);
         names.ShouldBe(["Ana", "Lee, Jo"]);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_V2ReadAndWriteUseSeparateProviders_Then_StreamsRowsAndLogsActions()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age\n32\n17\n25\n", _ct);
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "data.csv", [new("age", ColumnTypeRecord.Int64)])),
+            new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")),
+            new WriteRecord("write", new CsvProviderRecord("destination", "adults.csv", [], HasHeader: true))
+        ]);
+        List<StepExecutionLogRecord> logs = [];
+
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false),
+            (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct);
+
+        result.RowsRead.ShouldBe(3);
+        result.RowsWritten.ShouldBe(2);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/adults.csv"), _ct)).ShouldBe("age\r\n32\r\n25\r\n");
+        logs.Where(log => log.Status == "Succeeded").Select(log => (log.StepId, log.StepType))
+            .ShouldBe([("read", "Read (CSV)"), ("filter", nameof(FilterStep)), ("write", "Write (CSV)")]);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_V1AndV2DefinitionsUseSameFixture_Then_PreserveRowsAndOutput()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n25,Lee\n", _ct);
+        var schema = new[] { new ColumnRecord("age", ColumnTypeRecord.Int64), new ColumnRecord("name", ColumnTypeRecord.String) };
+        var legacy = new DefinitionRecord(1,
+        [
+            new CsvRecord("csv", "data.csv", schema),
+            new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")),
+            new CsvOutputRecord("csv-output", "legacy.csv")
+        ]);
+        var separated = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "data.csv", schema)),
+            new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")),
+            new WriteRecord("write", new CsvProviderRecord("destination", "separated.csv", [], HasHeader: true))
+        ]);
+
+        var legacyResult = await _sut.Execute(legacy, _ => Task.FromResult(false), _ct);
+        var separatedResult = await _sut.Execute(separated, _ => Task.FromResult(false), _ct);
+        var legacyOutput = await File.ReadAllTextAsync(Path.Combine(_root, "output/legacy.csv"), _ct);
+        var separatedOutput = await File.ReadAllTextAsync(Path.Combine(_root, "output/separated.csv"), _ct);
+
+        separatedResult.ShouldBe(legacyResult);
+        separatedOutput.ShouldBe(legacyOutput);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_V2JoinUsesSeparateReferenceProvider_Then_JoinsRows()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/labels.csv"), "id,label\n1,North\n2,South\n", _ct);
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "orders.csv", [new("id", ColumnTypeRecord.Int64)])),
+            new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("label", new("label", ColumnTypeRecord.String, true))])
+            {
+                Provider = new CsvProviderRecord("reference", "labels.csv", [new("id", ColumnTypeRecord.Int64), new("label", ColumnTypeRecord.String)])
+            },
+            new WriteRecord("write", new CsvProviderRecord("destination", "joined.csv", [], HasHeader: true))
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsWritten.ShouldBe(2);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/joined.csv"), _ct)).ShouldContain("1,North");
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/joined.csv"), _ct)).ShouldContain("2,South");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_V2LookupUsesSeparateReferenceProvider_Then_LooksUpRows()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/labels.csv"), "id,label\n1,North\n2,South\n", _ct);
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "orders.csv", [new("id", ColumnTypeRecord.Int64)])),
+            new LookupRecord("lookup", Key: "id", LookupKey: "id", Columns: [new("label", new("label", ColumnTypeRecord.String, true))])
+            {
+                Provider = new CsvProviderRecord("reference", "labels.csv", [new("id", ColumnTypeRecord.Int64), new("label", ColumnTypeRecord.String)])
+            },
+            new WriteRecord("write", new CsvProviderRecord("destination", "looked-up.csv", [], HasHeader: true))
+        ]);
+
+        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsWritten.ShouldBe(2);
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/looked-up.csv"), _ct)).ShouldContain("1,North");
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output/looked-up.csv"), _ct)).ShouldContain("2,South");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_V2ReadProviderSchemaDoesNotMatch_Then_AttributesFailureToProviderBlock()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "wrong\n1\n", _ct);
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("csv-provider", "data.csv", [new("id", ColumnTypeRecord.Int64)])),
+            new WriteRecord("write", new ParquetProviderRecord("destination", "output.parquet"))
+        ]);
+        List<StepExecutionLogRecord> logs = [];
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, definition,
+            _ => Task.FromResult(false), (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct));
+
+        error.BlockId.ShouldBe("csv-provider");
+        logs.ShouldContain(log => log.StepId == "read" && log.StepType == "Read (CSV)" && log.Status == "Failed");
     }
 
     [TestMethod]

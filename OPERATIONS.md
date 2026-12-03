@@ -12,10 +12,10 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
 - Forgotten-password recovery sends a single-use, expiring link by SMTP. The
   local Compose Papercut inbox is at <http://localhost:8080> and listens for
   SMTP on `localhost:2525`. Configure `Email:SmtpHost`, `Email:SmtpPort`,
-  `Email:From`, `Email:FrontendUrl`, and `Email:EnableSsl` outside local
-  development; use the deployment secret manager for optional
-  `Email:Username` and `Email:Password`. SMTP TLS defaults on outside
-  Development. The operator fallback remains
+  `Email:From`, and `Email:FrontendUrl` outside local development; use the
+  deployment secret manager for optional `Email:Username` and
+  `Email:Password`. SMTP TLS is required outside Development. The operator
+  fallback remains
   `dotnet run --project backend/src/PipelineBuilder.Presentation -- --reset-password`.
 - Configure `PipelineAlerts:Recipients` as a comma-separated list to receive
   email when a run has status `Failed`. Cancelled and interrupted runs do not

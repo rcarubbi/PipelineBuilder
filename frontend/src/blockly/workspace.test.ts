@@ -1,8 +1,27 @@
 import * as Blockly from 'blockly/core';
 import { vi } from 'vitest';
-import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions } from './workspace';
+import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions, upgradeDefinition } from './workspace';
 import { inferSchemas, type Definition } from '../pipeline/types';
 import { pipelineTemplates } from '../pipeline/templates';
+
+function fileProvider(workspace: Blockly.Workspace, type: 'provider_csv' | 'provider_excel' | 'provider_parquet', id: string, path: string, data: Record<string, unknown> = {}) {
+  const provider = workspace.newBlock(type, id);
+  provider.data = JSON.stringify(data);
+  const value = workspace.newBlock('value_literal');
+  value.setFieldValue(path, 'VALUE');
+  provider.getInput('PATH')!.connection!.connect(value.outputConnection!);
+  return provider;
+}
+
+function connectProvider(action: Blockly.Block, provider: Blockly.Block) {
+  action.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+}
+
+function writeAction(workspace: Blockly.Workspace, type: 'provider_csv' | 'provider_excel' | 'provider_parquet', id: string, path: string, data: Record<string, unknown> = {}) {
+  const action = workspace.newBlock('pipeline_write', id);
+  connectProvider(action, fileProvider(workspace, type, `${id}-provider`, path, data));
+  return action;
+}
 
 describe('pipeline workspace', () => {
   let workspace: Blockly.Workspace;
@@ -11,9 +30,9 @@ describe('pipeline workspace', () => {
 
   it('compiles a typed pipeline without generating executable code', () => {
     const definition = compileWorkspace(workspace);
-    expect(definition.steps.map(s => s.type)).toEqual(['csv', 'filter', 'parquet']);
+    expect(definition.steps.map(s => s.type)).toEqual(['read', 'filter', 'write']);
     expect(definition.steps[1]).toMatchObject({ criteria: { kind: 'compare', column: 'age', operator: 'greaterOrEqual', value: '18' } });
-    expect(definition.steps[0]).toMatchObject({ schema: [{ name: 'id', type: 'int64' }, { name: 'name', type: 'string' }, { name: 'age', type: 'int64' }, { name: 'country', type: 'string' }] });
+    expect(definition.steps[0]).toMatchObject({ provider: { providerType: 'csv', schema: [{ name: 'id', type: 'int64' }, { name: 'name', type: 'string' }, { name: 'age', type: 'int64' }, { name: 'country', type: 'string' }] } });
   });
 
   it('preserves stable IDs and custom configuration through serialization', () => {
@@ -105,14 +124,12 @@ describe('pipeline workspace', () => {
 
   it('compiles, infers and restores aggregate and lookup blocks in sequence', () => {
     workspace.clear();
-    const input = workspace.newBlock('pipeline_csv');
-    input.data = JSON.stringify({ schema: [
+    const input = workspace.newBlock('pipeline_read');
+    const inputProvider = fileProvider(workspace, 'provider_csv', 'sales-source', 'sales.csv', { schema: [
       { name: 'country', type: 'string', nullable: false },
       { name: 'sales', type: 'decimal', nullable: true, precision: 12, scale: 2 },
     ] });
-    const inputPath = workspace.newBlock('value_literal');
-    inputPath.setFieldValue('sales.csv', 'VALUE');
-    input.getInput('PATH')!.connection!.connect(inputPath.outputConnection!);
+    connectProvider(input, inputProvider);
     const aggregate = workspace.newBlock('pipeline_groupAggregate');
     aggregate.data = JSON.stringify({ groupBy: ['country'], maxGroups: 50, aggregations: [
       { operation: 'Sum', source: 'sales', target: { name: 'total', type: 'decimal', nullable: true, precision: 12, scale: 2 } },
@@ -120,24 +137,20 @@ describe('pipeline workspace', () => {
     ] });
     input.nextConnection!.connect(aggregate.previousConnection!);
     const lookup = workspace.newBlock('pipeline_lookup');
-    lookup.data = JSON.stringify({ schema: [
+    const reference = fileProvider(workspace, 'provider_csv', 'region-source', 'regions.csv', { schema: [
       { name: 'country_code', type: 'string', nullable: false },
       { name: 'region', type: 'string', nullable: false },
-    ], key: 'country', lookupKey: 'country_code', columns: [
+    ] });
+    lookup.data = JSON.stringify({ key: 'country', lookupKey: 'country_code', columns: [
       { source: 'region', target: { name: 'region', type: 'string', nullable: true } },
-    ], onMissing: 'Keep', delimiter: ',' });
-    const referencePath = workspace.newBlock('value_literal');
-    referencePath.setFieldValue('regions.csv', 'VALUE');
-    lookup.getInput('PATH')!.connection!.connect(referencePath.outputConnection!);
+    ], onMissing: 'Keep' });
+    connectProvider(lookup, reference);
     aggregate.nextConnection!.connect(lookup.previousConnection!);
-    const output = workspace.newBlock('pipeline_csvOutput');
-    const outputPath = workspace.newBlock('value_literal');
-    outputPath.setFieldValue('summary.csv', 'VALUE');
-    output.getInput('PATH')!.connection!.connect(outputPath.outputConnection!);
+    const output = writeAction(workspace, 'provider_csv', 'summary-write', 'summary.csv');
     lookup.nextConnection!.connect(output.previousConnection!);
 
     const definition = compileWorkspace(workspace);
-    expect(definition.steps.map(step => step.type)).toEqual(['csv', 'groupAggregate', 'lookup', 'csvOutput']);
+    expect(definition.steps.map(step => step.type)).toEqual(['read', 'groupAggregate', 'lookup', 'write']);
     expect(inferSchemas(definition)[2].input.map(column => column.name)).toEqual(['country', 'total', 'rows']);
     expect(inferSchemas(definition)[2].output.map(column => column.name)).toEqual(['country', 'total', 'rows', 'region']);
     const restored = new Blockly.Workspace();
@@ -149,36 +162,31 @@ describe('pipeline workspace', () => {
 
   it('compiles and restores a typed composite-key join', () => {
     workspace.clear();
-    const input = workspace.newBlock('pipeline_csv');
-    input.data = JSON.stringify({ schema: [
+    const input = workspace.newBlock('pipeline_read');
+    const source = fileProvider(workspace, 'provider_csv', 'trade-source', 'trades.csv', { schema: [
       { name: 'account', type: 'int64', nullable: false }, { name: 'symbol', type: 'string', nullable: false },
     ] });
-    const sourcePath = workspace.newBlock('value_literal');
-    sourcePath.setFieldValue('trades.csv', 'VALUE');
-    input.getInput('PATH')!.connection!.connect(sourcePath.outputConnection!);
+    connectProvider(input, source);
 
     const join = workspace.newBlock('pipeline_join');
     join.data = JSON.stringify({
-      rightSchema: [
-        { name: 'account_id', type: 'int64', nullable: false }, { name: 'ticker', type: 'string', nullable: false },
-        { name: 'region', type: 'string', nullable: false },
-      ],
       keys: [{ leftColumn: 'account', rightColumn: 'account_id' }, { leftColumn: 'symbol', rightColumn: 'ticker' }],
       joinColumns: [{ source: 'region', target: { name: 'region', type: 'string', nullable: true } }],
-      joinType: 'Left', format: 'csv', delimiter: ',', hasHeader: true,
-      managedInputPath: 'managed:shared:reference.csv',
+      joinType: 'Left',
     });
+    const right = fileProvider(workspace, 'provider_csv', 'account-reference', 'accounts.csv', { schema: [
+        { name: 'account_id', type: 'int64', nullable: false }, { name: 'ticker', type: 'string', nullable: false },
+        { name: 'region', type: 'string', nullable: false },
+      ] });
+    connectProvider(join, right);
     input.nextConnection!.connect(join.previousConnection!);
 
-    const output = workspace.newBlock('pipeline_csvOutput');
-    const outputPath = workspace.newBlock('value_literal');
-    outputPath.setFieldValue('enriched.csv', 'VALUE');
-    output.getInput('PATH')!.connection!.connect(outputPath.outputConnection!);
+    const output = writeAction(workspace, 'provider_csv', 'enriched-write', 'enriched.csv');
     join.nextConnection!.connect(output.previousConnection!);
 
     const compiled = compileWorkspace(workspace);
     expect(compiled.steps[1]).toMatchObject({
-      type: 'join', format: 'csv', joinType: 'Left',
+      type: 'join', provider: { providerType: 'csv' }, joinType: 'Left',
       keys: [{ leftColumn: 'account', rightColumn: 'account_id' }, { leftColumn: 'symbol', rightColumn: 'ticker' }],
     });
     expect(inferSchemas(compiled)[1].output.map(column => column.name)).toEqual(['account', 'symbol', 'region']);
@@ -201,7 +209,7 @@ describe('pipeline workspace', () => {
     } finally { restored.dispose(); }
     expect(compiled.steps.map(step => step.type)).toEqual(template.definition.steps.map(step => step.type));
     expect(workspace.getTopBlocks(false).map(block => block.type)).toContain(
-      `pipeline_${template.definition.steps[0].type}`,
+      template.definition.steps[0].type === 'read' ? 'pipeline_read' : `pipeline_${template.definition.steps[0].type}`,
     );
   });
 
@@ -220,13 +228,10 @@ describe('pipeline workspace', () => {
   it('compiles and restores a CSV output block', () => {
     const previous = workspace.getBlockById('parquet')!.previousConnection!.targetConnection!;
     workspace.getBlockById('parquet')!.dispose();
-    const output = workspace.newBlock('pipeline_csvOutput');
-    const path = workspace.newBlock('value_literal');
-    path.setFieldValue('result.csv', 'VALUE');
-    output.getInput('PATH')!.connection!.connect(path.outputConnection!);
+    const output = writeAction(workspace, 'provider_csv', 'result-write', 'result.csv');
     previous.connect(output.previousConnection!);
     const definition = compileWorkspace(workspace);
-    expect(definition.steps.at(-1)).toMatchObject({ type: 'csvOutput', delimiter: ',', hasHeader: true, pathExpression: { kind: 'literal', value: 'result.csv' } });
+    expect(definition.steps.at(-1)).toMatchObject({ type: 'write', provider: { providerType: 'csv', delimiter: ',', hasHeader: true, pathExpression: { kind: 'literal', value: 'result.csv' } } });
     const restored = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
@@ -236,23 +241,20 @@ describe('pipeline workspace', () => {
 
   it.each(['parquetInput', 'excelInput'] as const)('compiles and restores %s input with Excel output', inputType => {
     workspace.clear();
-    const input = workspace.newBlock(`pipeline_${inputType}`);
-    input.data = JSON.stringify({ schema: [{ name: 'name', type: 'string', nullable: false }] });
-    const inputPath = workspace.newBlock('value_literal');
-    inputPath.setFieldValue(inputType === 'excelInput' ? 'source.xlsx' : 'source.parquet', 'VALUE');
-    input.getInput('PATH')!.connection!.connect(inputPath.outputConnection!);
-    if (inputType === 'excelInput') input.setFieldValue('Source', 'SHEET');
-    const output = workspace.newBlock('pipeline_excelOutput');
-    output.setFieldValue('Results', 'SHEET');
-    const outputPath = workspace.newBlock('value_literal');
-    outputPath.setFieldValue('output.xls', 'VALUE');
-    output.getInput('PATH')!.connection!.connect(outputPath.outputConnection!);
+    const input = workspace.newBlock('pipeline_read');
+    const provider = fileProvider(workspace, inputType === 'excelInput' ? 'provider_excel' : 'provider_parquet', 'source-provider',
+      inputType === 'excelInput' ? 'source.xlsx' : 'source.parquet', { schema: [{ name: 'name', type: 'string', nullable: false }], sheet: 'Source' });
+    if (inputType === 'excelInput') provider.setFieldValue('Source', 'SHEET');
+    connectProvider(input, provider);
+    const output = writeAction(workspace, 'provider_excel', 'excel-write', 'output.xls', { schema: [], sheet: 'Results' });
+    const outputProvider = output.getInputTargetBlock('PROVIDER')!;
+    outputProvider.setFieldValue('Results', 'SHEET');
     input.nextConnection!.connect(output.previousConnection!);
 
     const definition = compileWorkspace(workspace);
-    expect(definition.steps[0]).toMatchObject({ type: inputType, schema: [{ name: 'name', type: 'string' }] });
-    expect(definition.steps[1]).toMatchObject({ type: 'excelOutput', sheet: 'Results', hasHeader: true });
-    if (inputType === 'excelInput') expect(definition.steps[0]).toMatchObject({ sheet: 'Source' });
+    expect(definition.steps[0]).toMatchObject({ type: 'read', provider: { providerType: inputType === 'excelInput' ? 'excel' : 'parquet', schema: [{ name: 'name', type: 'string' }] } });
+    expect(definition.steps[1]).toMatchObject({ type: 'write', provider: { providerType: 'excel', sheet: 'Results', hasHeader: true } });
+    if (inputType === 'excelInput') expect(definition.steps[0]).toMatchObject({ provider: { sheet: 'Source' } });
     const restored = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
@@ -262,26 +264,24 @@ describe('pipeline workspace', () => {
 
   it('compiles and restores API input with nested data path and OAuth settings', () => {
     workspace.clear();
-    const input = workspace.newBlock('pipeline_apiInput');
-    input.data = JSON.stringify({
+    const input = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_api');
+    provider.data = JSON.stringify({
       schema: [{ name: 'id', type: 'string', nullable: true, typeVariable: '${env.COLUMN_TYPE}', nullableVariable: '${env.COLUMN_NULLABLE}' }],
       api: { url: 'https://example.com/items', dataPath: 'result.items', method: 'GET', methodVariable: '${var.API_METHOD}', format: 'json', authentication: 'oauth2',
         oauthTokenUrl: 'https://example.com/token', clientId: 'client', clientSecret: '${secret.CLIENT_SECRET}', nextPath: 'links.next', useLinkHeader: true, useLinkHeaderVariable: '${env.LINK_HEADER}' },
     });
-    const output = workspace.newBlock('pipeline_csvOutput');
-    output.data = JSON.stringify({ hasHeaderVariable: '${env.HAS_HEADER}' });
-    const path = workspace.newBlock('value_literal');
-    path.setFieldValue('items.csv', 'VALUE');
-    output.getInput('PATH')!.connection!.connect(path.outputConnection!);
+    connectProvider(input, provider);
+    const output = writeAction(workspace, 'provider_csv', 'items-write', 'items.csv', { hasHeaderVariable: '${env.HAS_HEADER}' });
     input.nextConnection!.connect(output.previousConnection!);
 
     const definition = compileWorkspace(workspace);
-    expect(definition.steps[0]).toMatchObject({
-      type: 'apiInput', url: 'https://example.com/items', dataPath: 'result.items', method: '${var.API_METHOD}', authentication: 'oauth2',
+    expect(definition.steps[0]).toMatchObject({ type: 'read', provider: {
+      providerType: 'api', url: 'https://example.com/items', dataPath: 'result.items', method: '${var.API_METHOD}', authentication: 'oauth2',
       nextPath: 'links.next', useLinkHeader: true, useLinkHeaderVariable: '${env.LINK_HEADER}',
       schema: [{ name: 'id', type: 'string', nullable: true, typeVariable: '${env.COLUMN_TYPE}', nullableVariable: '${env.COLUMN_NULLABLE}' }],
-    });
-    expect(definition.steps[1]).toMatchObject({ type: 'csvOutput', hasHeaderVariable: '${env.HAS_HEADER}' });
+    } });
+    expect(definition.steps[1]).toMatchObject({ type: 'write', provider: { providerType: 'csv', hasHeaderVariable: '${env.HAS_HEADER}' } });
     const restored = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
@@ -291,15 +291,14 @@ describe('pipeline workspace', () => {
 
   it('compiles and restores PostgreSQL input and resolves discovery variables', () => {
     workspace.clear();
-    const input = workspace.newBlock('pipeline_postgresInput');
-    input.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], postgres: {
+    const input = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_postgres');
+    provider.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], postgres: {
       host: '', hostVariable: '${env.PG_HOST}', port: '5432', database: 'customers', username: 'reader',
       password: '${secret.PG_PASSWORD}', sslMode: 'Require', query: 'SELECT id FROM customers',
     } });
-    const output = workspace.newBlock('pipeline_csvOutput');
-    const path = workspace.newBlock('value_literal');
-    path.setFieldValue('customers.csv', 'VALUE');
-    output.getInput('PATH')!.connection!.connect(path.outputConnection!);
+    connectProvider(input, provider);
+    const output = writeAction(workspace, 'provider_csv', 'customers-write', 'customers.csv');
     input.nextConnection!.connect(output.previousConnection!);
 
     const variable = workspace.newBlock('define_variable');
@@ -307,10 +306,10 @@ describe('pipeline workspace', () => {
     const databaseValue = workspace.newBlock('value_literal');
     databaseValue.setFieldValue('customers', 'VALUE');
     variable.getInput('VALUE')!.connection!.connect(databaseValue.outputConnection!);
-    input.data = JSON.stringify({ ...JSON.parse(input.data!), postgres: { ...JSON.parse(input.data!).postgres, databaseVariable: '${var.database}' } });
+    provider.data = JSON.stringify({ ...JSON.parse(provider.data!), postgres: { ...JSON.parse(provider.data!).postgres, databaseVariable: '${var.database}' } });
 
     const definition = compileWorkspace(workspace);
-    expect(definition.steps[0]).toMatchObject({ type: 'postgresInput', host: '${env.PG_HOST}', database: '${var.database}', password: '${secret.PG_PASSWORD}' });
+    expect(definition.steps[0]).toMatchObject({ type: 'read', provider: { providerType: 'postgres', host: '${env.PG_HOST}', database: '${var.database}', password: '${secret.PG_PASSWORD}' } });
     expect(resolveWorkspaceText('${var.database}@${env.PG_HOST}:${secret.PG_PASSWORD}', workspace, { dev: { PG_HOST: 'db.example' } }, 'dev'))
       .toBe('customers@db.example:${secret.PG_PASSWORD}');
     const restored = new Blockly.Workspace();
@@ -327,7 +326,7 @@ describe('pipeline workspace', () => {
     const value = workspace.newBlock('value_literal');
     value.setFieldValue('renamed.csv', 'VALUE');
     assignment.getInput('VALUE')!.connection!.connect(value.outputConnection!);
-    const csv = workspace.getBlockById('csv')!;
+    const csv = workspace.getBlockById('csv-provider')!;
     csv.getInputTargetBlock('PATH')!.dispose();
     const reference = workspace.newBlock('variables_get');
     reference.setFieldValue(variable.getId(), 'VAR');
@@ -336,7 +335,7 @@ describe('pipeline workspace', () => {
 
     const definition = compileWorkspace(workspace);
     expect(definition.variables).toEqual([{ name: 'input_file', value: { kind: 'literal', id: value.id, value: 'renamed.csv' } }]);
-    expect(definition.steps[0]).toMatchObject({ pathExpression: { kind: 'variable', name: 'input_file' } });
+    expect(definition.steps[0]).toMatchObject({ provider: { pathExpression: { kind: 'variable', name: 'input_file' } } });
     const restored = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
@@ -373,7 +372,7 @@ describe('pipeline workspace', () => {
 
     const definition = compileWorkspace(workspace);
     expect(definition.variables).toEqual([{ name: 'filename', value: { kind: 'literal', id: value.id, value: 'input.csv' } }]);
-    expect(definition.steps.map(step => step.type)).toEqual(['csv', 'filter', 'parquet']);
+    expect(definition.steps.map(step => step.type)).toEqual(['read', 'filter', 'write']);
   });
 
   it('connects text expressions to comparison fields and UTC format', () => {
@@ -404,7 +403,7 @@ describe('pipeline workspace', () => {
     const rebuilt = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), rebuilt);
-      expect(compileWorkspace(rebuilt)).toEqual(definition);
+      expect(compileWorkspace(rebuilt)).toEqual(upgradeDefinition(definition));
       expect(rebuilt.getBlockById('csv')).not.toBeNull();
       expect(rebuilt.getBlockById('adults')).not.toBeNull();
       expect(rebuilt.getBlockById('parquet')).not.toBeNull();
@@ -425,7 +424,7 @@ describe('pipeline workspace', () => {
     const rebuilt = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), rebuilt);
-      expect(compileWorkspace(rebuilt)).toEqual(definition);
+      expect(compileWorkspace(rebuilt)).toEqual(upgradeDefinition(definition));
     } finally { rebuilt.dispose(); }
   });
 
@@ -440,7 +439,7 @@ describe('pipeline workspace', () => {
   });
 
   it('rejects malformed schemas before calling the backend', () => {
-    workspace.getBlockById('csv')!.data = JSON.stringify({ schema: [{ name: 'age', type: 'executable-code', nullable: false }] });
+    workspace.getBlockById('csv-provider')!.data = JSON.stringify({ schema: [{ name: 'age', type: 'executable-code', nullable: false }] });
     expect(() => compileWorkspace(workspace)).toThrow('Define or discover');
   });
 

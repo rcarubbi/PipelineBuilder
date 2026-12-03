@@ -54,7 +54,7 @@ internal sealed class LocalAccountService(
         if (user?.Email is null) return;
 
         var token = WebUtility.UrlEncode(await users.GeneratePasswordResetTokenAsync(user));
-        var baseUrl = configuration["Email:FrontendUrl"] ?? "http://localhost:5173";
+        var baseUrl = configuration["Email:FrontendUrl"] ?? throw new InvalidOperationException("Configure Email:FrontendUrl.");
         var link = $"{baseUrl.TrimEnd('/')}/?page=reset&email={Uri.EscapeDataString(user.Email)}&token={token}";
         await QueueEmail(user.Email, "Reset your Pipeline Builder password",
             $"Use this one-time link to reset your password:\n\n{link}\n\nIf you did not request this, ignore this email.",
@@ -67,9 +67,8 @@ internal sealed class LocalAccountService(
         var user = await users.FindByEmailAsync(email.Trim());
         if (user is null) return Error.Validation("Account.Activation", "This activation link is invalid or expired.");
         var result = await users.ConfirmEmailAsync(user, token);
-        return result.Succeeded
-            ? true
-            : result.Errors.Select(error => Error.Validation("Account.Activation", error.Description)).ToList();
+        if (result.Succeeded) return true;
+        return result.Errors.Select(error => Error.Validation("Account.Activation", error.Description)).ToList();
     }
 
     public async Task<ErrorOr<bool>> ResetPassword(string email, string token, string newPassword, CancellationToken ct)
@@ -196,7 +195,7 @@ internal sealed class LocalAccountService(
     {
         if (user.Email is null) return false;
         var token = WebUtility.UrlEncode(await users.GenerateEmailConfirmationTokenAsync(user));
-        var baseUrl = configuration["Email:FrontendUrl"] ?? "http://localhost:5173";
+        var baseUrl = configuration["Email:FrontendUrl"] ?? throw new InvalidOperationException("Configure Email:FrontendUrl.");
         var link = $"{baseUrl.TrimEnd('/')}/?page=activate&email={Uri.EscapeDataString(user.Email)}&token={token}";
         await QueueEmail(user.Email, "Activate your Pipeline Builder account",
             $"Activate your account using this one-time link:\n\n{link}\n\nIf you were not expecting this email, ignore it.", ct);

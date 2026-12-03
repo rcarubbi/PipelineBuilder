@@ -67,10 +67,10 @@ public static class PipelineTriggerValidation
         const int pageSize = 100;
         for (var skip = 0; skip < count; skip += pageSize)
         {
-            foreach (var summary in await queries.GetPipelines(skip, pageSize, ct))
+            foreach (var summaryId in (await queries.GetPipelines(skip, pageSize, ct)).Select(summary => summary.Id))
             {
-                if (summary.Id == pipelineId) continue;
-                if (await queries.GetPipeline(summary.Id, ct) is { } saved) definitions[saved.Id] = saved.Document;
+                if (summaryId == pipelineId) continue;
+                if (await queries.GetPipeline(summaryId, ct) is { } saved) definitions[saved.Id] = saved.Document;
             }
         }
 
@@ -89,9 +89,9 @@ public static class PipelineTriggerValidation
             visited.Add(current);
             return false;
         }
-        return HasCycle(pipelineId)
-            ? Error.Validation("Triggers.Cycle", "Pipeline completion triggers cannot form a dependency cycle.")
-            : true;
+        if (HasCycle(pipelineId))
+            return Error.Validation("Triggers.Cycle", "Pipeline completion triggers cannot form a dependency cycle.");
+        return true;
     }
 
     private static bool ValidEnvironments(string[]? environments, DocumentRecord document) =>

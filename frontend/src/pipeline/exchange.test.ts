@@ -1,5 +1,5 @@
 import * as Blockly from 'blockly/core';
-import { compileEnvironments, compileWorkspace, definitionToWorkspace, seedWorkspace } from '../blockly/workspace';
+import { compileEnvironments, compileWorkspace, definitionToWorkspace, seedWorkspace, upgradeDefinition } from '../blockly/workspace';
 import type { SavedPipeline } from './types';
 import { downloadPipeline, parseImport } from './exchange';
 
@@ -10,8 +10,9 @@ beforeEach(() => {
   const workspace = new Blockly.Workspace();
   seedWorkspace(workspace);
   const definition = compileWorkspace(workspace);
-  const csv = definition.steps[0];
-  if (csv.type === 'csv') csv.schema = csv.schema.map(column => ({ ...column, precision: 18, scale: 2 }));
+  const source = definition.steps[0];
+  if (source.type === 'read' && source.provider.providerType === 'csv')
+    source.provider.schema = source.provider.schema.map(column => ({ ...column, precision: 18, scale: 2 }));
   saved = { id: 'id-is-not-exported', revision: 3, document: {
     name: 'Customers', definition,
     workspace: Blockly.serialization.workspaces.save(workspace),
@@ -87,15 +88,19 @@ it('exports environment definitions created with Blockly environment blocks', as
 
 it('imports an exported pipeline with an API input', () => {
   const workspace = new Blockly.Workspace();
-  const input = workspace.newBlock('pipeline_apiInput');
-  input.data = JSON.stringify({
+  const input = workspace.newBlock('pipeline_read');
+  const provider = workspace.newBlock('provider_api');
+  provider.data = JSON.stringify({
     schema: [{ name: 'id', type: 'string', nullable: false, precision: 18, scale: 2 }],
     api: { url: 'https://example.com/items', dataPath: 'items', method: 'GET', format: 'json', authentication: 'basic', username: 'user', password: 'pass', token: 'bearer-token' },
   });
-  const output = workspace.newBlock('pipeline_parquet');
+  input.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+  const output = workspace.newBlock('pipeline_write');
+  const outputProvider = workspace.newBlock('provider_parquet');
   const path = workspace.newBlock('value_literal');
   path.setFieldValue('items.parquet', 'VALUE');
-  output.getInput('PATH')!.connection!.connect(path.outputConnection!);
+  outputProvider.getInput('PATH')!.connection!.connect(path.outputConnection!);
+  output.getInput('PROVIDER')!.connection!.connect(outputProvider.outputConnection!);
   input.nextConnection!.connect(output.previousConnection!);
   const document = {
     name: 'API pipeline', definition: compileWorkspace(workspace),
@@ -103,7 +108,9 @@ it('imports an exported pipeline with an API input', () => {
   };
   workspace.dispose();
 
-  expect(parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document }), 'api.json')).toEqual(document);
+  const imported = parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document }), 'api.json');
+  expect(imported.definition).toEqual(upgradeDefinition(document.definition));
+  expect(imported.name).toBe(document.name);
 });
 
 it('round-trips an exported PostgreSQL pipeline with secret and variable references', () => {
@@ -117,16 +124,18 @@ it('round-trips an exported PostgreSQL pipeline with secret and variable referen
   const document = { name: 'PostgreSQL import', definition, workspace: definitionToWorkspace(definition), environments: { dev: { PG_HOST: 'db.example' } } };
   const envelope = { format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document };
 
-  expect(parseImport(JSON.stringify(envelope), 'postgres.json')).toEqual(document);
+  const imported = parseImport(JSON.stringify(envelope), 'postgres.json');
+  expect(imported.definition).toEqual(upgradeDefinition(definition));
+  expect(imported.environments).toEqual(document.environments);
 });
 
 it('rebuilds Blockly and default variables from a definition-only file', () => {
   const definition = structuredClone(saved.document.definition);
-  const csv = definition.steps[0];
-  if (csv.type === 'csv') {
-    delete csv.pathExpression;
-    csv.path = '${INPUT_FILE}';
-    csv.schema = csv.schema.map(({ name, type }) => ({ name, type } as typeof csv.schema[number]));
+  const read = definition.steps[0];
+  if (read.type === 'read' && read.provider.providerType === 'csv') {
+    delete read.provider.pathExpression;
+    read.provider.path = '${INPUT_FILE}';
+    read.provider.schema = read.provider.schema.map(({ name, type }) => ({ name, type } as typeof read.provider.schema[number]));
   }
 
   const imported = parseImport(JSON.stringify(definition), 'customers-template.json');
@@ -159,7 +168,7 @@ it('rejects malformed environment values on a bare definition import', () => {
 it('rejects an exported workspace that disagrees with its executable definition', () => {
   const workspace = new Blockly.Workspace();
   Blockly.serialization.workspaces.load(saved.document.workspace, workspace);
-  workspace.getBlockById('csv')!.getInputTargetBlock('PATH')!.setFieldValue('different.csv', 'VALUE');
+  workspace.getBlockById('csv-provider')!.getInputTargetBlock('PATH')!.setFieldValue('different.csv', 'VALUE');
   const mismatched = { format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: {
     ...saved.document, workspace: Blockly.serialization.workspaces.save(workspace),
   } };
@@ -171,10 +180,12 @@ it('rejects an exported workspace that disagrees with its executable definition'
 it('imports backend exports with null optional fields omitted from Blockly data', () => {
   const document = structuredClone(saved.document);
   const definition = document.definition as unknown as Record<string, any>;
-  const csv = definition.steps[0];
-  csv.hasHeaderVariable = null;
-  csv.schema[0].typeVariable = null;
-  csv.schema[0].nullableVariable = null;
+  const read = definition.steps[0];
+  if (read.type === 'read' && read.provider.providerType === 'csv') {
+    read.provider.hasHeaderVariable = null as unknown as string;
+    read.provider.schema[0].typeVariable = null as unknown as string;
+    read.provider.schema[0].nullableVariable = null as unknown as string;
+  }
   const filter = definition.steps[1];
   filter.criteria.columnExpression = null;
   filter.criteria.valueExpression = null;

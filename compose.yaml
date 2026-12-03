@@ -52,7 +52,6 @@ services:
       Email__SmtpPort: "2525"
       Email__From: noreply@localhost
       Email__FrontendUrl: http://localhost:5173
-      Email__EnableSsl: "false"
       PipelineAlerts__Recipients: admin@localhost
       Files__InputRoot: /app/data/input
       Files__OutputRoot: /app/data/output

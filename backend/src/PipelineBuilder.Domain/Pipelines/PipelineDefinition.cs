@@ -4,6 +4,22 @@ public enum ColumnType { String, Boolean, Int64, Decimal, Double, Date, Timestam
 public sealed record Column(string Name, ColumnType Type, bool Nullable = false, int Precision = 18, int Scale = 2);
 public sealed record ColumnMapping(string Source, Column Target, string? Format = null);
 public abstract record PipelineStep(string Id);
+public abstract record DataProvider(string Id);
+public sealed record CsvDataProvider(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true,
+    string? HasHeaderVariable = null) : DataProvider(Id);
+public sealed record ExcelDataProvider(string Id, string Path, Column[]? Schema, string Sheet, bool HasHeader = true,
+    string? HasHeaderVariable = null) : DataProvider(Id);
+public sealed record ParquetDataProvider(string Id, string Path, Column[]? Schema) : DataProvider(Id);
+public sealed record ApiDataProvider(string Id, string Url, Column[] Schema, string DataPath = "", string Method = "GET",
+    string Format = "auto", string Authentication = "none", string? Username = null, string? Password = null,
+    string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
+    string? ClientId = null, string? ClientSecret = null, string? Scope = null, string? NextPath = null,
+    bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
+    string? UseLinkHeaderVariable = null) : DataProvider(Id);
+public sealed record PostgresDataProvider(string Id, string Host, string Port, string Database, string Username, string Password,
+    string SslMode, string Query, Column[] Schema) : DataProvider(Id);
+public sealed record ReadStep(string Id, DataProvider Provider) : PipelineStep(Id);
+public sealed record WriteStep(string Id, DataProvider Provider) : PipelineStep(Id);
 public sealed record CsvStep(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
 public sealed record ParquetInputStep(string Id, string Path, Column[] Schema) : PipelineStep(Id);
 public sealed record ExcelInputStep(string Id, string Path, Column[] Schema, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
@@ -26,12 +42,12 @@ public sealed record GroupAggregateStep(string Id, string[] GroupBy, AggregateCo
 public enum LookupMissingAction { Fail, Keep, Skip }
 public sealed record LookupMapping(string Source, Column Target);
 public sealed record LookupStep(string Id, string Path, Column[] Schema, string Key, string LookupKey, LookupMapping[] Columns,
-    LookupMissingAction OnMissing = LookupMissingAction.Fail, string Delimiter = ",") : PipelineStep(Id);
+    LookupMissingAction OnMissing = LookupMissingAction.Fail, string Delimiter = ",", DataProvider? Provider = null) : PipelineStep(Id);
 public enum JoinType { Inner, Left }
 public sealed record JoinKeyPair(string LeftColumn, string RightColumn);
 public sealed record JoinColumnMapping(string Source, Column Target);
 public sealed record JoinStep(string Id, string Path, string Format, Column[] RightSchema, JoinKeyPair[] Keys,
-    JoinColumnMapping[] Columns, JoinType Type = JoinType.Left, string Delimiter = ",", bool HasHeader = true) : PipelineStep(Id);
+    JoinColumnMapping[] Columns, JoinType Type = JoinType.Left, string Delimiter = ",", bool HasHeader = true, DataProvider? Provider = null) : PipelineStep(Id);
 public sealed record ParquetStep(string Id, string Path) : PipelineStep(Id);
 public sealed record CsvOutputStep(string Id, string Path, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
 public sealed record ExcelOutputStep(string Id, string Path, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
@@ -48,7 +64,8 @@ public static class PipelineValidation
         List<StepSchema> schemas = [];
         if (definition.FormatVersion != 1) issues.Add(new("", "Unsupported definition format version."));
         if (definition.Steps.Length is < 2 or > 100) issues.Add(new("", "A pipeline needs 2 to 100 steps."));
-        if (definition.Steps.FirstOrDefault() is not (CsvStep or ParquetInputStep or ExcelInputStep or ApiInputStep or PostgresInputStep) || definition.Steps.LastOrDefault() is not (ParquetStep or CsvOutputStep or ExcelOutputStep))
+        if (definition.Steps.FirstOrDefault() is not (ReadStep or CsvStep or ParquetInputStep or ExcelInputStep or ApiInputStep or PostgresInputStep) ||
+            definition.Steps.LastOrDefault() is not (WriteStep or ParquetStep or CsvOutputStep or ExcelOutputStep))
             issues.Add(new("", "Connect one input to one final output."));
         HashSet<string> ids = [];
         Column[] current = [];
@@ -57,8 +74,40 @@ public static class PipelineValidation
             var step = definition.Steps[index];
             var input = current;
             if (string.IsNullOrWhiteSpace(step.Id) || !ids.Add(step.Id)) issues.Add(new(step.Id, "Block IDs must be present and unique."));
+            if (step is ReadStep or WriteStep || step is LookupStep { Provider: not null } || step is JoinStep { Provider: not null })
+            {
+                var provider = step switch
+                {
+                    ReadStep read => read.Provider,
+                    WriteStep write => write.Provider,
+                    LookupStep lookup => lookup.Provider,
+                    JoinStep join => join.Provider,
+                    _ => null
+                };
+                if (provider is not null && (string.IsNullOrWhiteSpace(provider.Id) || !ids.Add(provider.Id)))
+                    issues.Add(new(provider.Id, "Provider block IDs must be present and unique."));
+            }
             switch (step)
             {
+                case ReadStep read:
+                    if (index != 0) issues.Add(new(step.Id, "Read must be first and unique."));
+                    if (read.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider or ApiDataProvider or PostgresDataProvider))
+                        issues.Add(new(read.Provider.Id, "Choose a supported read provider."));
+                    ValidateSourceProvider(read.Provider, issues);
+                    current = ProviderSchema(read.Provider);
+                    if (current.Length == 0) issues.Add(new(read.Provider.Id, "Read provider needs a schema."));
+                    break;
+                case WriteStep write:
+                    if (index != definition.Steps.Length - 1) issues.Add(new(step.Id, "Write must be last and unique."));
+                    if (write.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider))
+                        issues.Add(new(write.Provider.Id, "Choose a supported write provider."));
+                    if (string.IsNullOrWhiteSpace(ProviderPath(write.Provider))) issues.Add(new(write.Provider.Id, "Output path is required."));
+                    if (write.Provider is CsvDataProvider csvWrite && !HasVariable(csvWrite.Delimiter) &&
+                        (csvWrite.Delimiter.Length != 1 || csvWrite.Delimiter is "\r" or "\n" or "\""))
+                        issues.Add(new(write.Provider.Id, "Choose one valid output CSV delimiter."));
+                    if (write.Provider is ExcelDataProvider excelWrite && string.IsNullOrWhiteSpace(excelWrite.Sheet))
+                        issues.Add(new(write.Provider.Id, "Excel output sheet name is required."));
+                    break;
                 case CsvStep csv:
                     if (index != 0) issues.Add(new(step.Id, "CSV input must be first and unique."));
                     if (string.IsNullOrWhiteSpace(csv.Path)) issues.Add(new(step.Id, "Input path is required."));
@@ -128,15 +177,21 @@ public static class PipelineValidation
                 }
                 case LookupStep lookup:
                 {
-                    var referenceSchema = lookup.Schema ?? [];
-                    if (string.IsNullOrWhiteSpace(lookup.Path)) issues.Add(new(step.Id, "Lookup reference CSV path is required."));
-                    if (lookup.Delimiter.Length != 1 || lookup.Delimiter is "\r" or "\n" or "\"")
-                        issues.Add(new(step.Id, "Choose one valid lookup CSV delimiter."));
+                    if (lookup.Provider is not null && lookup.Provider is not CsvDataProvider)
+                        issues.Add(new(lookup.Provider.Id, "Lookup supports CSV reference providers."));
+                    var csvProvider = lookup.Provider as CsvDataProvider;
+                    var referenceSchema = csvProvider?.Schema ?? lookup.Schema ?? [];
+                    var referencePath = csvProvider?.Path ?? lookup.Path;
+                    var referenceDelimiter = csvProvider?.Delimiter ?? lookup.Delimiter;
+                    var providerBlockId = lookup.Provider?.Id ?? step.Id;
+                    if (string.IsNullOrWhiteSpace(referencePath)) issues.Add(new(providerBlockId, "Lookup reference CSV path is required."));
+                    if (referenceDelimiter.Length != 1 || referenceDelimiter is "\r" or "\n" or "\"")
+                        issues.Add(new(providerBlockId, "Choose one valid lookup CSV delimiter."));
                     if (!Enum.IsDefined(lookup.OnMissing)) issues.Add(new(step.Id, "Choose Fail, Keep or Skip for lookup misses."));
-                    if (lookup.Schema is not { Length: >= 1 and <= 200 } ||
-                        lookup.Schema.Any(column => column is null || string.IsNullOrWhiteSpace(column.Name)) ||
-                        lookup.Schema.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count() != lookup.Schema.Length)
-                        issues.Add(new(step.Id, "Lookup reference schema needs 1 to 200 uniquely named columns."));
+                    if (referenceSchema is not { Length: >= 1 and <= 200 } ||
+                        referenceSchema.Any(column => column is null || string.IsNullOrWhiteSpace(column.Name)) ||
+                        referenceSchema.Select(c => c.Name).Distinct(StringComparer.Ordinal).Count() != referenceSchema.Length)
+                        issues.Add(new(providerBlockId, "Lookup reference schema needs 1 to 200 uniquely named columns."));
                     foreach (var column in referenceSchema)
                     {
                         if (!Enum.IsDefined(column.Type)) issues.Add(new(step.Id, $"Unknown lookup column type for '{column.Name}'."));
@@ -166,23 +221,38 @@ public static class PipelineValidation
                 }
                 case JoinStep join:
                 {
-                    if (index == 0 || index == definition.Steps.Length - 1 || string.IsNullOrWhiteSpace(join.Path))
-                        issues.Add(new(step.Id, "Join requires an input path and must be between the main input and output."));
-                    if (join.Format is not ("csv" or "parquet"))
-                        issues.Add(new(step.Id, "Join reference format must be CSV or Parquet."));
-                    if (join.Format == "csv" && (join.Delimiter is null || join.Delimiter.Length != 1 || join.Delimiter is "\r" or "\n" or "\""))
-                        issues.Add(new(step.Id, "Choose one valid join CSV delimiter."));
-                    if (join.RightSchema is not { Length: >= 1 and <= 200 } ||
-                        join.RightSchema.Any(column => column is null || string.IsNullOrWhiteSpace(column.Name)) ||
-                        join.RightSchema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != join.RightSchema.Length)
-                        issues.Add(new(step.Id, "Join reference schema needs 1 to 200 uniquely named columns."));
+                    if (join.Provider is not null && join.Provider is not (CsvDataProvider or ParquetDataProvider))
+                        issues.Add(new(join.Provider.Id, "Join supports CSV and Parquet reference providers."));
+                    var csvProvider = join.Provider as CsvDataProvider;
+                    var parquetProvider = join.Provider as ParquetDataProvider;
+                    var referencePath = csvProvider?.Path ?? parquetProvider?.Path ?? join.Path;
+                    var referenceFormat = join.Provider switch
+                    {
+                        CsvDataProvider => "csv",
+                        ParquetDataProvider => "parquet",
+                        _ => join.Format
+                    };
+                    var rightSchema = csvProvider?.Schema ?? parquetProvider?.Schema ?? join.RightSchema;
+                    var delimiter = csvProvider?.Delimiter ?? join.Delimiter;
+                    var providerBlockId = join.Provider?.Id ?? step.Id;
+                    if (index == 0 || index == definition.Steps.Length - 1 || string.IsNullOrWhiteSpace(referencePath))
+                        issues.Add(new(index == 0 || index == definition.Steps.Length - 1 ? step.Id : providerBlockId,
+                            "Join requires an input path and must be between the main input and output."));
+                    if (referenceFormat is not ("csv" or "parquet"))
+                        issues.Add(new(providerBlockId, "Join reference format must be CSV or Parquet."));
+                    if (referenceFormat == "csv" && (delimiter is null || delimiter.Length != 1 || delimiter is "\r" or "\n" or "\""))
+                        issues.Add(new(providerBlockId, "Choose one valid join CSV delimiter."));
+                    if (rightSchema is not { Length: >= 1 and <= 200 } ||
+                        rightSchema.Any(column => column is null || string.IsNullOrWhiteSpace(column.Name)) ||
+                        rightSchema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != rightSchema.Length)
+                        issues.Add(new(providerBlockId, "Join reference schema needs 1 to 200 uniquely named columns."));
                     else
-                        foreach (var column in join.RightSchema)
+                        foreach (var column in rightSchema)
                         {
-                            if (!Enum.IsDefined(column.Type)) issues.Add(new(step.Id, $"Unknown join reference column type for '{column.Name}'."));
+                            if (!Enum.IsDefined(column.Type)) issues.Add(new(providerBlockId, $"Unknown join reference column type for '{column.Name}'."));
                             if (column.Type == ColumnType.Decimal && (column.Precision is < 1 or > 28 ||
                                 column.Scale < 0 || column.Scale > column.Precision))
-                                issues.Add(new(step.Id, $"Invalid decimal precision or scale for join reference column '{column.Name}'."));
+                                issues.Add(new(providerBlockId, $"Invalid decimal precision or scale for join reference column '{column.Name}'."));
                         }
                     if (!Enum.IsDefined(join.Type)) issues.Add(new(step.Id, "Choose an Inner or Left join."));
                     var leftKeys = new HashSet<string>(StringComparer.Ordinal);
@@ -198,7 +268,7 @@ public static class PipelineValidation
                             continue;
                         }
                         var leftColumn = current.FirstOrDefault(column => column.Name == key.LeftColumn);
-                        var rightColumn = join.RightSchema?.FirstOrDefault(column => column.Name == key.RightColumn);
+                        var rightColumn = rightSchema.FirstOrDefault(column => column.Name == key.RightColumn);
                         if (leftColumn is null) issues.Add(new(step.Id, $"Unknown left join key '{key.LeftColumn}'."));
                         if (rightColumn is null) issues.Add(new(step.Id, $"Unknown right join key '{key.RightColumn}'."));
                         else if (leftColumn is not null && leftColumn.Type != rightColumn.Type)
@@ -207,7 +277,7 @@ public static class PipelineValidation
                     var outputNames = new HashSet<string>(current.Select(column => column.Name), StringComparer.Ordinal);
                     foreach (var mapping in join.Columns ?? [])
                     {
-                        var source = join.RightSchema?.FirstOrDefault(column => column.Name == mapping?.Source);
+                        var source = rightSchema.FirstOrDefault(column => column.Name == mapping?.Source);
                         if (mapping is null || source is null || string.IsNullOrWhiteSpace(mapping.Target?.Name))
                         {
                             issues.Add(new(step.Id, $"Unknown or invalid join output column '{mapping?.Source}'."));
@@ -287,7 +357,7 @@ public static class PipelineValidation
                     issues.Add(new(step.Id, "Unsupported block."));
                     break;
             }
-            if ((current.Length is < 1 or > 200) && step is not (ParquetStep or CsvOutputStep or ExcelOutputStep)) issues.Add(new(step.Id, "Schemas need 1 to 200 columns."));
+            if ((current.Length is < 1 or > 200) && step is not (WriteStep or ParquetStep or CsvOutputStep or ExcelOutputStep)) issues.Add(new(step.Id, "Schemas need 1 to 200 columns."));
             HashSet<string> names = new(StringComparer.Ordinal);
             foreach (var column in current)
             {
@@ -296,7 +366,7 @@ public static class PipelineValidation
                 if (column.Type == ColumnType.Decimal && (column.Precision is < 1 or > 28 || column.Scale < 0 || column.Scale > column.Precision))
                     issues.Add(new(step.Id, "Decimal precision must be 1–28; scale must be between zero and precision."));
             }
-            schemas.Add(new(step.Id, input, step is ParquetStep or CsvOutputStep or ExcelOutputStep ? [] : current));
+            schemas.Add(new(step.Id, input, step is WriteStep or ParquetStep or CsvOutputStep or ExcelOutputStep ? [] : current));
         }
         return new(issues.ToArray(), schemas.ToArray());
     }
@@ -305,4 +375,77 @@ public static class PipelineValidation
         value is not null && value.StartsWith("${secret.", StringComparison.Ordinal) && value.EndsWith('}') &&
         value.Length > 10 && value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
     private static bool HasVariable(string? value) => value?.Contains("${", StringComparison.Ordinal) == true;
+
+    private static void ValidateSourceProvider(DataProvider provider, List<PipelineIssue> issues)
+    {
+        var id = provider.Id;
+        switch (provider)
+        {
+            case CsvDataProvider csv:
+                if (string.IsNullOrWhiteSpace(csv.Path)) issues.Add(new(id, "Input path is required."));
+                if (!HasVariable(csv.Delimiter) && (csv.Delimiter.Length != 1 || csv.Delimiter is "\r" or "\n" or "\""))
+                    issues.Add(new(id, "Choose one valid delimiter character."));
+                break;
+            case ExcelDataProvider excel:
+                if (string.IsNullOrWhiteSpace(excel.Path) || string.IsNullOrWhiteSpace(excel.Sheet))
+                    issues.Add(new(id, "Excel input needs a path and sheet name."));
+                break;
+            case ParquetDataProvider parquet when string.IsNullOrWhiteSpace(parquet.Path):
+                issues.Add(new(id, "Parquet input path is required."));
+                break;
+            case ApiDataProvider api:
+                if (!HasVariable(api.Url) && (!Uri.TryCreate(api.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")))
+                    issues.Add(new(id, "API input needs an absolute HTTP or HTTPS URL."));
+                if (api.Url.Length > 4096 || api.DataPath.Length > 512 || (api.NextPath?.Length ?? 0) > 512)
+                    issues.Add(new(id, "API URL and response paths exceed their length limits."));
+                if ((api.Body?.Length ?? 0) > 1_048_576 || api.Headers?.Count > 50)
+                    issues.Add(new(id, "API request body is limited to 1 MiB and custom headers to 50."));
+                if (!HasVariable(api.Method) && api.Method is not ("GET" or "POST")) issues.Add(new(id, "API method must be GET or POST."));
+                if (!HasVariable(api.Format) && api.Format is not ("auto" or "json" or "xml")) issues.Add(new(id, "API format must be auto, json or xml."));
+                if (!HasVariable(api.Authentication) && api.Authentication is not ("none" or "basic" or "bearer" or "apiKey" or "oauth2"))
+                    issues.Add(new(id, "Unsupported API authentication mode."));
+                if (api.Authentication == "oauth2" && (string.IsNullOrWhiteSpace(api.OAuthTokenUrl) || string.IsNullOrWhiteSpace(api.ClientId) || string.IsNullOrWhiteSpace(api.ClientSecret)))
+                    issues.Add(new(id, "OAuth 2.0 Client Credentials requires token URL, client ID and client secret."));
+                if (api.Authentication == "basic" && !IsSecretReference(api.Password) ||
+                    api.Authentication == "bearer" && !IsSecretReference(api.Token) ||
+                    api.Authentication == "apiKey" && !IsSecretReference(api.ApiKey) ||
+                    api.Authentication == "oauth2" && !IsSecretReference(api.ClientSecret))
+                    issues.Add(new(id, "Credentials must use a server-side ${secret.NAME} reference."));
+                if (api.Headers?.Any(header => header.Key.Length > 128 || header.Value.Length > 4096 ||
+                    (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || header.Key.Contains("api-key", StringComparison.OrdinalIgnoreCase)) &&
+                    !IsSecretReference(header.Value)) == true)
+                    issues.Add(new(id, "Sensitive custom headers must use ${secret.NAME}; header values are limited to 4096 characters."));
+                break;
+            case PostgresDataProvider postgres:
+                if (string.IsNullOrWhiteSpace(postgres.Host) || string.IsNullOrWhiteSpace(postgres.Database) ||
+                    string.IsNullOrWhiteSpace(postgres.Username) || string.IsNullOrWhiteSpace(postgres.Query))
+                    issues.Add(new(id, "PostgreSQL input needs a host, database, username and SQL query."));
+                if (!HasVariable(postgres.Port) && (!int.TryParse(postgres.Port, out var port) || port is < 1 or > 65535))
+                    issues.Add(new(id, "PostgreSQL port must be between 1 and 65535."));
+                if (!HasVariable(postgres.SslMode) && postgres.SslMode is not ("Disable" or "Prefer" or "Require" or "VerifyCA" or "VerifyFull"))
+                    issues.Add(new(id, "Choose a supported PostgreSQL SSL mode."));
+                if (postgres.Query.Length > 65536) issues.Add(new(id, "PostgreSQL query is limited to 64 KiB."));
+                if (!string.IsNullOrEmpty(postgres.Password) && !IsSecretReference(postgres.Password))
+                    issues.Add(new(id, "PostgreSQL passwords must use a server-side ${secret.NAME} reference."));
+                break;
+        }
+    }
+
+    private static Column[] ProviderSchema(DataProvider provider) => provider switch
+    {
+        CsvDataProvider csv => csv.Schema,
+        ExcelDataProvider { Schema: not null } excel => excel.Schema,
+        ParquetDataProvider { Schema: not null } parquet => parquet.Schema,
+        ApiDataProvider api => api.Schema,
+        PostgresDataProvider postgres => postgres.Schema,
+        _ => []
+    };
+
+    private static string ProviderPath(DataProvider provider) => provider switch
+    {
+        CsvDataProvider csv => csv.Path,
+        ExcelDataProvider excel => excel.Path,
+        ParquetDataProvider parquet => parquet.Path,
+        _ => ""
+    };
 }

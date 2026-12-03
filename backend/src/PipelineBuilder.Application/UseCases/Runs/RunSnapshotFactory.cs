@@ -129,10 +129,50 @@ public static partial class RunSnapshotFactory
                 if (int.TryParse(Resolve(expression), NumberStyles.Integer, CultureInfo.InvariantCulture, out var resolved)) return resolved;
                 throw new PipelineDataException("Integer property variable did not resolve to a whole number.");
             }
+            DataProviderRecord ResolveProvider(DataProviderRecord provider) => provider switch
+            {
+                CsvProviderRecord csv => csv with
+                {
+                    Path = csv.PathExpression is null ? Resolve(csv.Path) : Evaluate(csv.PathExpression, 0),
+                    PathExpression = null, Delimiter = Resolve(csv.Delimiter), HasHeader = ResolveBoolean(csv.HasHeader, csv.HasHeaderVariable),
+                    HasHeaderVariable = null, Schema = csv.Schema.Select(ResolveColumn).ToArray()
+                },
+                ExcelProviderRecord excel => excel with
+                {
+                    Path = excel.PathExpression is null ? Resolve(excel.Path) : Evaluate(excel.PathExpression, 0),
+                    PathExpression = null, Sheet = Resolve(excel.Sheet), HasHeader = ResolveBoolean(excel.HasHeader, excel.HasHeaderVariable),
+                    HasHeaderVariable = null, Schema = excel.Schema?.Select(ResolveColumn).ToArray()
+                },
+                ParquetProviderRecord parquet => parquet with
+                {
+                    Path = parquet.PathExpression is null ? Resolve(parquet.Path) : Evaluate(parquet.PathExpression, 0),
+                    PathExpression = null, Schema = parquet.Schema?.Select(ResolveColumn).ToArray()
+                },
+                ApiProviderRecord api => api with
+                {
+                    Url = Resolve(api.Url), Method = Resolve(api.Method), Format = Resolve(api.Format), Authentication = Resolve(api.Authentication),
+                    DataPath = Resolve(api.DataPath), Username = Resolve(api.Username ?? ""), Password = Resolve(api.Password ?? ""),
+                    Token = Resolve(api.Token ?? ""), ApiKeyName = Resolve(api.ApiKeyName ?? ""), ApiKey = Resolve(api.ApiKey ?? ""),
+                    OAuthTokenUrl = Resolve(api.OAuthTokenUrl ?? ""), ClientId = Resolve(api.ClientId ?? ""),
+                    ClientSecret = Resolve(api.ClientSecret ?? ""), Scope = Resolve(api.Scope ?? ""), NextPath = Resolve(api.NextPath ?? ""),
+                    UseLinkHeader = ResolveBoolean(api.UseLinkHeader, api.UseLinkHeaderVariable), UseLinkHeaderVariable = null,
+                    Body = Resolve(api.Body ?? ""), Headers = api.Headers?.ToDictionary(p => Resolve(p.Key), p => Resolve(p.Value), StringComparer.OrdinalIgnoreCase),
+                    Schema = api.Schema.Select(ResolveColumn).ToArray()
+                },
+                PostgresProviderRecord postgres => postgres with
+                {
+                    Host = Resolve(postgres.Host), Port = Resolve(postgres.Port), Database = Resolve(postgres.Database),
+                    Username = Resolve(postgres.Username), Password = Resolve(postgres.Password), SslMode = Resolve(postgres.SslMode),
+                    Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray()
+                },
+                _ => throw new PipelineDataException("Unsupported data provider.", provider.Id)
+            };
             var definition = pipeline.Document.Definition with
             {
                 Steps = pipeline.Document.Definition.Steps.Select(step => step switch
                 {
+                    ReadRecord read => read with { Provider = ResolveProvider(read.Provider) },
+                    WriteRecord write => write with { Provider = ResolveProvider(write.Provider) },
                     CsvRecord csv => (StepRecord)(csv with { Path = csv.PathExpression is null ? Resolve(csv.Path) : Evaluate(csv.PathExpression, 0), Delimiter = Resolve(csv.Delimiter), HasHeader = ResolveBoolean(csv.HasHeader, csv.HasHeaderVariable), HasHeaderVariable = null, Schema = csv.Schema.Select(ResolveColumn).ToArray(), PathExpression = null }),
                     ParquetRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), PathExpression = null },
                     CsvOutputRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), Delimiter = Resolve(output.Delimiter), HasHeader = ResolveBoolean(output.HasHeader, output.HasHeaderVariable), HasHeaderVariable = null, PathExpression = null },
@@ -149,27 +189,38 @@ public static partial class RunSnapshotFactory
                             Target = ResolveColumn(item.Target)
                         }).ToArray()
                     },
+                    LookupRecord lookup when lookup.Provider is not null => lookup with
+                    {
+                        Provider = ResolveProvider(lookup.Provider), Key = Resolve(lookup.Key), LookupKey = Resolve(lookup.LookupKey),
+                        Columns = (lookup.Columns ?? []).Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
+                    },
                     LookupRecord lookup => lookup with
                     {
-                        Path = lookup.PathExpression is null ? Resolve(lookup.Path) : Evaluate(lookup.PathExpression, 0),
+                        Path = lookup.PathExpression is null ? Resolve(lookup.Path ?? "") : Evaluate(lookup.PathExpression, 0),
                         PathExpression = null,
-                        Delimiter = Resolve(lookup.Delimiter),
+                        Delimiter = Resolve(lookup.Delimiter ?? ","),
                         Key = Resolve(lookup.Key),
                         LookupKey = Resolve(lookup.LookupKey),
-                        Schema = lookup.Schema.Select(ResolveColumn).ToArray(),
-                        Columns = lookup.Columns.Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
+                        Schema = (lookup.Schema ?? []).Select(ResolveColumn).ToArray(),
+                        Columns = (lookup.Columns ?? []).Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
+                    },
+                    JoinRecord join when join.Provider is not null => join with
+                    {
+                        Provider = ResolveProvider(join.Provider),
+                        Keys = (join.Keys ?? []).Select(key => key with { LeftColumn = Resolve(key.LeftColumn), RightColumn = Resolve(key.RightColumn) }).ToArray(),
+                        Columns = (join.Columns ?? []).Select(column => column with { Source = Resolve(column.Source), Target = ResolveColumn(column.Target) }).ToArray()
                     },
                     JoinRecord join => join with
                     {
-                        Path = join.PathExpression is null ? Resolve(join.Path) : Evaluate(join.PathExpression, 0),
+                        Path = join.PathExpression is null ? Resolve(join.Path ?? "") : Evaluate(join.PathExpression, 0),
                         PathExpression = null,
-                        RightSchema = join.RightSchema.Select(ResolveColumn).ToArray(),
-                        Keys = join.Keys.Select(key => key with
+                        RightSchema = (join.RightSchema ?? []).Select(ResolveColumn).ToArray(),
+                        Keys = (join.Keys ?? []).Select(key => key with
                         {
                             LeftColumn = Resolve(key.LeftColumn),
                             RightColumn = Resolve(key.RightColumn)
                         }).ToArray(),
-                        Columns = join.Columns.Select(column => column with
+                        Columns = (join.Columns ?? []).Select(column => column with
                         {
                             Source = Resolve(column.Source),
                             Target = ResolveColumn(column.Target)

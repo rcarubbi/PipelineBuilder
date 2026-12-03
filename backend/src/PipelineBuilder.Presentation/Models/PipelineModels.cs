@@ -20,6 +20,8 @@ public sealed record DefinitionModel([property: JsonRequired] int FormatVersion,
 }
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(ReadModel), "read")]
+[JsonDerivedType(typeof(WriteModel), "write")]
 [JsonDerivedType(typeof(CsvModel), "csv")]
 [JsonDerivedType(typeof(MapModel), "map")]
 [JsonDerivedType(typeof(FilterModel), "filter")]
@@ -39,19 +41,21 @@ public abstract record StepModel(string Id)
     public abstract StepRecord MapTo();
     public static StepModel MapFrom(StepRecord step) => step switch
     {
+        ReadRecord read => new ReadModel(read.Id, read.Provider),
+        WriteRecord write => new WriteModel(write.Id, write.Provider),
         CsvRecord csv => new CsvModel(csv.Id, csv.Path, csv.Schema.Select(ColumnModel.MapFrom).ToArray(), csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         MapRecord map => new MapModel(map.Id, map.Mappings.Select(m => new MappingModel(m.Source, ColumnModel.MapFrom(m.Target), m.Format)).ToArray()),
         FilterRecord filter => new FilterModel(filter.Id, PredicateModel.MapFrom(filter.Criteria)),
         ValidateRowsRecord validate => new ValidateRowsModel(validate.Id, validate.Rules.Select(r => new ValidationRuleModel(r.Name, PredicateModel.MapFrom(r.Criteria))).ToArray(), validate.OnInvalid),
         GroupAggregateRecord aggregate => new GroupAggregateModel(aggregate.Id, aggregate.GroupBy,
             aggregate.Aggregations.Select(item => new AggregationModel(item.Operation, ColumnModel.MapFrom(item.Target), item.Source)).ToArray(), aggregate.MaxGroups),
-        LookupRecord lookup => new LookupModel(lookup.Id, lookup.Path, lookup.Schema.Select(ColumnModel.MapFrom).ToArray(), lookup.Key, lookup.LookupKey,
-            lookup.Columns.Select(mapping => new MappingModel(mapping.Source, ColumnModel.MapFrom(mapping.Target))).ToArray(),
-            lookup.OnMissing, lookup.Delimiter, lookup.PathExpression),
-        JoinRecord join => new JoinModel(join.Id, join.Path, join.Format, join.RightSchema.Select(ColumnModel.MapFrom).ToArray(),
-            join.Keys.Select(key => new JoinKeyModel(key.LeftColumn, key.RightColumn)).ToArray(),
-            join.Columns.Select(column => new JoinColumnModel(column.Source, ColumnModel.MapFrom(column.Target))).ToArray(),
-            join.JoinType, join.Delimiter, join.HasHeader, join.PathExpression),
+        LookupRecord lookup => new LookupModel(lookup.Id, lookup.Path, lookup.Schema?.Select(ColumnModel.MapFrom).ToArray(), lookup.Key, lookup.LookupKey,
+            lookup.Columns?.Select(mapping => new MappingModel(mapping.Source, ColumnModel.MapFrom(mapping.Target))).ToArray(),
+            lookup.OnMissing, lookup.Delimiter, lookup.PathExpression, lookup.Provider),
+        JoinRecord join => new JoinModel(join.Id, join.Path, join.Format, join.RightSchema?.Select(ColumnModel.MapFrom).ToArray(),
+            join.Keys?.Select(key => new JoinKeyModel(key.LeftColumn, key.RightColumn)).ToArray(),
+            join.Columns?.Select(column => new JoinColumnModel(column.Source, ColumnModel.MapFrom(column.Target))).ToArray(),
+            join.JoinType, join.Delimiter, join.HasHeader, join.PathExpression, join.Provider),
         ParquetRecord parquet => new ParquetModel(parquet.Id, parquet.Path, parquet.PathExpression),
         CsvOutputRecord csv => new CsvOutputModel(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         ParquetInputRecord parquet => new ParquetInputModel(parquet.Id, parquet.Path, parquet.Schema.Select(ColumnModel.MapFrom).ToArray(), parquet.PathExpression),
@@ -149,9 +153,12 @@ public sealed record DocumentModel(string Name, DefinitionModel Definition, [pro
     public JsonElement? TriggerPayload
     {
         get => Triggers is null ? null : JsonSerializer.SerializeToElement(Triggers, typeof(PipelineTriggerRecord[]), TriggerJson.Options);
-        init => Triggers = value is null
-            ? null
-            : value.Value.ValueKind == JsonValueKind.Array ? TriggerJson.Deserialize(value.Value) : [];
+        init
+        {
+            if (value is null) Triggers = null;
+            else if (value.Value.ValueKind == JsonValueKind.Array) Triggers = TriggerJson.Deserialize(value.Value);
+            else Triggers = [];
+        }
     }
 
     [JsonIgnore]
@@ -246,23 +253,41 @@ public sealed record GroupAggregateModel(string Id, string[] GroupBy, Aggregatio
     public override StepRecord MapTo() => new GroupAggregateRecord(Id, GroupBy,
         Aggregations?.Select(item => new AggregationRecord(item.Operation, item.Source, item.Target.MapTo())).ToArray()!, MaxGroups);
 }
-public sealed record LookupModel(string Id, string Path, ColumnModel[] Schema, string Key, string LookupKey, MappingModel[] Columns,
-    string OnMissing = "Fail", string Delimiter = ",", TextExpressionRecord? PathExpression = null) : StepModel(Id)
+public sealed record LookupModel(string Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Path = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ColumnModel[]? Schema = null,
+    string Key = "", string LookupKey = "", MappingModel[]? Columns = null, string OnMissing = "Fail",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Delimiter = null,
+    TextExpressionRecord? PathExpression = null, DataProviderRecord? Provider = null) : StepModel(Id)
 {
-    public override StepRecord MapTo() => new LookupRecord(Id, Path, Schema?.Select(column => column.MapTo()).ToArray()!, Key, LookupKey,
-        Columns?.Select(mapping => new MappingRecord(mapping.Source, mapping.Target.MapTo())).ToArray()!, OnMissing, Delimiter, PathExpression);
+    public override StepRecord MapTo() => new LookupRecord(Id, Path, Schema?.Select(column => column.MapTo()).ToArray(), Key, LookupKey,
+        Columns?.Select(mapping => new MappingRecord(mapping.Source, mapping.Target.MapTo())).ToArray(), OnMissing, Delimiter, PathExpression)
+        { Provider = Provider };
 }
 public sealed record JoinKeyModel(string LeftColumn, string RightColumn);
 public sealed record JoinColumnModel(string Source, ColumnModel Target);
-public sealed record JoinModel(string Id, string Path, string Format, ColumnModel[] RightSchema, JoinKeyModel[] Keys,
-    JoinColumnModel[] Columns, string JoinType = "Left", string Delimiter = ",", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null) : StepModel(Id)
+public sealed record JoinModel(string Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Path = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Format = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ColumnModel[]? RightSchema = null,
+    JoinKeyModel[]? Keys = null, JoinColumnModel[]? Columns = null, string JoinType = "Left",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Delimiter = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasHeader = null,
+    TextExpressionRecord? PathExpression = null, DataProviderRecord? Provider = null) : StepModel(Id)
 {
     public override StepRecord MapTo() => new JoinRecord(Id, Path, Format,
-        RightSchema?.Select(column => column?.MapTo()!).ToArray()!,
-        Keys?.Select(key => new JoinKeyRecord(key.LeftColumn, key.RightColumn)).ToArray()!,
-        Columns?.Select(column => new JoinColumnRecord(column.Source, column.Target?.MapTo()!)).ToArray()!,
-        JoinType, Delimiter, HasHeader, PathExpression);
+        RightSchema?.Select(column => column?.MapTo()!).ToArray(),
+        Keys?.Select(key => new JoinKeyRecord(key.LeftColumn, key.RightColumn)).ToArray(),
+        Columns?.Select(column => new JoinColumnRecord(column.Source, column.Target?.MapTo()!)).ToArray(),
+        JoinType, Delimiter, HasHeader, PathExpression) { Provider = Provider };
+}
+public sealed record ReadModel(string Id, DataProviderRecord Provider) : StepModel(Id)
+{
+    public override StepRecord MapTo() => new ReadRecord(Id, Provider);
+}
+public sealed record WriteModel(string Id, DataProviderRecord Provider) : StepModel(Id)
+{
+    public override StepRecord MapTo() => new WriteRecord(Id, Provider);
 }
 public sealed record ValidationRuleModel(string Name, PredicateModel Criteria);
 public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, string OnInvalid = "Fail") : StepModel(Id)

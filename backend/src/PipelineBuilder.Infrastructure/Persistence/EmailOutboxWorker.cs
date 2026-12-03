@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Mail;
 using System.Net.Mime;
@@ -26,7 +27,7 @@ internal sealed class EmailOutboxWorker(
                 if (!await ProcessOne(stoppingToken))
                     await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception exception)
             {
                 logger.LogError(exception, "Email outbox processing failed.");
@@ -35,6 +36,7 @@ internal sealed class EmailOutboxWorker(
         }
     }
 
+    [SuppressMessage("Security", "S5332:EnableSsl should be set to true", Justification = "TLS is enforced outside Development; the local Papercut relay only accepts plaintext SMTP.")]
     private async Task<bool> ProcessOne(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -63,10 +65,12 @@ internal sealed class EmailOutboxWorker(
             message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(
                 AccountEmailLayout.ToHtml(item.Subject, item.Body), Encoding.UTF8, MediaTypeNames.Text.Html));
             using var client = new SmtpClient(configuration["Email:SmtpHost"] ?? "localhost",
-                int.TryParse(configuration["Email:SmtpPort"], out var port) ? port : 2525)
+                int.TryParse(configuration["Email:SmtpPort"], out var port) ? port : 2525) { EnableSsl = true };
+            if (environment.IsDevelopment())
             {
-                EnableSsl = bool.TryParse(configuration["Email:EnableSsl"], out var ssl) ? ssl : !environment.IsDevelopment()
-            };
+                // Papercut's local development listener is plaintext.
+                client.EnableSsl = false;
+            }
             if (!string.IsNullOrWhiteSpace(configuration["Email:Username"]))
                 client.Credentials = new NetworkCredential(configuration["Email:Username"], configuration["Email:Password"]);
             await client.SendMailAsync(message, ct);

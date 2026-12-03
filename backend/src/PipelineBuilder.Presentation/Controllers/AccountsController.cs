@@ -37,11 +37,14 @@ public sealed class AccountsController(
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!Guid.TryParse(currentUserId, out var actorId)) return Unauthorized();
         var result = await accounts.DeleteUser(id, actorId, ct);
-        return result.IsError
-            ? StatusCode(result.FirstError.Type == ErrorOr.ErrorType.NotFound ? StatusCodes.Status404NotFound
-                : result.FirstError.Type == ErrorOr.ErrorType.Conflict ? StatusCodes.Status409Conflict
-                : StatusCodes.Status400BadRequest, new { errors = result.Errors.Select(error => new { message = error.Description }) })
-            : Ok(new { deleted = true });
+        if (!result.IsError) return Ok(new { deleted = true });
+        var statusCode = result.FirstError.Type switch
+        {
+            ErrorOr.ErrorType.NotFound => StatusCodes.Status404NotFound,
+            ErrorOr.ErrorType.Conflict => StatusCodes.Status409Conflict,
+            _ => StatusCodes.Status400BadRequest
+        };
+        return StatusCode(statusCode, new { errors = result.Errors.Select(error => new { message = error.Description }) });
     }
 
     public sealed record CreateUserRequest([param: Required, EmailAddress] string Email,

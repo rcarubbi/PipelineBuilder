@@ -72,7 +72,7 @@ public sealed class PipelineModelsTests
         var mapped = restored.MapTo();
 
         mapped.Triggers.ShouldNotBeNull();
-        var trigger = mapped.Triggers![0].ShouldBeOfType<FileTriggerRecord>();
+        var trigger = mapped.Triggers[0].ShouldBeOfType<FileTriggerRecord>();
         trigger.Id.ShouldBe("watch");
         trigger.Path.ShouldBe("incoming.csv");
         trigger.Change.ShouldBe("added");

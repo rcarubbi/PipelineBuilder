@@ -82,8 +82,9 @@ public sealed class ManagedFileCatalog(PipelineDbContext db, ServerPaths paths) 
         var entries = await ListInputs(ct);
         var pipelineNames = await db.Pipelines.AsNoTracking().ToDictionaryAsync(pipeline => pipeline.Id,
             pipeline => pipeline.Document, ct);
-        return entries.Where(file => file.RunId.HasValue).Select(file => new ManagedOutputRecord(
-            file.RunId!.Value, file.PipelineId!.Value, GetPipelineName(pipelineNames.GetValueOrDefault(file.PipelineId!.Value)),
+        return entries.Where(file => file.RunId.HasValue && file.PipelineId.HasValue).Select(file => new ManagedOutputRecord(
+            file.RunId.GetValueOrDefault(), file.PipelineId.GetValueOrDefault(),
+            GetPipelineName(pipelineNames.GetValueOrDefault(file.PipelineId.GetValueOrDefault())),
             file.CreatedAt, file.Name, file.Size)).ToArray();
     }
 

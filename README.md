@@ -5,11 +5,14 @@ Build and run visual, linear data pipelines. Create workflows with Blockly, vali
 ## Features
 
 - Read CSV, Parquet, Excel, HTTP API, and PostgreSQL data.
-- Transform rows with map, filter, validation, grouping, CSV lookup, and bounded CSV/Parquet joins.
+- Connect Read, Write, Join, and Lookup actions to separate CSV, Excel, Parquet, API, or PostgreSQL provider blocks.
+- Transform rows with map, filter, validation, and grouping. Join supports CSV and Parquet references; Lookup supports CSV references.
 - Write CSV, Parquet, or Excel output.
 - Save pipelines, run them immediately or on a schedule, and review run results.
 - Upload shared or pipeline-specific inputs; browse and download completed outputs.
 - Manage local accounts and roles. Login and account-recovery pages support light and dark themes.
+
+Existing version 1 pipeline definitions and saved run snapshots remain supported. Opening a version 1 pipeline rebuilds its canvas with separate action and provider blocks; saving it writes version 2.
 
 ## Quick start
 

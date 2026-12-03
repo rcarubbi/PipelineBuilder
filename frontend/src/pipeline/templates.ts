@@ -1,4 +1,5 @@
 import type { Definition } from './types';
+import { upgradeDefinition } from './upgrade';
 
 export interface PipelineTemplate {
   id: string;
@@ -10,7 +11,7 @@ export interface PipelineTemplate {
 
 const amount = { name: 'order_total', type: 'decimal' as const, nullable: false, precision: 12, scale: 2 };
 
-export const pipelineTemplates: PipelineTemplate[] = [
+const legacyPipelineTemplates: PipelineTemplate[] = [
   {
     id: 'postgres-region-sales',
     name: 'PostgreSQL sales by region',
@@ -122,3 +123,8 @@ export const pipelineTemplates: PipelineTemplate[] = [
     ] },
   },
 ];
+
+export const pipelineTemplates: PipelineTemplate[] = legacyPipelineTemplates.map(template => ({
+  ...template,
+  definition: upgradeDefinition(template.definition),
+}));

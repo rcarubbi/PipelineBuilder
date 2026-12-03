@@ -1,7 +1,9 @@
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
-import { columnTypes, type Column, type Definition, type Mapping, type Predicate, type Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
+import { columnTypes, type Column, type DataProvider, type Definition, type DefinitionV2, type Mapping, type Predicate, type V2Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
+import { upgradeDefinition } from '../pipeline/upgrade';
+export { upgradeDefinition } from '../pipeline/upgrade';
 
 // Blockly's locale types include a synthetic default export; the ESM locale contains named strings.
 Blockly.setLocale(Object.fromEntries(Object.entries(En).filter((entry): entry is [string, string] => typeof entry[1] === 'string')));
@@ -58,6 +60,19 @@ Blockly.common.defineBlocksWithJsonArray([
     { type: 'field_dropdown', name: 'RESULT', options: [['Success', 'Success'], ['Error', 'Error']] },
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], extensions: ['trigger_pipeline_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a source pipeline, source environment, and target environment.' },
+  { type: 'pipeline_read', message0: 'Read %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], nextStatement: 'Pipeline', colour: 165, tooltip: 'Read rows from a connected data provider.' },
+  { type: 'pipeline_write', message0: 'Write %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', colour: 20, tooltip: 'Write rows to a connected data provider.' },
+  { type: 'provider_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
+    { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'DELIMITER', text: ',' },
+    { type: 'field_checkbox', name: 'HEADER', checked: true },
+  ], output: 'DataProvider', colour: 165, tooltip: 'CSV data provider.' },
+  { type: 'provider_excel', message0: 'Excel %1 sheet %2 header %3', args0: [
+    { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'SHEET', text: 'Sheet1' },
+    { type: 'field_checkbox', name: 'HEADER', checked: true },
+  ], output: 'DataProvider', colour: 165, tooltip: 'Excel data provider.' },
+  { type: 'provider_parquet', message0: 'Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], output: 'DataProvider', colour: 165, tooltip: 'Parquet data provider.' },
+  { type: 'provider_api', message0: 'API', output: 'DataProvider', colour: 165, tooltip: 'HTTP API data provider.' },
+  { type: 'provider_postgres', message0: 'PostgreSQL', output: 'DataProvider', colour: 165, tooltip: 'PostgreSQL data provider.' },
   { type: 'pipeline_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
     { type: 'field_input', name: 'DELIMITER', text: ',' },
@@ -67,8 +82,8 @@ Blockly.common.defineBlocksWithJsonArray([
   { type: 'pipeline_filter', message0: 'Keep rows where %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230 },
   { type: 'pipeline_validateRows', message0: 'Validate rows: %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_groupAggregate', message0: 'Group & aggregate rows', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Group rows and calculate Count, Sum, Min or Max.' },
-  { type: 'pipeline_lookup', message0: 'Lookup from CSV %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Enrich rows from a bounded reference CSV.' },
-  { type: 'pipeline_join', message0: 'Join rows from %1', args0: [{ type: 'input_value', name: 'RIGHT_PATH', check: 'String' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Join the current rows to a bounded CSV or Parquet reference by typed keys.' },
+  { type: 'pipeline_lookup', message0: 'Lookup using %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Enrich rows from a provider with unique keys.' },
+  { type: 'pipeline_join', message0: 'Join rows using %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Join current rows to rows from a connected provider.' },
   { type: 'pipeline_parquet', message0: 'Write Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', colour: 20 },
   { type: 'pipeline_csvOutput', message0: 'Write CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
@@ -116,12 +131,11 @@ Blockly.common.defineBlocksWithJsonArray([
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
     { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Input', colour: '165', contents: ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Processing', colour: '230', contents: ['pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Data providers', colour: '165', contents: ['provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
-    { kind: 'category', name: 'Output', colour: '20', contents: ['pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].map(type => ({ kind: 'block', type })) },
   ],
 };
 
@@ -177,6 +191,10 @@ export function schemaBefore(block: Blockly.Block): Column[] {
   for (let cursor = step.getPreviousBlock(); cursor; cursor = cursor.getPreviousBlock()) previous.unshift(cursor);
   let schema: Column[] = [];
   for (const cursor of previous) {
+    if (cursor.type === 'pipeline_read') {
+      const provider = cursor.getInputTargetBlock('PROVIDER');
+      schema = provider ? getBlockData(provider).schema ?? [] : [];
+    }
     if (['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].includes(cursor.type)) schema = getBlockData(cursor).schema ?? [];
     if (cursor.type === 'pipeline_map') schema = (getBlockData(cursor).mappings ?? []).map(m => m.target);
     if (cursor.type === 'pipeline_groupAggregate') {
@@ -196,9 +214,9 @@ function validColumn(column: Column): boolean {
   return column != null && typeof column.name === 'string' && columnTypes.includes(column.type) && typeof column.nullable === 'boolean';
 }
 
-export function compileWorkspace(workspace: Blockly.Workspace): Definition {
+export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
   const roots = workspace.getTopBlocks(false);
-  const inputTypes = ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'];
+  const inputTypes = ['pipeline_read'];
   const pipelines = roots.filter(block => inputTypes.includes(block.type));
   const triggerTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline'];
   if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
@@ -206,67 +224,23 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
     for (let block: Blockly.Block | null = root; block; block = block.getNextBlock())
       if (block.type !== 'variables_set') throw new Error('Only variable assignments can be connected together.');
   compileEnvironments(workspace);
-  const steps: Step[] = [];
-  const inputPathExpression = (block: Blockly.Block) => {
-    const managedPath = getBlockData(block).managedInputPath;
-    return managedPath
-      ? { kind: 'literal' as const, id: `${block.id}-managed-path`, value: managedPath }
-      : compileText(block.getInputTargetBlock('PATH'));
-  };
+  const steps: V2Step[] = [];
   let block: Blockly.Block | null = pipelines[0];
   while (block) {
     switch (block.type) {
-      case 'pipeline_csv': {
-        const schema = getBlockData(block).schema;
-        if (!schema?.length || !schema.every(validColumn)) throw new Error('Define or discover the CSV schema first.');
-        steps.push({ type: 'csv', id: block.id, path: 'expression', pathExpression: inputPathExpression(block), delimiter: block.getFieldValue('DELIMITER'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}), schema });
+      case 'pipeline_read': {
+        const providerBlock = block.getInputTargetBlock('PROVIDER');
+        if (!providerBlock) throw new Error('Connect a data provider to Read.');
+        steps.push({ type: 'read', id: block.id, provider: compileProvider(providerBlock, 'read') });
         break;
       }
-      case 'pipeline_parquetInput':
-      case 'pipeline_excelInput': {
-        const schema = getBlockData(block).schema;
-        if (!schema?.length || !schema.every(validColumn)) throw new Error('Define the input schema first.');
-        const common = { id: block.id, path: 'expression', pathExpression: inputPathExpression(block), schema };
-        if (block.type === 'pipeline_parquetInput') steps.push({ type: 'parquetInput', ...common });
-        else steps.push({ type: 'excelInput', ...common, sheet: block.getFieldValue('SHEET'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}) });
-        break;
-      }
-      case 'pipeline_apiInput': {
-        const config = getBlockData(block);
-        const api = config.api ?? {};
-        const schema = config.schema;
-        if (!schema?.length || !schema.every(validColumn)) throw new Error('Define or discover the API schema first.');
-        steps.push({
-          type: 'apiInput', id: block.id, schema,
-          url: String(api.url ?? ''), dataPath: String(api.dataPath ?? ''),
-          method: String(api.methodVariable || api.method || 'GET'),
-          format: String(api.formatVariable || api.format || 'auto'),
-          authentication: String(api.authenticationVariable || api.authentication || 'none'),
-          username: String(api.username ?? ''), password: String(api.password ?? ''), token: String(api.token ?? ''),
-          apiKeyName: String(api.apiKeyName ?? ''), apiKey: String(api.apiKey ?? ''),
-          oauthTokenUrl: String(api.oauthTokenUrl ?? ''), clientId: String(api.clientId ?? ''),
-          clientSecret: String(api.clientSecret ?? ''), scope: String(api.scope ?? ''),
-          nextPath: String(api.nextPath ?? ''), useLinkHeader: Boolean(api.useLinkHeader),
-          ...(api.useLinkHeaderVariable ? { useLinkHeaderVariable: String(api.useLinkHeaderVariable) } : {}),
-          body: String(api.body ?? ''), headers: api.headers as Record<string, string> ?? {},
-        });
-        break;
-      }
-      case 'pipeline_postgresInput': {
-        const config = getBlockData(block);
-        const postgres = config.postgres ?? {};
-        const schema = config.schema;
-        if (!schema?.length || !schema.every(validColumn)) throw new Error('Discover or define the PostgreSQL schema first.');
-        steps.push({
-          type: 'postgresInput', id: block.id,
-          host: String(postgres.hostVariable || postgres.host || ''),
-          port: String(postgres.portVariable || postgres.port || '5432'),
-          database: String(postgres.databaseVariable || postgres.database || ''),
-          username: String(postgres.usernameVariable || postgres.username || ''),
-          password: String(postgres.passwordVariable || postgres.password || ''),
-          sslMode: String(postgres.sslModeVariable || postgres.sslMode || 'Prefer'),
-          query: String(postgres.queryVariable || postgres.query || ''), schema,
-        });
+      case 'pipeline_write': {
+        const providerBlock = block.getInputTargetBlock('PROVIDER');
+        if (!providerBlock) throw new Error('Connect a destination provider to Write.');
+        if (getBlockData(providerBlock).managedInputPath) throw new Error('Clear the uploaded input selection before using this provider as a destination.');
+        const provider = compileProvider(providerBlock, 'write');
+        if (!['csv', 'excel', 'parquet'].includes(provider.providerType)) throw new Error('Write supports CSV, Excel, or Parquet providers.');
+        steps.push({ type: 'write', id: block.id, provider });
         break;
       }
       case 'pipeline_map': {
@@ -294,45 +268,43 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
       }
       case 'pipeline_lookup': {
         const data = getBlockData(block);
-        const schema = data.schema;
+        const providerBlock = block.getInputTargetBlock('PROVIDER');
+        if (!providerBlock) throw new Error('Connect a CSV provider to Lookup.');
+        const provider = compileProvider(providerBlock, 'reference');
+        if (provider.providerType !== 'csv') throw new Error('Lookup currently supports CSV providers.');
+        const schema = provider.schema;
         const columns = data.columns;
         if (!schema?.length || !schema.every(validColumn) || !columns?.length ||
             !columns.every((m: Mapping) => m && typeof m.source === 'string' && validColumn(m.target)))
           throw new Error('Configure a reference schema and at least one lookup output column.');
-        steps.push({ type: 'lookup', id: block.id, path: 'expression', pathExpression: inputPathExpression(block),
-          schema, key: String(data.key ?? ''), lookupKey: String(data.lookupKey ?? ''), columns,
-          onMissing: data.onMissing === 'Keep' || data.onMissing === 'Skip' ? data.onMissing : 'Fail',
-          delimiter: String(data.delimiter ?? ',') });
+        steps.push({ type: 'lookup', id: block.id, provider, key: String(data.key ?? ''), lookupKey: String(data.lookupKey ?? ''), columns,
+          onMissing: data.onMissing === 'Keep' || data.onMissing === 'Skip' ? data.onMissing : 'Fail' });
         break;
       }
       case 'pipeline_join': {
         const data = getBlockData(block);
-        const rightSchema = data.rightSchema ?? [];
+        const providerBlock = block.getInputTargetBlock('PROVIDER');
+        if (!providerBlock) throw new Error('Connect a CSV or Parquet provider to Join.');
+        const provider = compileProvider(providerBlock, 'reference');
+        if (provider.providerType !== 'csv' && provider.providerType !== 'parquet') throw new Error('Join supports CSV or Parquet providers.');
+        const rightSchema = provider.schema ?? [];
         const keys = data.keys ?? [];
         const columns = data.joinColumns ?? [];
         if (!rightSchema.length || !rightSchema.every(validColumn) || !keys.length || !columns.length ||
             !columns.every(column => column && typeof column.source === 'string' && validColumn(column.target)))
           throw new Error('Discover a join schema and select join keys and output columns.');
-        steps.push({ type: 'join', id: block.id, path: 'expression',
-          pathExpression: data.managedInputPath
-            ? { kind: 'literal', id: `${block.id}-managed-right-path`, value: String(data.managedInputPath) }
-            : compileText(block.getInputTargetBlock('RIGHT_PATH')),
-          format: data.format === 'parquet' ? 'parquet' : 'csv', rightSchema, keys, columns,
-          joinType: data.joinType === 'Inner' ? 'Inner' : 'Left', delimiter: String(data.delimiter ?? ','),
-          hasHeader: data.hasHeader !== false });
+        steps.push({ type: 'join', id: block.id, provider, keys, columns,
+          joinType: data.joinType === 'Inner' ? 'Inner' : 'Left' });
         break;
       }
-      case 'pipeline_parquet': steps.push({ type: 'parquet', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')) }); break;
-      case 'pipeline_csvOutput': steps.push({ type: 'csvOutput', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')), delimiter: block.getFieldValue('DELIMITER'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}) }); break;
-      case 'pipeline_excelOutput': steps.push({ type: 'excelOutput', id: block.id, path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')), sheet: block.getFieldValue('SHEET'), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(getBlockData(block).hasHeaderVariable ? { hasHeaderVariable: getBlockData(block).hasHeaderVariable } : {}) }); break;
        case 'variables_set': break;
       default: throw new Error(`Unsupported block '${block.type}'.`);
     }
     block = block.getNextBlock();
   }
   const variables = compileVariables(workspace);
-  if (steps.length > 100 || !['parquet', 'csvOutput', 'excelOutput'].includes(steps.at(-1)?.type ?? '')) throw new Error('Finish the chain with an output (maximum 100 steps).');
-  return { formatVersion: 1, steps, variables };
+  if (steps.length > 100 || steps.at(-1)?.type !== 'write') throw new Error('Finish the chain with an output (maximum 100 steps).');
+  return { formatVersion: 2, steps, variables };
 }
 
 export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[] {
@@ -499,6 +471,7 @@ export function restoreEnvironmentBlocks(
 
 const knownBlockTypes = new Set<string>([
   'trigger_schedule', 'trigger_file', 'trigger_pipeline',
+  'pipeline_read', 'pipeline_write', 'provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres',
   'pipeline_csv', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate',
   'pipeline_lookup', 'pipeline_join', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
   'pipeline_csvOutput', 'pipeline_excelOutput', 'pipeline_apiInput', 'pipeline_postgresInput',
@@ -506,6 +479,50 @@ const knownBlockTypes = new Set<string>([
   'value_literal', 'value_concat', 'value_utc', 'value_environment', 'value_current_environment',
   'variables_get', 'variables_set', 'define_environment',
 ]);
+
+export function compileProvider(block: Blockly.Block, action: 'read' | 'write' | 'reference' = 'read'): DataProvider {
+  const data = getBlockData(block);
+  const path = () => {
+    const managedPath = data.managedInputPath;
+    return managedPath
+      ? { path: 'expression', pathExpression: { kind: 'literal' as const, id: `${block.id}-managed-path`, value: managedPath } }
+      : { path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')) };
+  };
+  const schema = data.schema ?? [];
+  if (block.type === 'provider_csv') {
+    if (action !== 'write' && (!schema.length || !schema.every(validColumn))) throw new Error('Define or discover the CSV schema first.');
+    return { providerType: 'csv', id: block.id, ...path(), schema, delimiter: String(block.getFieldValue('DELIMITER')), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(data.hasHeaderVariable ? { hasHeaderVariable: data.hasHeaderVariable } : {}) };
+  }
+  if (block.type === 'provider_excel')
+    return { providerType: 'excel', id: block.id, ...path(), ...(action !== 'write' && schema.length ? { schema } : {}), sheet: String(block.getFieldValue('SHEET')), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(data.hasHeaderVariable ? { hasHeaderVariable: data.hasHeaderVariable } : {}) };
+  if (block.type === 'provider_parquet') return { providerType: 'parquet', id: block.id, ...path(), ...(action === 'write' ? {} : { schema }) };
+  if (block.type === 'provider_api') {
+    if (!schema.length || !schema.every(validColumn)) throw new Error('Define or discover the API schema first.');
+    const api = data.api ?? {};
+    return {
+      providerType: 'api', id: block.id, schema, url: String(api.url ?? ''), dataPath: String(api.dataPath ?? ''),
+      method: String(api.methodVariable || api.method || 'GET'), format: String(api.formatVariable || api.format || 'auto'),
+      authentication: String(api.authenticationVariable || api.authentication || 'none'), username: String(api.username ?? ''),
+      password: String(api.password ?? ''), token: String(api.token ?? ''), apiKeyName: String(api.apiKeyName ?? ''),
+      apiKey: String(api.apiKey ?? ''), oauthTokenUrl: String(api.oauthTokenUrl ?? ''), clientId: String(api.clientId ?? ''),
+      clientSecret: String(api.clientSecret ?? ''), scope: String(api.scope ?? ''), nextPath: String(api.nextPath ?? ''),
+      useLinkHeader: Boolean(api.useLinkHeader), ...(api.useLinkHeaderVariable ? { useLinkHeaderVariable: String(api.useLinkHeaderVariable) } : {}),
+      body: String(api.body ?? ''), headers: api.headers as Record<string, string> ?? {},
+    };
+  }
+  if (block.type === 'provider_postgres') {
+    if (!schema.length || !schema.every(validColumn)) throw new Error('Discover or define the PostgreSQL schema first.');
+    const postgres = data.postgres ?? {};
+    return {
+      providerType: 'postgres', id: block.id, schema,
+      host: String(postgres.hostVariable || postgres.host || ''), port: String(postgres.portVariable || postgres.port || '5432'),
+      database: String(postgres.databaseVariable || postgres.database || ''), username: String(postgres.usernameVariable || postgres.username || ''),
+      password: String(postgres.passwordVariable || postgres.password || ''), sslMode: String(postgres.sslModeVariable || postgres.sslMode || 'Prefer'),
+      query: String(postgres.queryVariable || postgres.query || ''),
+    };
+  }
+  throw new Error('Connect a supported data provider.');
+}
 
 function removeUnknownBlocks(blocks: unknown[]): unknown[] {
   return blocks.flatMap(raw => {
@@ -557,7 +574,14 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
     const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: trigger.environments[0] ?? '' }
       : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: trigger.environments[0] ?? '' }
         : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: trigger.environments[0] ?? '' };
-    blocks.push({ type: trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file' : 'trigger_pipeline',
+    const existingBlock = blocks.find(block => block.id === trigger.id);
+    const type = trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file' : 'trigger_pipeline';
+    if (existingBlock) {
+      existingBlock.type = type;
+      existingBlock.fields = fields;
+      continue;
+    }
+    blocks.push({ type,
       id: trigger.id, x: 30 + blocks.length * 30, y: 360 + blocks.length * 30, fields });
     existing.add(trigger.id);
   }
@@ -578,20 +602,22 @@ function compilePredicate(block: Blockly.Block | null, depth: number): Predicate
 
 export function seedWorkspace(workspace: Blockly.Workspace): void {
   Blockly.serialization.workspaces.load({ blocks: { languageVersion: 0, blocks: [{
-    type: 'pipeline_csv', id: 'csv', x: 30, y: 30,
-    inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.csv' } } } },
-    data: JSON.stringify({ schema: [
-      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
-      { name: 'age', type: 'int64', nullable: false }, { name: 'country', type: 'string', nullable: false },
-    ] }),
+    type: 'pipeline_read', id: 'csv', x: 30, y: 30,
+    inputs: { PROVIDER: { block: { type: 'provider_csv', id: 'csv-provider', fields: { DELIMITER: ',', HEADER: 'TRUE' },
+      inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.csv' } } } },
+      data: JSON.stringify({ schema: [
+        { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
+        { name: 'age', type: 'int64', nullable: false }, { name: 'country', type: 'string', nullable: false },
+      ] }) } } },
     next: { block: { type: 'pipeline_filter', id: 'adults', inputs: { CRITERIA: { block: {
       type: 'predicate_compare', fields: { COLUMN: 'age', OP: 'greaterOrEqual', VALUE: '18' },
-    } } }, next: { block: { type: 'pipeline_parquet', id: 'parquet', inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.parquet' } } } } } } } },
+    } } }, next: { block: { type: 'pipeline_write', id: 'parquet', inputs: { PROVIDER: { block: { type: 'provider_parquet', id: 'parquet-provider', inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.parquet' } } } } } } } } } } },
   }] } }, workspace);
 }
 
-export function definitionToWorkspace(definition: Definition): Record<string, unknown> {
-  const ids = new Set(definition.steps.map(step => step.id));
+export function definitionToWorkspace(source: Definition, previousWorkspace?: Record<string, unknown>): Record<string, unknown> {
+  const definition = upgradeDefinition(source);
+  const ids = new Set(definition.steps.flatMap(step => [step.id, ...(step.type === 'read' || step.type === 'write' || (step.type === 'join' || step.type === 'lookup') && step.provider ? [step.provider.id] : [])]));
   let nextId = 0;
   const variableIds = new Map<string, string>();
   const variableId = (name: string) => {
@@ -628,43 +654,37 @@ export function definitionToWorkspace(definition: Definition): Record<string, un
       default: throw new Error('Unsupported predicate in definition.');
     }
   };
+  const providerBlock = (provider: DataProvider): Record<string, unknown> => {
+    const pathInput = 'path' in provider ? { PATH: { block: textBlock(provider.pathExpression ?? { kind: 'literal', id: `${provider.id}-path`, value: provider.path }) } } : {};
+    if (provider.providerType === 'csv') return { type: 'provider_csv', id: provider.id, fields: { DELIMITER: provider.delimiter, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' }, inputs: pathInput,
+      data: JSON.stringify({ schema: provider.schema, hasHeaderVariable: provider.hasHeaderVariable ?? '' }) };
+    if (provider.providerType === 'excel') return { type: 'provider_excel', id: provider.id, fields: { SHEET: provider.sheet, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' }, inputs: pathInput,
+      data: JSON.stringify({ schema: provider.schema ?? [], hasHeaderVariable: provider.hasHeaderVariable ?? '' }) };
+    if (provider.providerType === 'parquet') return { type: 'provider_parquet', id: provider.id, inputs: pathInput, data: JSON.stringify({ schema: provider.schema ?? [] }) };
+    if (provider.providerType === 'api') return { type: 'provider_api', id: provider.id, data: JSON.stringify({ schema: provider.schema, api: {
+      url: provider.url, dataPath: provider.dataPath, method: isVariableReference(provider.method) ? 'GET' : provider.method,
+      methodVariable: isVariableReference(provider.method) ? provider.method : '', format: isVariableReference(provider.format) ? 'auto' : provider.format,
+      formatVariable: isVariableReference(provider.format) ? provider.format : '', authentication: isVariableReference(provider.authentication) ? 'none' : provider.authentication,
+      authenticationVariable: isVariableReference(provider.authentication) ? provider.authentication : '', username: provider.username, password: provider.password,
+      token: provider.token, apiKeyName: provider.apiKeyName, apiKey: provider.apiKey, oauthTokenUrl: provider.oauthTokenUrl,
+      clientId: provider.clientId, clientSecret: provider.clientSecret, scope: provider.scope, nextPath: provider.nextPath,
+      useLinkHeader: provider.useLinkHeader, useLinkHeaderVariable: provider.useLinkHeaderVariable, body: provider.body, headers: provider.headers,
+    } }) };
+    const property = (value: string) => isVariableReference(value) ? { value: '', variable: value } : { value, variable: '' };
+    const host = property(provider.host), port = property(provider.port), database = property(provider.database);
+    const username = property(provider.username), password = property(provider.password), sslMode = property(provider.sslMode), query = property(provider.query);
+    return { type: 'provider_postgres', id: provider.id, data: JSON.stringify({ schema: provider.schema, postgres: {
+      host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
+      database: database.value, databaseVariable: database.variable, username: username.value, usernameVariable: username.variable,
+      password: password.value, passwordVariable: password.variable, sslMode: sslMode.value, sslModeVariable: sslMode.variable,
+      query: query.value, queryVariable: query.variable,
+    } }) };
+  };
   const blocks = definition.steps.map((step, index): Record<string, unknown> => {
     const block: Record<string, unknown> = { type: `pipeline_${step.type}`, id: step.id };
     if (index === 0) { block.x = 30; block.y = 30; }
-    if (step.type === 'apiInput') {
-      block.data = JSON.stringify({ schema: step.schema, api: {
-        url: step.url, dataPath: step.dataPath,
-        method: isVariableReference(step.method) ? 'GET' : step.method,
-        methodVariable: isVariableReference(step.method) ? step.method : '',
-        format: isVariableReference(step.format) ? 'auto' : step.format,
-        formatVariable: isVariableReference(step.format) ? step.format : '',
-        authentication: isVariableReference(step.authentication) ? 'none' : step.authentication,
-        authenticationVariable: isVariableReference(step.authentication) ? step.authentication : '',
-        username: step.username, password: step.password, token: step.token,
-        apiKeyName: step.apiKeyName, apiKey: step.apiKey, oauthTokenUrl: step.oauthTokenUrl, clientId: step.clientId,
-        clientSecret: step.clientSecret, scope: step.scope, nextPath: step.nextPath, useLinkHeader: step.useLinkHeader,
-        useLinkHeaderVariable: step.useLinkHeaderVariable,
-        body: step.body, headers: step.headers,
-      } });
-    } else if (step.type === 'postgresInput') {
-      const property = (value: string) => isVariableReference(value) ? { value: '', variable: value } : { value, variable: '' };
-      const host = property(step.host), port = property(step.port), database = property(step.database);
-      const username = property(step.username), password = property(step.password), sslMode = property(step.sslMode), query = property(step.query);
-      block.data = JSON.stringify({ schema: step.schema, postgres: {
-        host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
-        database: database.value, databaseVariable: database.variable, username: username.value, usernameVariable: username.variable,
-        password: password.value, passwordVariable: password.variable, sslMode: sslMode.value, sslModeVariable: sslMode.variable,
-        query: query.value, queryVariable: query.variable,
-      } });
-    } else if (step.type === 'csv') {
-      block.fields = { DELIMITER: step.delimiter, HEADER: step.hasHeader ? 'TRUE' : 'FALSE' };
-      block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
-      block.data = JSON.stringify({ schema: step.schema, hasHeaderVariable: 'hasHeaderVariable' in step ? step.hasHeaderVariable ?? '' : '' });
-    } else if (step.type === 'parquetInput' || step.type === 'excelInput') {
-      block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
-      block.data = JSON.stringify({ schema: step.schema, hasHeaderVariable: 'hasHeaderVariable' in step ? step.hasHeaderVariable ?? '' : '' });
-      if (step.type === 'excelInput') block.fields = { SHEET: step.sheet, HEADER: step.hasHeader ? 'TRUE' : 'FALSE' };
-    } else if (step.type === 'map') block.data = JSON.stringify({ mappings: step.mappings });
+    if (step.type === 'read' || step.type === 'write') block.inputs = { PROVIDER: { block: providerBlock(step.provider) } };
+    else if (step.type === 'map') block.data = JSON.stringify({ mappings: step.mappings });
     else if (step.type === 'filter') block.inputs = { CRITERIA: { block: predicateBlock(step.criteria) } };
     else if (step.type === 'validateRows') {
       block.inputs = { CRITERIA: { block: predicateBlock(step.rules[0].criteria) } };
@@ -672,26 +692,44 @@ export function definitionToWorkspace(definition: Definition): Record<string, un
     }
     else if (step.type === 'groupAggregate') block.data = JSON.stringify({ groupBy: step.groupBy, aggregations: step.aggregations, maxGroups: step.maxGroups });
     else if (step.type === 'lookup') {
-      block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
-      block.data = JSON.stringify({ schema: step.schema, key: step.key, lookupKey: step.lookupKey, columns: step.columns, onMissing: step.onMissing, delimiter: step.delimiter });
+      if (!step.provider) throw new Error('Lookup is missing its provider.');
+      block.inputs = { PROVIDER: { block: providerBlock(step.provider) } };
+      block.data = JSON.stringify({ key: step.key, lookupKey: step.lookupKey, columns: step.columns, onMissing: step.onMissing });
     }
     else if (step.type === 'join') {
-      block.inputs = { RIGHT_PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-right-path`, value: step.path }) } };
-      block.data = JSON.stringify({ rightSchema: step.rightSchema, keys: step.keys, joinColumns: step.columns,
-        joinType: step.joinType, format: step.format, delimiter: step.delimiter, hasHeader: step.hasHeader });
-    }
-    else if (step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput') {
-      block.inputs = { PATH: { block: textBlock(step.pathExpression ?? { kind: 'literal', id: `${step.id}-path`, value: step.path }) } };
-      if (step.type === 'csvOutput') { block.fields = { DELIMITER: step.delimiter, HEADER: step.hasHeader ? 'TRUE' : 'FALSE' }; block.data = JSON.stringify({ hasHeaderVariable: step.hasHeaderVariable ?? '' }); }
-      if (step.type === 'excelOutput') { block.fields = { SHEET: step.sheet, HEADER: step.hasHeader ? 'TRUE' : 'FALSE' }; block.data = JSON.stringify({ hasHeaderVariable: step.hasHeaderVariable ?? '' }); }
+      if (!step.provider) throw new Error('Join is missing its provider.');
+      block.inputs = { PROVIDER: { block: providerBlock(step.provider) } };
+      block.data = JSON.stringify({ keys: step.keys, joinColumns: step.columns, joinType: step.joinType });
     }
     return block;
   });
   for (let index = blocks.length - 2; index >= 0; index--) blocks[index].next = { block: blocks[index + 1] };
+  const previous = previousWorkspace ? sanitizeWorkspaceState(previousWorkspace) : null;
+  const serializedPrevious = previous?.blocks;
+  const previousBlocks = serializedPrevious && typeof serializedPrevious === 'object' && !Array.isArray(serializedPrevious) &&
+    Array.isArray((serializedPrevious as Record<string, unknown>).blocks)
+    ? (serializedPrevious as { blocks: Record<string, unknown>[] }).blocks : [];
+  const positions = new Map<string, { x: number; y: number }>();
+  const collectPositions = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.id === 'string' && typeof item.x === 'number' && typeof item.y === 'number') positions.set(item.id, { x: item.x, y: item.y });
+    if (item.next && typeof item.next === 'object' && !Array.isArray(item.next)) collectPositions((item.next as Record<string, unknown>).block);
+    if (item.inputs && typeof item.inputs === 'object' && !Array.isArray(item.inputs))
+      for (const input of Object.values(item.inputs as Record<string, unknown>)) if (input && typeof input === 'object' && !Array.isArray(input)) {
+        const connection = input as Record<string, unknown>;
+        collectPositions(connection.block);
+        collectPositions(connection.shadow);
+      }
+  };
+  previousBlocks.forEach(collectPositions);
+  for (const block of blocks) if (typeof block.id === 'string' && positions.has(block.id)) Object.assign(block, positions.get(block.id));
+  const surroundingBlocks = previousBlocks.filter(block => typeof block.type === 'string' &&
+    (block.type.startsWith('trigger_') || block.type === 'define_environment'));
   const variables = (definition.variables ?? []).map((variable, index) => ({
     type: 'variables_set', x: 400, y: 30 + index * 80, fields: { VAR: { id: variableId(variable.name) } }, inputs: { VALUE: { block: textBlock(variable.value) } },
   }));
   return { variables: [...variableIds].map(([name, id]) => ({ name, id })), blocks: { languageVersion: 0, blocks: [
-    ...blocks.slice(0, 1), ...variables,
+    ...blocks.slice(0, 1), ...variables, ...surroundingBlocks,
   ] } };
 }

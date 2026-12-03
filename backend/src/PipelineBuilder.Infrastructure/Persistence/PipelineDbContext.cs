@@ -284,10 +284,18 @@ internal static class StoredJson
             !step.TryGetProperty("type", out var type) ||
             type.ValueKind != JsonValueKind.String)
             return false;
+        if (type.GetString() is "read" or "write")
+            return step.TryGetProperty("provider", out var provider) && IsSupportedProvider(provider);
+        if ((type.GetString() is "lookup" or "join") && step.TryGetProperty("provider", out var referenceProvider))
+            return IsSupportedProvider(referenceProvider);
         return type.GetString() is "csv" or "map" or "filter" or "validateRows" or "groupAggregate" or
             "lookup" or "join" or "parquet" or "csvOutput" or "parquetInput" or "excelInput" or "excelOutput" or
             "apiInput" or "postgresInput";
     }
+
+    private static bool IsSupportedProvider(JsonElement provider) => provider.ValueKind == JsonValueKind.Object &&
+        provider.TryGetProperty("providerType", out var type) && type.ValueKind == JsonValueKind.String &&
+        type.GetString() is "csv" or "excel" or "parquet" or "api" or "postgres";
 
     private static bool IsSupportedTrigger(JsonElement trigger)
     {

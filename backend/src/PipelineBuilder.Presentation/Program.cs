@@ -1,6 +1,7 @@
 using PipelineBuilder.Application;
 using PipelineBuilder.Infrastructure;
 using PipelineBuilder.Presentation;
+using PipelineBuilder.Presentation.Middleware;
 using Serilog;
 using TickerQ.DependencyInjection;
 using TickerQ.Utilities.Enums;
@@ -67,29 +68,7 @@ app.UseRateLimiter();
 app.UseCors("Designer");
 app.UseAuthentication();
 if (!app.Services.GetRequiredService<PipelineBuilder.Presentation.DependencyInjection.AuthenticationMode>().UsesJwt)
-{
-    app.Use(async (context, next) =>
-    {
-        if (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method) ||
-            HttpMethods.IsOptions(context.Request.Method) || HttpMethods.IsTrace(context.Request.Method) ||
-            context.Request.Headers.Authorization.ToString().StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
-        {
-            await next();
-            return;
-        }
-        try
-        {
-            await context.RequestServices.GetRequiredService<Microsoft.AspNetCore.Antiforgery.IAntiforgery>()
-                .ValidateRequestAsync(context);
-            await next();
-        }
-        catch (Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException)
-        {
-            context.Response.StatusCode = StatusCodes.Status400BadRequest;
-            await context.Response.WriteAsJsonAsync(new { title = "A valid CSRF token is required." });
-        }
-    });
-}
+    app.UseCsrfValidation(app.Environment);
 app.UseAuthorization();
 app.UseMiddleware<PipelineBuilder.Presentation.Middleware.AuditLogMiddleware>();
 app.MapControllers();

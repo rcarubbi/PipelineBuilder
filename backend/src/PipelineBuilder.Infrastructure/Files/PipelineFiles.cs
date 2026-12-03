@@ -116,29 +116,47 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         var analysis = PipelineValidation.Analyze(pipeline);
         if (analysis.Issues.Length > 0) throw new PipelineDataException("Run snapshot has an invalid definition.");
         var input = pipeline.Steps[0];
-        var inputPathExpression = input switch
+        var inputProvider = input is ReadStep read ? read.Provider : null;
+        var inputProviderBlockId = inputProvider?.Id ?? input.Id;
+        var inputPathExpression = inputProvider is not null ? ProviderPath(inputProvider) : input switch
         {
-            CsvStep csv => csv.Path, ParquetInputStep parquet => parquet.Path, ExcelInputStep excel => excel.Path,
+            CsvStep csv => csv.Path, ParquetInputStep parquet => parquet.Path, ExcelInputStep excelInput => excelInput.Path,
             ApiInputStep api => api.Url, PostgresInputStep => "", _ => throw new PipelineDataException("Unsupported input.")
         };
         var output = pipeline.Steps[^1];
-        var outputPathExpression = output switch { ParquetStep parquet => parquet.Path, CsvOutputStep csv => csv.Path, ExcelOutputStep excel => excel.Path, _ => throw new PipelineDataException("Unsupported output.") };
+        var outputProvider = output is WriteStep write ? write.Provider : null;
+        var outputPathExpression = outputProvider is not null ? ProviderPath(outputProvider) : output switch
+        {
+            ParquetStep parquet => parquet.Path, CsvOutputStep csvPath => csvPath.Path, ExcelOutputStep excelPath => excelPath.Path,
+            _ => throw new PipelineDataException("Unsupported output.")
+        };
+        var parquetOutput = outputProvider is ParquetDataProvider || output is ParquetStep;
+        var csvOutputSettings = outputProvider as CsvDataProvider ?? (output is CsvOutputStep csvOutputLegacy
+            ? new CsvDataProvider(csvOutputLegacy.Id, csvOutputLegacy.Path, [], csvOutputLegacy.Delimiter, csvOutputLegacy.HasHeader, csvOutputLegacy.HasHeaderVariable) : null);
+        var excelOutputSettings = outputProvider as ExcelDataProvider ?? (output is ExcelOutputStep excelOutputLegacy
+            ? new ExcelDataProvider(excelOutputLegacy.Id, excelOutputLegacy.Path, null, excelOutputLegacy.Sheet, excelOutputLegacy.HasHeader, excelOutputLegacy.HasHeaderVariable) : null);
         string? temporary = null;
         var activeBlock = input.Id;
-        var stepLogs = new StepExecutionTracker(pipeline.Steps, recordStepLog);
+        var activeErrorBlock = inputProviderBlockId;
+        var stepLogs = new StepExecutionTracker(pipeline.Steps, definition.Steps, recordStepLog);
         try
         {
-            var inputPath = input is ApiInputStep or PostgresInputStep ? inputPathExpression : paths.Input(inputPathExpression);
+            var inputPath = inputProvider is ApiDataProvider or PostgresDataProvider || input is ApiInputStep or PostgresInputStep
+                ? inputPathExpression : paths.Input(inputPathExpression);
             string outputPath;
             try { outputPath = runId == Guid.Empty ? paths.Output(outputPathExpression) : paths.ManagedOutput(runId, outputPathExpression); }
-            catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, output.Id, ex); }
+            catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, outputProvider?.Id ?? output.Id, ex); }
             var outputSchema = analysis.Schemas[^1].Input;
             long written = 0;
             var state = new RunState();
             async IAsyncEnumerable<PipelineRow> Source([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
             {
                 activeBlock = input.Id;
-                await foreach (var row in PipelineInputReader.Read(input, inputPath, apiClient, postgresResilience, token))
+                activeErrorBlock = inputProviderBlockId;
+                var source = inputProvider is null
+                    ? PipelineInputReader.Read(input, inputPath, apiClient, postgresResilience, token)
+                    : PipelineInputReader.Read(inputProvider, inputPath, apiClient, postgresResilience, token);
+                await foreach (var row in source)
                 {
                     token.ThrowIfCancellationRequested();
                     state.Read++;
@@ -151,16 +169,24 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             {
                 var step = pipeline.Steps[i];
                 activeBlock = step.Id;
+                activeErrorBlock = step switch
+                {
+                    JoinStep { Provider: not null } joinStep => joinStep.Provider.Id,
+                    LookupStep { Provider: not null } lookupStep => lookupStep.Provider.Id,
+                    _ => step.Id
+                };
                 if (step is JoinStep join)
                 {
                     await stepLogs.Start(step, ct);
-                    var reference = await LoadJoin(join, paths.Input(join.Path), isCancelled, ct);
+                    var referencePath = join.Provider is null ? join.Path : ProviderPath(join.Provider);
+                    var reference = await LoadJoin(join, paths.Input(referencePath), isCancelled, ct);
                     rows = ApplyJoin(rows, join, reference, isCancelled, ct);
                 }
                 else if (step is LookupStep lookup)
                 {
                     await stepLogs.Start(step, ct);
-                    var reference = await LoadLookup(lookup, paths.Input(lookup.Path), ct);
+                    var referencePath = lookup.Provider is null ? lookup.Path : ProviderPath(lookup.Provider);
+                    var reference = await LoadLookup(lookup, paths.Input(referencePath), ct);
                     rows = ApplyLookup(rows, lookup, reference, isCancelled, ct);
                 }
                 else if (step is GroupAggregateStep aggregate)
@@ -170,29 +196,29 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 rows = TrackStep(rows, step, stepLogs, ct);
             }
             activeBlock = output.Id;
+            activeErrorBlock = outputProvider?.Id ?? output.Id;
             temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
             await stepLogs.Start(output, ct);
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
             {
-                var parquetSchema = output is ParquetStep ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
+                var parquetSchema = parquetOutput ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
                 await using var writer = parquetSchema is null ? null : await ParquetWriter.CreateAsync(parquetSchema, stream, cancellationToken: ct);
-                using var textWriter = output is CsvOutputStep ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
-                using var csvOutput = output is CsvOutputStep csvStep ? new CsvWriter(textWriter!, Configuration(csvStep.Delimiter, csvStep.HasHeader)) : null;
-                await using var excelWriter = output is ExcelOutputStep excelOutput
-                    ? new ExcelOutputWriter(stream, outputPath, excelOutput.Sheet, output.Id) : null;
-                if (output is ExcelOutputStep { HasHeader: true })
+                using var textWriter = csvOutputSettings is not null ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
+                using var csvOutput = csvOutputSettings is not null ? new CsvWriter(textWriter!, Configuration(csvOutputSettings.Delimiter, csvOutputSettings.HasHeader)) : null;
+                await using var excelWriter = excelOutputSettings is not null
+                    ? new ExcelOutputWriter(stream, outputPath, excelOutputSettings.Sheet, output.Id) : null;
+                if (excelOutputSettings?.HasHeader is true)
                     excelWriter!.Write(outputSchema.Select(column => (object?)column.Name));
-                if (output is CsvOutputStep { HasHeader: true })
+                if (csvOutputSettings?.HasHeader is true)
                 {
                     foreach (var column in outputSchema) csvOutput!.WriteField(column.Name);
                     await csvOutput!.NextRecordAsync();
                 }
                 List<Dictionary<string, object?>> batch = [];
-                await foreach (var entry in rows)
+                await foreach (var row in rows.Select(entry => entry.Values))
                 {
                     ct.ThrowIfCancellationRequested();
                     activeBlock = output.Id;
-                    var row = entry.Values;
                     if (csvOutput is not null)
                     {
                         foreach (var column in outputSchema) csvOutput.WriteField(ValueConversion.Format(row[column.Name]));
@@ -221,7 +247,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         catch (PipelineDataException ex) when (ex.BlockId is null)
         {
             await stepLogs.Fail(activeBlock, ex, ct);
-            throw new PipelineDataException(ex.Message, activeBlock, ex);
+            throw new PipelineDataException(ex.Message, activeErrorBlock, ex);
         }
         catch (PipelineDataException ex)
         {
@@ -231,23 +257,23 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         catch (Exception ex) when (ex is CsvHelperException or IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
             await stepLogs.Fail(activeBlock, ex, ct);
-            throw new PipelineDataException("File processing failed. Check access, CSV structure and whether the output already exists.", activeBlock, ex);
+            throw new PipelineDataException("File processing failed. Check access, CSV structure and whether the output already exists.", activeErrorBlock, ex);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException or OverflowException)
         {
             await stepLogs.Fail(activeBlock, ex, ct);
-            throw new PipelineDataException("File processing failed. Check the file format, schema, sheet name and supported value types.", activeBlock, ex);
+            throw new PipelineDataException("File processing failed. Check the file format, schema, sheet name and supported value types.", activeErrorBlock, ex);
         }
         catch (HttpRequestException ex)
         {
             await stepLogs.Fail(input.Id, ex, ct);
-            throw new PipelineDataException("API request failed. Check destination connectivity and retry later.", activeBlock, ex);
+            throw new PipelineDataException("API request failed. Check destination connectivity and retry later.", inputProviderBlockId, ex);
         }
-        catch (OperationCanceledException ex) when (input is ApiInputStep && !ct.IsCancellationRequested)
+        catch (OperationCanceledException ex) when ((input is ApiInputStep || inputProvider is ApiDataProvider) && !ct.IsCancellationRequested)
         {
             await stepLogs.Fail(activeBlock, ex, ct);
             if (await isCancelled(ct)) throw;
-            throw new PipelineDataException("API request exceeded its timeout.", activeBlock, ex);
+            throw new PipelineDataException("API request exceeded its timeout.", inputProviderBlockId, ex);
         }
         catch (OperationCanceledException ex)
         {
@@ -280,19 +306,23 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         await tracker.Finish(step, ct);
     }
 
-    private sealed class StepExecutionTracker(PipelineStep[] steps,
+    private sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] records,
         Func<StepExecutionLogRecord, CancellationToken, Task>? record)
     {
         private readonly Dictionary<string, DateTimeOffset> _started = new(StringComparer.Ordinal);
         private string? _failedStepId;
         private readonly Dictionary<string, PipelineStep> _steps = steps.ToDictionary(step => step.Id, StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _stepTypes = records.Where(step => step is ReadRecord or WriteRecord)
+            .ToDictionary(step => step.Id, StepType, StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _providerActions = records.Select(record => (record.Id, ProviderId(record)))
+            .Where(item => item.Item2 is not null).ToDictionary(item => item.Item2!, item => item.Id, StringComparer.Ordinal);
 
         public async Task Start(PipelineStep step, CancellationToken ct)
         {
             if (record is null || _started.ContainsKey(step.Id)) return;
             var startedAt = DateTimeOffset.UtcNow;
             _started.Add(step.Id, startedAt);
-            await record(new StepExecutionLogRecord(step.Id, step.GetType().Name, "Running", startedAt), ct);
+            await record(new StepExecutionLogRecord(step.Id, _stepTypes.GetValueOrDefault(step.Id) ?? step.GetType().Name, "Running", startedAt), ct);
         }
 
         public async Task Finish(PipelineStep step, CancellationToken ct)
@@ -303,7 +333,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 await Start(step, ct);
                 startedAt = _started[step.Id];
             }
-            await record(new StepExecutionLogRecord(step.Id, step.GetType().Name, "Succeeded", startedAt,
+            await record(new StepExecutionLogRecord(step.Id, _stepTypes.GetValueOrDefault(step.Id) ?? step.GetType().Name, "Succeeded", startedAt,
                 DateTimeOffset.UtcNow), ct);
         }
 
@@ -317,24 +347,60 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             }
 
             var errorBlockId = (exception as PipelineDataException)?.BlockId;
+            var errorActionId = errorBlockId is not null ? _providerActions.GetValueOrDefault(errorBlockId) ?? errorBlockId : null;
             var isFirstFailure = exception is not OperationCanceledException &&
-                _failedStepId is null && (errorBlockId is null || errorBlockId == step.Id);
-            if (isFirstFailure) _failedStepId = errorBlockId ?? step.Id;
+                _failedStepId is null && (errorActionId is null || errorActionId == step.Id);
+            if (isFirstFailure) _failedStepId = errorActionId ?? step.Id;
             var status = "Stopped";
             if (exception is OperationCanceledException) status = "Cancelled";
             else if (isFirstFailure || _failedStepId == step.Id) status = "Failed";
             var error = status == "Failed" && exception is PipelineDataException dataException
                 ? dataException.Message : null;
-            await record(new StepExecutionLogRecord(step.Id, step.GetType().Name, status, startedAt,
+            await record(new StepExecutionLogRecord(step.Id, _stepTypes.GetValueOrDefault(step.Id) ?? step.GetType().Name, status, startedAt,
                 DateTimeOffset.UtcNow, error), ct);
         }
 
         public Task Fail(string? stepId, Exception exception, CancellationToken ct) =>
             stepId is not null && _steps.TryGetValue(stepId, out var step) ? Fail(step, exception, ct) : Task.CompletedTask;
+
+        private static string StepType(StepRecord step) => step switch
+        {
+            ReadRecord read => $"Read ({ProviderName(read.Provider)})",
+            WriteRecord write => $"Write ({ProviderName(write.Provider)})",
+            _ => step.GetType().Name
+        };
+
+        private static string? ProviderId(StepRecord step) => step switch
+        {
+            ReadRecord read => read.Provider.Id,
+            WriteRecord write => write.Provider.Id,
+            LookupRecord { Provider: not null } lookup => lookup.Provider.Id,
+            JoinRecord { Provider: not null } join => join.Provider.Id,
+            _ => null
+        };
+
+        private static string ProviderName(DataProviderRecord provider) => provider switch
+        {
+            CsvProviderRecord => "CSV",
+            ExcelProviderRecord => "Excel",
+            ParquetProviderRecord => "Parquet",
+            ApiProviderRecord => "API",
+            PostgresProviderRecord => "PostgreSQL",
+            _ => "data provider"
+        };
     }
 
     private sealed record PipelineRow(Dictionary<string, object?> Values, long RecordNumber);
     private sealed class RunState { public long Read; public long Rejected; }
+    private static string ProviderPath(DataProvider provider) => provider switch
+    {
+        CsvDataProvider csv => csv.Path,
+        ExcelDataProvider excel => excel.Path,
+        ParquetDataProvider parquet => parquet.Path,
+        ApiDataProvider api => api.Url,
+        PostgresDataProvider => "",
+        _ => throw new PipelineDataException("Unsupported data provider.", provider.Id)
+    };
     private sealed class AggregateGroup(object?[] keys, long rows, object?[] values)
     {
         public object?[] Keys { get; } = keys;
@@ -352,13 +418,25 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
     private async Task<JoinIndex> LoadJoin(JoinStep join, string path,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
+        var providerId = join.Provider?.Id ?? join.Id;
+        var csvProvider = join.Provider as CsvDataProvider;
+        var parquetProvider = join.Provider as ParquetDataProvider;
+        var format = join.Provider switch
+        {
+            CsvDataProvider => "csv",
+            ParquetDataProvider => "parquet",
+            _ => join.Format
+        };
+        var schema = csvProvider?.Schema ?? parquetProvider?.Schema ?? join.RightSchema;
+        var delimiter = csvProvider?.Delimiter ?? join.Delimiter;
+        var hasHeader = csvProvider?.HasHeader ?? join.HasHeader;
         if (new FileInfo(path).Length > MaxJoinReferenceBytes)
-            throw new PipelineDataException("Join reference exceeds the 50 MiB file limit.", join.Id);
-        if (join.Format == "parquet") await ValidateParquetJoinSize(path, join.Id, ct);
+            throw new PipelineDataException("Join reference exceeds the 50 MiB file limit.", providerId);
+        if (format == "parquet") await ValidateParquetJoinSize(path, providerId, ct);
 
-        PipelineStep referenceInput = join.Format == "csv"
-            ? new CsvStep(join.Id, path, join.RightSchema, join.Delimiter, join.HasHeader)
-            : new ParquetInputStep(join.Id, path, join.RightSchema);
+        PipelineStep referenceInput = format == "csv"
+            ? new CsvStep(providerId, path, schema, delimiter, hasHeader)
+            : new ParquetInputStep(providerId, path, schema);
         var rightKeyColumns = join.Keys.Select(key => key.RightColumn).ToArray();
         Dictionary<string, object?[]> index = new(StringComparer.Ordinal);
         long indexBytes = 0;
@@ -368,7 +446,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             rowNumber++;
             if (rowNumber % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             if (rowNumber > MaxJoinRows)
-                throw new PipelineDataException($"Join reference exceeds the {MaxJoinRows} row limit.", join.Id);
+                throw new PipelineDataException($"Join reference exceeds the {MaxJoinRows} row limit.", providerId);
             var key = CreateJoinKey(row, rightKeyColumns);
             if (key is null) continue;
 
@@ -376,9 +454,9 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             indexBytes += Encoding.Unicode.GetByteCount(key) + 128L + values.Length * 16L +
                 values.Sum(value => (long)Encoding.Unicode.GetByteCount(ValueConversion.Format(value) ?? ""));
             if (indexBytes > MaxJoinIndexBytes)
-                throw new PipelineDataException("Join reference index exceeds the 50 MiB memory budget.", join.Id);
+                throw new PipelineDataException("Join reference index exceeds the 50 MiB memory budget.", providerId);
             if (!index.TryAdd(key, values))
-                throw new PipelineDataException($"Join reference key is duplicated at row {rowNumber}.", join.Id);
+                throw new PipelineDataException($"Join reference key is duplicated at row {rowNumber}.", providerId);
         }
         return new(index);
     }
@@ -468,40 +546,33 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         }
     }
 
-    private static async Task<LookupIndex> LoadLookup(LookupStep lookup, string path, CancellationToken ct)
+    private async Task<LookupIndex> LoadLookup(LookupStep lookup, string path, CancellationToken ct)
     {
+        var providerId = lookup.Provider?.Id ?? lookup.Id;
+        var provider = lookup.Provider as CsvDataProvider;
+        var schema = provider?.Schema ?? lookup.Schema;
+        var delimiter = provider?.Delimiter ?? lookup.Delimiter;
         try
         {
             if (new FileInfo(path).Length > MaxLookupBytes)
-                throw new PipelineDataException("Lookup CSV exceeds the 50 MiB limit.", lookup.Id);
-            using var reader = new StreamReader(path, new UTF8Encoding(false, true));
-            using var csv = new CsvReader(reader, Configuration(lookup.Delimiter, true));
-            if (!await csv.ReadAsync()) throw new PipelineDataException("Lookup CSV header is missing.", lookup.Id);
-            csv.ReadHeader();
-            var headers = csv.HeaderRecord!;
-            if (headers.Length != lookup.Schema.Length || headers.Distinct(StringComparer.Ordinal).Count() != headers.Length ||
-                !lookup.Schema.All(column => headers.Contains(column.Name, StringComparer.Ordinal)))
-                throw new PipelineDataException("Lookup CSV columns do not match the configured schema.", lookup.Id);
+                throw new PipelineDataException("Lookup CSV exceeds the 50 MiB limit.", providerId);
+            var input = new CsvStep(providerId, path, schema, delimiter);
             var index = new Dictionary<object, Dictionary<string, object?>>();
             long rowNumber = 0;
-            while (await csv.ReadAsync())
+            await foreach (var row in PipelineInputReader.Read(input, path, apiClient, postgresResilience, ct))
             {
                 ct.ThrowIfCancellationRequested();
-                if (++rowNumber > MaxLookupRows) throw new PipelineDataException("Lookup CSV exceeds the 100000 record limit.", lookup.Id);
-                if (csv.Parser.Count != lookup.Schema.Length) throw new PipelineDataException($"Lookup CSV record {rowNumber} has an unexpected number of fields.", lookup.Id);
-                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
-                foreach (var column in lookup.Schema)
-                    row[column.Name] = ConvertValue(csv.GetField(column.Name), column, null, rowNumber, lookup.Id);
+                if (++rowNumber > MaxLookupRows) throw new PipelineDataException("Lookup CSV exceeds the 100000 record limit.", providerId);
                 var key = row[lookup.LookupKey];
-                if (key is null) throw new PipelineDataException($"Lookup key is null at reference record {rowNumber}.", lookup.Id);
-                if (!index.TryAdd(key, row)) throw new PipelineDataException($"Lookup key is not unique at reference record {rowNumber}.", lookup.Id);
+                if (key is null) throw new PipelineDataException($"Lookup key is null at reference record {rowNumber}.", providerId);
+                if (!index.TryAdd(key, row)) throw new PipelineDataException($"Lookup key is not unique at reference record {rowNumber}.", providerId);
             }
             return new(index);
         }
         catch (PipelineDataException) { throw; }
         catch (Exception ex) when (ex is CsvHelperException or IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
-            throw new PipelineDataException("Lookup CSV could not be read. Check its UTF-8 encoding, access and field structure.", lookup.Id, ex);
+            throw new PipelineDataException("Lookup CSV could not be read. Check its UTF-8 encoding, access and field structure.", providerId, ex);
         }
     }
 
@@ -540,14 +611,14 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         long processed = 0;
         try
         {
-            await foreach (var entry in rows)
+            await foreach (var values in rows.Select(entry => entry.Values))
             {
                 ct.ThrowIfCancellationRequested();
                 if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
-                var keys = step.GroupBy.Select(name => entry.Values[name]).ToArray();
+                var keys = step.GroupBy.Select(name => values[name]).ToArray();
                 var groupKey = string.Join("", step.GroupBy.Select(name =>
                 {
-                    var value = entry.Values[name];
+                    var value = values[name];
                     if (value is null) return "-1:";
                     var formatted = ValueConversion.Format(value) ?? "";
                     return $"{formatted.Length}:{formatted}";
@@ -564,7 +635,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 {
                     var aggregate = step.Aggregations[i];
                     if (aggregate.Operation == AggregateOperation.Count) continue;
-                    var value = entry.Values[aggregate.Source!];
+                    var value = values[aggregate.Source!];
                     if (value is null) continue;
                     var current = group.Values[i];
                     group.Values[i] = aggregate.Operation switch

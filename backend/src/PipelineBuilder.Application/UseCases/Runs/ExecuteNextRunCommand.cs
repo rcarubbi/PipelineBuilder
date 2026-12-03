@@ -66,10 +66,10 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         var count = await queries.CountPipelines(ct);
         for (var skip = 0; skip < count; skip += pageSize)
         {
-            foreach (var summary in await queries.GetPipelines(skip, pageSize, ct))
+            foreach (var pipelineId in (await queries.GetPipelines(skip, pageSize, ct)).Select(summary => summary.Id))
             {
-                if (summary.Id == completed.PipelineId) continue;
-                var pipeline = await queries.GetPipeline(summary.Id, ct);
+                if (pipelineId == completed.PipelineId) continue;
+                var pipeline = await queries.GetPipeline(pipelineId, ct);
                 if (pipeline is null) continue;
                 foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<PipelineCompletionTriggerRecord>())
                 {

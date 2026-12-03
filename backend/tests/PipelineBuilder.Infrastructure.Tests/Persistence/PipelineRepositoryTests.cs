@@ -101,6 +101,38 @@ public sealed class PipelineRepositoryTests
     }
 
     [TestMethod]
+    public async Task Retry_When_V2SnapshotContainsAttachedProviders_Then_PreservesActionProviderDefinitions()
+    {
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", [new("id", ColumnTypeRecord.Int64)])),
+            new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("name", new("name", ColumnTypeRecord.String, true))])
+            {
+                Provider = new ParquetProviderRecord("reference", "reference.parquet", [new("id", ColumnTypeRecord.Int64), new("name", ColumnTypeRecord.String)])
+            },
+            new WriteRecord("write", new ExcelProviderRecord("destination", "out.xlsx", Sheet: "Result"))
+        ]);
+        var document = new DocumentRecord("V2 pipeline", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
+        var pipelineId = Guid.NewGuid();
+        await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
+        {
+            await _sut.Save(pipelineId, 0, document, _ct);
+            await transaction.Commit(_ct);
+        }
+        var original = await _sut.Enqueue(pipelineId, 1, new(definition, "test", new(), "1.0.0"), _ct);
+        var claimed = await _sut.ClaimNext(_ct);
+        await _sut.Complete(claimed!.Id, "Failed", null, "Input unavailable.", "read", _ct);
+
+        var retried = await _sut.Retry(original.Value.Id, null, _ct);
+        var retry = await _sut.ClaimNext(_ct);
+
+        retried.IsError.ShouldBeFalse();
+        retry!.Snapshot.Definition.Steps[0].ShouldBeOfType<ReadRecord>().Provider.ShouldBeOfType<CsvProviderRecord>().Path.ShouldBe("in.csv");
+        retry.Snapshot.Definition.Steps[1].ShouldBeOfType<JoinRecord>().Provider.ShouldBeOfType<ParquetProviderRecord>().Path.ShouldBe("reference.parquet");
+        retry.Snapshot.Definition.Steps[2].ShouldBeOfType<WriteRecord>().Provider.ShouldBeOfType<ExcelProviderRecord>().Sheet.ShouldBe("Result");
+    }
+
+    [TestMethod]
     public async Task Retry_When_RunIsNotFailedOrInterrupted_Then_ReturnsConflict()
     {
         var pipeline = await CreatePipeline("Retry queued");

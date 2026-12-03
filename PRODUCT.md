@@ -24,7 +24,7 @@ The app is intended for a local or trusted network. The documented setup uses on
 
 ## Capabilities and Constraints
 
-- Inputs: CSV, Parquet, Excel, HTTP API, or external PostgreSQL.
+- Data-provider blocks: CSV, Parquet, Excel, HTTP API, or external PostgreSQL. Read and Write actions connect to providers; Join and Lookup connect a reference provider.
 - Processing: linear map, filter, row validation, grouping/aggregation, CSV lookup, and bounded left/inner joins against CSV or Parquet references. Join keys must be unique on the right; right-side inputs are limited to 50 MiB and 100,000 rows. No branching or user scripts.
 - Outputs: CSV, Parquet, or Excel files.
 - Runs use server-side paths and environment values. Existing output files are not overwritten.

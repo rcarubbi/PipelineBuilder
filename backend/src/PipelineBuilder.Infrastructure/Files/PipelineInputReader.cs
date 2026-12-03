@@ -18,6 +18,24 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 internal static class PipelineInputReader
 {
+    public static IAsyncEnumerable<Dictionary<string, object?>> Read(DataProvider provider, string path,
+        PipelineApiClient apiClient, ResiliencePipeline postgresResilience, CancellationToken ct)
+    {
+        PipelineStep input = provider switch
+        {
+            CsvDataProvider csv => new CsvStep(provider.Id, csv.Path, csv.Schema, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
+            ExcelDataProvider excel => new ExcelInputStep(provider.Id, excel.Path, excel.Schema ?? [], excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
+            ParquetDataProvider parquet => new ParquetInputStep(provider.Id, parquet.Path, parquet.Schema ?? []),
+            ApiDataProvider api => new ApiInputStep(provider.Id, api.Url, api.Schema, api.DataPath, api.Method, api.Format,
+                api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey, api.OAuthTokenUrl,
+                api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable),
+            PostgresDataProvider postgres => new PostgresInputStep(provider.Id, postgres.Host, postgres.Port, postgres.Database,
+                postgres.Username, postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema),
+            _ => throw new PipelineDataException("Unsupported read provider.", provider.Id)
+        };
+        return Read(input, path, apiClient, postgresResilience, ct);
+    }
+
     public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PipelineStep input, string path, PipelineApiClient apiClient,
         ResiliencePipeline postgresResilience, [EnumeratorCancellation] CancellationToken ct)
     {

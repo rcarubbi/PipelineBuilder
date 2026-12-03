@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -11,6 +12,7 @@ using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using NetArchTest.Rules;
@@ -20,6 +22,7 @@ using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Presentation.Controllers;
 using PipelineBuilder.Presentation;
+using PipelineBuilder.Presentation.Middleware;
 using Shouldly;
 
 namespace PipelineBuilder.Architecture.Tests;
@@ -137,6 +140,37 @@ public sealed class ArchitectureTests
     }
 
     [TestMethod]
+    public async Task CsrfValidation_WhenTickerQNegotiatesInDevelopment_ThenAllowsOnlyTheNegotiationPost()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddAntiforgery();
+        using var provider = services.BuildServiceProvider();
+        var builder = new ApplicationBuilder(provider);
+        builder.UseCsrfValidation(new TestEnvironment("Development"));
+        builder.Run(context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status204NoContent;
+            return Task.CompletedTask;
+        });
+        var pipeline = builder.Build();
+
+        var negotiate = new DefaultHttpContext { RequestServices = provider };
+        negotiate.Request.Method = "POST";
+        negotiate.Request.Path = "/tickerq-dashboard/ticker-notification-hub/negotiate";
+        await pipeline(negotiate);
+
+        var apiPost = new DefaultHttpContext { RequestServices = provider };
+        apiPost.Request.Method = "POST";
+        apiPost.Request.Path = "/api/v1/runs";
+        await pipeline(apiPost);
+
+        negotiate.Response.StatusCode.ShouldBe(StatusCodes.Status204NoContent);
+        apiPost.Response.StatusCode.ShouldBe(StatusCodes.Status400BadRequest);
+    }
+
+    [TestMethod]
     public void ApiModelBinding_WhenPayloadIsMalformed_ThenReturnsValidationProblemDetails()
     {
         var services = new ServiceCollection();
@@ -144,7 +178,7 @@ public sealed class ArchitectureTests
         services.AddPresentation(new ConfigurationBuilder().Build(), new TestEnvironment());
         using var provider = services.BuildServiceProvider();
         var factory = provider.GetRequiredService<IOptions<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>>()
-            .Value.InvalidModelStateResponseFactory!;
+            .Value.InvalidModelStateResponseFactory;
         var modelState = new ModelStateDictionary();
         modelState.AddModelError("$.document.definition.steps[0]", "The JSON value could not be converted.");
         var actionContext = new ActionContext(new DefaultHttpContext(), new(), new ControllerActionDescriptor(), modelState);

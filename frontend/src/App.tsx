@@ -26,10 +26,12 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const [id] = useState(pipelineId ?? crypto.randomUUID());
   const [revision, setRevision] = useState(initialPipeline?.revision ?? 0);
+  const [needsUpgrade, setNeedsUpgrade] = useState(initialPipeline?.document.definition.formatVersion === 1);
   const [name, setName] = useState(initialPipeline?.document.name ?? initialDraft?.name ?? 'New pipeline');
   const [initialWorkspace, setInitialWorkspace] = useState<Record<string, unknown> | undefined>(() =>
     initialPipeline ? restoreTriggerBlocks(
-      restoreEnvironmentBlocks(initialPipeline.document.workspace, initialPipeline.document.environments),
+      restoreEnvironmentBlocks(initialPipeline.document.definition.formatVersion === 1
+        ? definitionToWorkspace(initialPipeline.document.definition, initialPipeline.document.workspace) : initialPipeline.document.workspace, initialPipeline.document.environments),
       initialPipeline.document.triggers,
     )
       : initialDraft ? definitionToWorkspace(initialDraft.definition) : pipelineId ? undefined
@@ -83,13 +85,14 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const schemas = definition ? (analysis?.schemas ?? inferSchemas(definition)) : [];
   const selectedSchema = schemas.find(s => s.blockId === selectedId) ?? (selected ? {
     input: schemaBefore(selected),
-    output: ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_postgresInput'].includes(selected.type) ? getBlockData(selected).schema ?? []
+    output: ['provider_csv', 'provider_parquet', 'provider_excel', 'provider_api', 'provider_postgres'].includes(selected.type) ? getBlockData(selected).schema ?? []
+      : selected.type === 'pipeline_read' ? getBlockData(selected.getInputTargetBlock('PROVIDER') ?? selected).schema ?? []
       : selected.type === 'pipeline_map' ? (getBlockData(selected).mappings ?? []).map(m => m.target)
-        : ['pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].includes(selected.type) ? [] : schemaBefore(selected),
+        : ['pipeline_write', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].includes(selected.type) ? [] : schemaBefore(selected),
   } : null);
   const active = run?.status === 'Queued' || run?.status === 'Running';
   const signature = () => JSON.stringify({ name, workspace: Blockly.serialization.workspaces.save(editor.current!.workspace()) });
-  const dirty = revision === 0 || (!!editor.current && signature() !== savedSignature.current);
+  const dirty = revision === 0 || needsUpgrade || (!!editor.current && signature() !== savedSignature.current);
   const maximumAvailablePropertiesWidth = () => Math.max(minimumPropertiesWidth,
     Math.min(maximumPropertiesWidth, (designer.current?.clientWidth ?? 900) - 328));
 
@@ -117,10 +120,13 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     api.load(pipelineId).then(result => {
       if (disposed) return;
       setName(result.document.name); setRevision(result.revision);
+      setNeedsUpgrade(result.document.definition.formatVersion === 1);
       savedEnvironments.current = JSON.stringify(result.document.environments);
       setEnvironment(Object.keys(result.document.environments)[0] ?? 'development');
+        const workspace = result.document.definition.formatVersion === 1
+          ? definitionToWorkspace(result.document.definition, result.document.workspace) : result.document.workspace;
         setInitialWorkspace(restoreTriggerBlocks(
-          restoreEnvironmentBlocks(result.document.workspace, result.document.environments), result.document.triggers,
+          restoreEnvironmentBlocks(workspace, result.document.environments), result.document.triggers,
         ));
     }).catch(ex => { if (!disposed) setError(ex instanceof Error ? ex.message : 'Could not load pipeline.'); })
       .finally(() => { if (!disposed) setLoading(false); });
@@ -167,11 +173,12 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     const workspaceState = Blockly.serialization.workspaces.save(workspace);
     const environments = pipelineEnvironments(workspace, environment);
     const currentSignature = JSON.stringify({ name, workspace: workspaceState });
-    if (revision > 0 && currentSignature === savedSignature.current &&
+    if (revision > 0 && !needsUpgrade && currentSignature === savedSignature.current &&
         JSON.stringify(environments) === savedEnvironments.current) return { id, revision };
     const result = await api.save(id, revision, { name, definition: compileWorkspace(workspace), workspace: workspaceState, environments, triggers: compileTriggers(workspace) });
     savedSignature.current = currentSignature;
     savedEnvironments.current = JSON.stringify(environments);
+    setNeedsUpgrade(false);
     setRevision(result.revision); setChangeNumber(n => n + 1);
     history.replaceState(null, '', `?page=designer&pipeline=${id}`);
     setMessage(`Saved revision ${result.revision}.`);
@@ -203,8 +210,8 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   }
 
   async function discover() {
-    if (!selected || !['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput', 'pipeline_lookup', 'pipeline_join'].includes(selected.type)) return;
-    if (selected.type === 'pipeline_postgresInput') {
+    if (!selected || !['provider_csv', 'provider_parquet', 'provider_excel', 'provider_api', 'provider_postgres'].includes(selected.type)) return;
+    if (selected.type === 'provider_postgres') {
       const configuration = getBlockData(selected);
       const postgres = configuration.postgres ?? {};
       const workspace = editor.current!.workspace();
@@ -220,7 +227,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       setMessage('PostgreSQL schema discovered. Review the columns and save the pipeline.');
       return;
     }
-    if (selected.type === 'pipeline_apiInput') {
+    if (selected.type === 'provider_api') {
       const configuration = getBlockData(selected);
       const apiConfig = configuration.api ?? {};
       const result = await api.discover('', ',', true, 'api', undefined, {
@@ -241,22 +248,15 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       return;
     }
     const data = getBlockData(selected);
-    const path = selected.getInputTargetBlock(selected.type === 'pipeline_join' ? 'RIGHT_PATH' : 'PATH');
+    const path = selected.getInputTargetBlock('PATH');
     const selectedPath = data.managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
     if (!selectedPath) throw new Error('Choose an uploaded input file first.');
-    const format = selected.type === 'pipeline_csv' || selected.type === 'pipeline_lookup' ? 'csv'
-      : selected.type === 'pipeline_join' ? String(data.format ?? 'csv')
-        : selected.type === 'pipeline_parquetInput' ? 'parquet' : 'excel';
-    const delimiter = selected.type === 'pipeline_lookup' || selected.type === 'pipeline_join'
-      ? String(data.delimiter ?? ',') : selected.type === 'pipeline_csv' ? selected.getFieldValue('DELIMITER') : ',';
-    const hasHeader = selected.type === 'pipeline_join' ? data.hasHeader !== false
-      : selected.type !== 'pipeline_excelInput' || selected.getFieldValue('HEADER') === 'TRUE';
+    const format = selected.type === 'provider_csv' ? 'csv' : selected.type === 'provider_parquet' ? 'parquet' : 'excel';
+    const delimiter = selected.type === 'provider_csv' ? selected.getFieldValue('DELIMITER') : ',';
+    const hasHeader = selected.type !== 'provider_parquet' && selected.getFieldValue('HEADER') === 'TRUE';
     const result = await api.discover(selectedPath, delimiter, hasHeader, format,
-      selected.type === 'pipeline_excelInput' ? selected.getFieldValue('SHEET') : undefined);
-    selected.data = JSON.stringify(selected.type === 'pipeline_lookup'
-      ? { ...data, schema: result.schema }
-      : selected.type === 'pipeline_join' ? { ...data, rightSchema: result.schema }
-        : { schema: result.schema });
+      selected.type === 'provider_excel' ? selected.getFieldValue('SHEET') : undefined);
+    selected.data = JSON.stringify({ ...data, schema: result.schema });
     refresh();
     setMessage(format === 'parquet' ? 'Loaded Parquet metadata. Review the reference columns.' : `Sampled up to ${result.sampleLimit} records. Review the reference columns.`);
   }

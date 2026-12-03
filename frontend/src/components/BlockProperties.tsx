@@ -30,6 +30,11 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
   function data(changes: BlockDataChanges) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
   const configuration = getBlockData(block);
   const mappings = configuration.mappings ?? [];
+  const title = ({ provider_csv: 'CSV provider', provider_excel: 'Excel provider', provider_parquet: 'Parquet provider',
+    provider_api: 'API provider', provider_postgres: 'PostgreSQL provider', pipeline_read: 'Read action', pipeline_write: 'Write action' } as Record<string, string>)[block.type] ??
+    block.type.replace('pipeline_', '').replace('predicate_', '');
+  const providerInput = ['pipeline_read', 'pipeline_join', 'pipeline_lookup'].includes(block.getParent()?.type ?? '');
+  const providerOutput = block.getParent()?.type === 'pipeline_write';
   const watchedPath = block.type === 'trigger_file' ? String(block.getFieldValue('PATH') ?? '').trim() : '';
   const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
   const headerOption = () => <VariableModeField label="Header row" variable={!!configuration.hasHeaderVariable}
@@ -57,38 +62,42 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       if (input.connection && literal.outputConnection) input.connection.connect(literal.outputConnection);
     }
     data({ managedInputPath: value, managedInputName: selected.name, managedInputId: selected.id,
-      ...(block.type === 'pipeline_join' && inputName === 'RIGHT_PATH' ? {
-        format: extension.toLowerCase() === '.parquet' ? 'parquet' : 'csv', rightSchema: [], keys: [], joinColumns: [],
-      } : {}) });
+      ...(block.type === 'provider_csv' || block.type === 'provider_excel' || block.type === 'provider_parquet' ? { schema: [] } : {}) });
   }
 
   return <section aria-label="Block properties">
-    <h2>{block.type.replace('pipeline_', '').replace('predicate_', '')} properties</h2>
+    <h2>{title} properties</h2>
     {block.type === 'trigger_file' && <>
       <label>File to monitor<Input aria-label="File to monitor" value={watchedPath}
         onChange={event => field('PATH', event.target.value)} placeholder="incoming/test.txt" /></label>
       <p className="muted">Monitors <code>{watchedPath || 'path under input root'}</code> on the server, relative to its configured input folder. With Docker Compose, that folder is the project’s <code>data/input</code>. Uploaded files are available under <code>managed/shared/</code> or <code>managed/&lt;pipeline-id&gt;/</code>; use that relative path here to watch an uploaded file.</p>
       <p className="muted">The file trigger polls every 2 seconds. “Added” fires when the watched path appears; “updated” fires when its contents or timestamp changes.</p>
     </>}
-    {['pipeline_csv', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) &&
+    {['provider_csv', 'provider_parquet', 'provider_excel', 'pipeline_csv', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) &&
       <p>Connect a text expression to set the server file path.</p>}
-    {['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_lookup'].includes(block.type) && <>
+    {(['provider_csv', 'provider_parquet', 'provider_excel'].includes(block.type) && providerInput ||
+      ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput'].includes(block.type)) && <>
       <label>Uploaded input<Select aria-label="Uploaded input file" value={String(configuration.managedInputId ?? '')} onChange={event => selectInput(event.target.value)}>
         <option value="">Choose an uploaded file</option>
-        {inputFiles.filter(file => block.type === 'pipeline_lookup' || block.type === 'pipeline_csv' ? /\.csv$/i.test(file.name)
-            : block.type === 'pipeline_parquetInput' ? /\.parquet$/i.test(file.name) : /\.(xlsx|xls)$/i.test(file.name))
+        {inputFiles.filter(file => block.type === 'provider_csv' || block.type === 'pipeline_csv' ? /\.csv$/i.test(file.name)
+            : block.type === 'provider_parquet' || block.type === 'pipeline_parquetInput' ? /\.parquet$/i.test(file.name) : /\.(xlsx|xls)$/i.test(file.name))
           .map(file => <option key={file.id} value={file.id}>{file.name}{file.pipelineId ? ` · ${file.runId ? 'Pipeline output' : 'Pipeline file'}` : ' · Shared'}</option>)}
       </Select></label>
     </>}
-    {['pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) && <>
+    {providerOutput && configuration.managedInputPath && <div className="field-hint">
+      <p>This uploaded file is an input source. Clear it to choose an output path.</p>
+      <button type="button" className="text-action" onClick={() => data({ managedInputPath: '', managedInputName: '', managedInputId: '' })}>Clear uploaded file</button>
+    </div>}
+    {['provider_excel', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) && <>
       <label>Sheet name<Input value={block.getFieldValue('SHEET')} onChange={e => field('SHEET', e.target.value)} /></label>
       {headerOption()}
     </>}
-    {['pipeline_parquetInput', 'pipeline_excelInput'].includes(block.type) && <>
+    {(['provider_parquet', 'provider_excel'].includes(block.type) && providerInput ||
+      ['pipeline_parquetInput', 'pipeline_excelInput'].includes(block.type)) && <>
       <IconButton icon="search" label="Discover schema" onClick={onDiscover} />
       <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
     </>}
-    {block.type === 'pipeline_apiInput' && (() => {
+    {(block.type === 'provider_api' || block.type === 'pipeline_apiInput') && (() => {
       const api = configuration.api ?? {};
       const dataPaths = Array.isArray(api.dataPaths) ? api.dataPaths as string[] : [];
       const setApi = (name: string, value: unknown) => data({ api: { ...(getBlockData(block).api ?? {}), [name]: value } });
@@ -138,7 +147,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
       </>;
     })()}
-    {block.type === 'pipeline_postgresInput' && (() => {
+    {(block.type === 'provider_postgres' || block.type === 'pipeline_postgresInput') && (() => {
       const postgres = configuration.postgres ?? {};
       const setPostgres = (name: string, value: unknown) => data({ postgres: { ...(getBlockData(block).postgres ?? {}), [name]: value } });
       const text = (name: string, label: string, placeholder: string, defaultValue = '', inputType = 'text') => {
@@ -187,12 +196,14 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       {delimiter()}
       {headerOption()}
     </>}
-    {block.type === 'pipeline_csv' && <>
+    {(block.type === 'provider_csv' || block.type === 'pipeline_csv') && <>
       {delimiter()}
       {headerOption()}
-      <IconButton icon="search" label="Discover schema (100 records)" onClick={onDiscover} />
-      <p className="muted">Review inferred types before saving. Later rows must match this schema.</p>
-      <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+      {(block.type === 'pipeline_csv' || providerInput) && <>
+        <IconButton icon="search" label="Discover schema (100 records)" onClick={onDiscover} />
+        <p className="muted">Review inferred types before saving. Later rows must match this schema.</p>
+        <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+      </>}
     </>}
     {block.type === 'pipeline_map' && <>
       {mappings.map((m, index) => <fieldset key={index}>
@@ -255,33 +266,32 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
     })()}
     {block.type === 'pipeline_lookup' && (() => {
       const columns: Mapping[] = configuration.columns ?? [];
+      const provider = block.getInputTargetBlock('PROVIDER');
+      const schema: Column[] = provider ? getBlockData(provider).schema ?? [] : [];
       const setMapping = (index: number, changes: Partial<Mapping>) => data({ columns: columns.map((item, i) => {
         if (i !== index) return item;
         const next = { ...item, ...changes };
-        const source = (configuration.schema ?? []).find((column: Column) => column.name === next.source);
+        const source = schema.find(column => column.name === next.source);
         return { ...next, target: { ...next.target, ...(source ?? {}), ...changes.target, nullable: true } };
       }) });
       return <>
-        <p className="muted">Reference file: connect a text expression. Maximum 50 MiB and 100,000 records; keys must be unique.</p>
-        <label>Delimiter<Input maxLength={1} value={String(configuration.delimiter ?? ',')} onChange={event => data({ delimiter: event.target.value })} /></label>
-        <IconButton icon="search" label="Discover lookup CSV schema" onClick={onDiscover} />
-        <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+        <p className="muted">Connect a CSV provider above. Its schema and file settings belong to that provider. Reference keys must be unique.</p>
         <label>Input key<Select value={String(configuration.key ?? '')} onChange={event => data({ key: event.target.value })}>
           <option value="">Select input key</option>{inputSchema.map(column => <option key={column.name}>{column.name}</option>)}
         </Select></label>
         <label>Reference key<Select value={String(configuration.lookupKey ?? '')} onChange={event => data({ lookupKey: event.target.value })}>
-          <option value="">Select reference key</option>{(configuration.schema ?? []).map((column: Column) => <option key={column.name}>{column.name}</option>)}
+          <option value="">Select reference key</option>{schema.map(column => <option key={column.name}>{column.name}</option>)}
         </Select></label>
         {columns.map((mapping, index) => <fieldset key={index}>
           <legend>Lookup output {index + 1}</legend>
           <label>Reference column<Select value={mapping.source} onChange={event => setMapping(index, { source: event.target.value })}>
-            <option value="">Select reference column</option>{(configuration.schema ?? []).map((column: Column) => <option key={column.name}>{column.name}</option>)}
+            <option value="">Select reference column</option>{schema.map(column => <option key={column.name}>{column.name}</option>)}
           </Select></label>
           <label>Output column<Input value={mapping.target.name} onChange={event => setMapping(index, { target: { ...mapping.target, name: event.target.value } })} /></label>
           <IconButton icon="trash" label={`Remove lookup output ${index + 1}`} onClick={() => data({ columns: columns.filter((_, i) => i !== index) })} />
         </fieldset>)}
         <IconButton icon="add" label="Add lookup output" onClick={() => {
-          const source = (configuration.schema ?? [])[0];
+          const source = schema[0];
           data({ columns: [...columns, { source: source?.name ?? '', target: { name: source?.name ? `lookup_${source.name}` : `lookup${columns.length + 1}`, type: source?.type ?? 'string', nullable: true } }] });
         }} />
         <label>When no match<Select value={String(configuration.onMissing ?? 'Fail')} onChange={event => data({ onMissing: event.target.value })}>
@@ -290,7 +300,8 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       </>;
     })()}
     {block.type === 'pipeline_join' && (() => {
-      const rightSchema = configuration.rightSchema ?? [];
+      const provider = block.getInputTargetBlock('PROVIDER');
+      const rightSchema: Column[] = provider ? getBlockData(provider).schema ?? [] : [];
       const keys = configuration.keys ?? [];
       const joinColumns = configuration.joinColumns ?? [];
       const setKey = (index: number, changes: Partial<(typeof keys)[number]>) => data({
@@ -305,26 +316,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         data({ joinColumns: joinColumns.map((column, columnIndex) => columnIndex === index ? { source, target } : column) });
       };
       return <>
-        <p className="muted">Key columns must have the same type. Null keys do not match, and duplicate right-side keys fail. The reference is limited to 50 MiB and 100,000 rows.</p>
-        <label>Right-side uploaded file<Select aria-label="Right-side join file" value={String(configuration.managedInputId ?? '')}
-          onChange={event => selectInput(event.target.value, 'RIGHT_PATH')}>
-          <option value="">Choose a CSV or Parquet file</option>
-          {inputFiles.filter(file => configuration.format === 'parquet' ? /\.parquet$/i.test(file.name) : /\.csv$/i.test(file.name)).map(file =>
-            <option key={file.id} value={file.id}>{file.name}{file.pipelineId ? ' · Pipeline file' : ' · Shared'}</option>)}
-        </Select></label>
-        <label>Right-side format<Select value={String(configuration.format ?? 'csv')} onChange={event => {
-          block.getInputTargetBlock('RIGHT_PATH')?.dispose();
-          data({ format: event.target.value as 'csv' | 'parquet', managedInputPath: '', managedInputName: '', managedInputId: '',
-            rightSchema: [], keys: [], joinColumns: [] });
-        }}>
-          <option value="csv">CSV</option><option value="parquet">Parquet</option>
-        </Select></label>
-        {configuration.format !== 'parquet' && <>
-          <label>Delimiter<Input maxLength={1} value={String(configuration.delimiter ?? ',')} onChange={event => data({ delimiter: event.target.value })} /></label>
-          <SwitchField label="Right-side header row" checked={configuration.hasHeader !== false} onCheckedChange={checked => data({ hasHeader: checked })} />
-        </>}
-        <IconButton icon="search" label="Discover right-side schema" onClick={onDiscover} />
-        <ColumnEditor columns={rightSchema} onChange={schema => data({ rightSchema: schema })} />
+        <p className="muted">Connect a CSV or Parquet provider above. Key columns must have matching types. Null keys do not match, duplicate reference keys fail, and the reference is limited to 50 MiB and 100,000 rows.</p>
         <label>Join type<Select value={String(configuration.joinType ?? 'Left')} onChange={event => {
           const joinType = event.target.value as 'Inner' | 'Left';
           data({ joinType, joinColumns: joinColumns.map(column => ({ ...column,
