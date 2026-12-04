@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -74,6 +75,26 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         var columns = names.Select(name => PipelineFiles.Infer(name, sample.Select(row => row.GetValueOrDefault(name)).ToArray())).ToArray();
         if (columns.Length is < 1 or > 200) throw new PipelineDataException("API sample needs 1 to 200 scalar columns.", api.Id);
         return new ApiSchemaDiscoveryRecord(columns, dataPaths.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    public async Task Write(ApiDataProvider api, byte[] body, CancellationToken ct)
+    {
+        try
+        {
+            var uri = await SafeUri(api.Url, api.Id, options.Value,
+                api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
+            var token = await GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, options.Value, ct);
+            using var request = new HttpRequestMessage(new HttpMethod(api.Method), uri) { Content = new ByteArrayContent(body) };
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            request.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext(api.Id, api.Authentication, api.Username, api.Password,
+                api.Authentication == "oauth2" ? token : api.Token, api.ApiKeyName, api.ApiKey, api.Headers));
+            using var response = await Send(request, api.Id, ct);
+            if (!response.IsSuccessStatusCode) throw new PipelineDataException($"API returned HTTP {(int)response.StatusCode}.", api.Id);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or SocketException)
+        {
+            throw new PipelineDataException("API write request failed. Check destination connectivity and retry later.", api.Id, ex);
+        }
     }
 
     private static void CollectJsonPaths(JsonNode? node, string path, HashSet<string> paths)
@@ -158,36 +179,40 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         throw new PipelineDataException($"API exceeded the {MaxPages} page limit.", api.Id);
     }
 
-    private async Task<string?> GetToken(ApiInputStep api, PipelineApiOptions options, CancellationToken ct)
+    private Task<string?> GetToken(ApiInputStep api, PipelineApiOptions options, CancellationToken ct) =>
+        GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, options, ct);
+
+    private async Task<string?> GetToken(string blockId, string authentication, string? oauthTokenUrl, string? clientId,
+        string? clientSecret, string? configuredScope, PipelineApiOptions options, CancellationToken ct)
     {
-        if (api.Authentication != "oauth2") return null;
-        var tokenUrl = await SafeUri(Secret(api.OAuthTokenUrl), api.Id, options, hasCredentials: true, ct: ct);
-        var clientId = Secret(api.ClientId);
-        var clientSecret = Secret(api.ClientSecret);
+        if (authentication != "oauth2") return null;
+        var tokenUrl = await SafeUri(Secret(oauthTokenUrl), blockId, options, hasCredentials: true, ct: ct);
+        clientId = Secret(clientId);
+        clientSecret = Secret(clientSecret);
         if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
-            throw new PipelineDataException("OAuth Client Credentials are missing.", api.Id);
+            throw new PipelineDataException("OAuth Client Credentials are missing.", blockId);
         var form = new Dictionary<string, string>
         {
             ["grant_type"] = "client_credentials",
             ["client_id"] = clientId,
             ["client_secret"] = clientSecret
         };
-        var scope = Secret(api.Scope);
+        var scope = Secret(configuredScope);
         if (!string.IsNullOrWhiteSpace(scope)) form["scope"] = scope;
         using var request = new HttpRequestMessage(HttpMethod.Post, tokenUrl)
         {
             Content = new FormUrlEncodedContent(form)
         };
-        using var response = await Send(request, api.Id, ct);
-        if (!response.IsSuccessStatusCode) throw new PipelineDataException($"OAuth token endpoint returned HTTP {(int)response.StatusCode}.", api.Id);
+        using var response = await Send(request, blockId, ct);
+        if (!response.IsSuccessStatusCode) throw new PipelineDataException($"OAuth token endpoint returned HTTP {(int)response.StatusCode}.", blockId);
         var bytes = await ReadBounded(response.Content, ct);
         try
         {
             var node = JsonNode.Parse(bytes);
             return node?["access_token"]?.GetValue<string>() is { Length: > 0 } value ? value
-                : throw new PipelineDataException("OAuth response has no access_token.", api.Id);
+                : throw new PipelineDataException("OAuth response has no access_token.", blockId);
         }
-        catch (JsonException ex) { throw new PipelineDataException("OAuth token endpoint returned invalid JSON.", api.Id, ex); }
+        catch (JsonException ex) { throw new PipelineDataException("OAuth token endpoint returned invalid JSON.", blockId, ex); }
     }
 
     private Task<HttpResponseMessage> SendApiRequest(HttpRequestMessage request, ApiInputStep api, string? token, CancellationToken ct)

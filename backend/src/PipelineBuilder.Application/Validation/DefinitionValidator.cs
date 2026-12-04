@@ -47,7 +47,7 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
                         context.AddFailure("Read needs a supported provider with a valid schema.");
                     break;
                 case WriteRecord write:
-                    if (!ValidProvider(write.Provider, "csv", "excel", "parquet") || !ValidProviderSettings(write.Provider))
+                    if (!ValidProvider(write.Provider, "csv", "excel", "parquet", "api", "postgres") || !ValidProviderSettings(write.Provider))
                         context.AddFailure("Write needs a supported destination provider and valid settings.");
                     break;
                 case CsvRecord csv:
@@ -167,6 +167,13 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
         CsvProviderRecord csv => ValidOutputPath(csv.Path) && ValidDelimiter(csv.Delimiter),
         ExcelProviderRecord excel => ValidOutputPath(excel.Path) && !string.IsNullOrWhiteSpace(excel.Sheet),
         ParquetProviderRecord parquet => ValidOutputPath(parquet.Path),
+        ApiProviderRecord api => !string.IsNullOrWhiteSpace(api.Url) &&
+            (api.Method is "POST" or "PUT" or "PATCH") && api.BatchSize is >= 0 and <= 1024,
+        PostgresProviderRecord postgres => !string.IsNullOrWhiteSpace(postgres.Host) &&
+            !string.IsNullOrWhiteSpace(postgres.Database) && !string.IsNullOrWhiteSpace(postgres.Username) &&
+            !string.IsNullOrWhiteSpace(postgres.TargetSchema ?? "public") && !string.IsNullOrWhiteSpace(postgres.TargetTable) &&
+            ((postgres.WriteMode ?? "Insert") is "Insert" or "Upsert") && ((postgres.Destination ?? "Direct") is "Direct" or "Staging") &&
+            ((postgres.WriteMode ?? "Insert") != "Upsert" || postgres.ConflictColumns is { Length: > 0 }),
         _ => false
     };
 

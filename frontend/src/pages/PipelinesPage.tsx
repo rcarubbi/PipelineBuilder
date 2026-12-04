@@ -227,7 +227,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
               <span><strong>Blank canvas</strong><small>Build a pipeline from scratch.</small></span>
             </button>
             {pipelineTemplates.map(template => <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
-              <span className="template-choice-icon" aria-hidden="true"><Icon name={template.source.startsWith('PostgreSQL') ? 'database' : template.source === 'Excel' ? 'table' : 'globe'} /></span>
+              <span className="template-choice-icon" aria-hidden="true"><Icon name={template.source.includes('PostgreSQL') ? 'database' : template.source === 'Excel' ? 'table' : 'globe'} /></span>
               <span><strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em></span>
             </button>)}
           </div>

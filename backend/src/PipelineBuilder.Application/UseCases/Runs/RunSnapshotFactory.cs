@@ -163,7 +163,8 @@ public static partial class RunSnapshotFactory
                 {
                     Host = Resolve(postgres.Host), Port = Resolve(postgres.Port), Database = Resolve(postgres.Database),
                     Username = Resolve(postgres.Username), Password = Resolve(postgres.Password), SslMode = Resolve(postgres.SslMode),
-                    Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray()
+                    Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray(),
+                    TargetSchema = Resolve(postgres.TargetSchema ?? "public"), TargetTable = Resolve(postgres.TargetTable ?? "")
                 },
                 _ => throw new PipelineDataException("Unsupported data provider.", provider.Id)
             };

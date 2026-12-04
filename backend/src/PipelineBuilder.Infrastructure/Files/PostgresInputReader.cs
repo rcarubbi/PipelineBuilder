@@ -1,7 +1,6 @@
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
-using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -15,16 +14,14 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 internal static class PostgresInputReader
 {
-    private const int ConnectionTimeoutSeconds = 15;
     private const int CommandTimeoutSeconds = 60;
     private const int DiscoverySampleRows = 100;
-    private const string AllowedHostsSetting = "PipelinePostgres__AllowedHosts";
 
     public static async Task<ColumnRecord[]> Discover(PostgresInputStep postgres, ResiliencePipeline resilience, CancellationToken ct)
     {
         try
         {
-            await ValidateHost(postgres.Host, postgres.Id, ct);
+            await PostgresConnection.ValidateHost(postgres.Host, postgres.Id, ct);
             return await resilience.ExecuteAsync(token => DiscoverOnce(postgres, token), ct);
         }
         catch (PipelineDataException) { throw; }
@@ -63,7 +60,7 @@ internal static class PostgresInputReader
     public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PostgresInputStep postgres, ResiliencePipeline resilience,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        await ValidateHost(postgres.Host, postgres.Id, ct);
+        await PostgresConnection.ValidateHost(postgres.Host, postgres.Id, ct);
         PostgresSession session;
         try
         {
@@ -163,62 +160,8 @@ internal static class PostgresInputReader
         }
     }
 
-    private static NpgsqlConnection CreateConnection(PostgresInputStep postgres)
-    {
-        try { return new NpgsqlConnection(ConnectionString(postgres)); }
-        catch (ArgumentException ex) { throw new PipelineDataException("PostgreSQL connection properties are invalid.", postgres.Id, ex); }
-    }
-
-    private static string ConnectionString(PostgresInputStep postgres)
-    {
-        if (!int.TryParse(postgres.Port, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535 ||
-            !Enum.TryParse<SslMode>(postgres.SslMode, false, out var sslMode))
-            throw new PipelineDataException("PostgreSQL port or SSL mode is invalid.", postgres.Id);
-        var builder = new NpgsqlConnectionStringBuilder
-        {
-            Host = postgres.Host,
-            Port = port,
-            Database = postgres.Database,
-            Username = Secret(postgres.Username, postgres.Id),
-            Password = Secret(postgres.Password, postgres.Id),
-            SslMode = sslMode,
-            Timeout = ConnectionTimeoutSeconds,
-            CommandTimeout = CommandTimeoutSeconds,
-            ApplicationName = "PipelineBuilder"
-        };
-        return builder.ConnectionString;
-    }
-
-    private static async Task ValidateHost(string host, string blockId, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(host) || host.Contains(',') || host.Contains('/') || host.Contains('\\'))
-            throw new PipelineDataException("Use one PostgreSQL host name or IP address.", blockId);
-        var allowed = (Environment.GetEnvironmentVariable(AllowedHostsSetting) ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (allowed.Contains(host, StringComparer.OrdinalIgnoreCase)) return;
-        IPAddress[] addresses;
-        try { addresses = IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, ct); }
-        catch (SocketException ex) { throw new PipelineDataException("PostgreSQL host could not be resolved.", blockId, ex); }
-        if (addresses.Length == 0 || addresses.Any(IsPrivate))
-            throw new PipelineDataException($"PostgreSQL host resolves to a private or local address; add it to {AllowedHostsSetting} to allow it explicitly.", blockId);
-    }
-
-    private static bool IsPrivate(IPAddress ip) => ip.IsIPv4MappedToIPv6 && IsPrivate(ip.MapToIPv4()) ||
-        IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast || ip.Equals(IPAddress.IPv6Any) ||
-        ip.MapToIPv6().GetAddressBytes()[0] is 0xfc or 0xfd ||
-        ip.AddressFamily == AddressFamily.InterNetwork && (ip.GetAddressBytes()[0] is 0 or 10 or 127 or >= 224 ||
-            ip.GetAddressBytes()[0] == 169 && ip.GetAddressBytes()[1] == 254 ||
-            ip.GetAddressBytes()[0] == 100 && ip.GetAddressBytes()[1] is >= 64 and <= 127 ||
-            ip.GetAddressBytes()[0] == 192 && ip.GetAddressBytes()[1] == 168 ||
-            ip.GetAddressBytes()[0] == 192 && ip.GetAddressBytes()[1] == 0 && ip.GetAddressBytes()[2] == 0 ||
-            ip.GetAddressBytes()[0] == 198 && ip.GetAddressBytes()[1] is 18 or 19 ||
-            ip.GetAddressBytes()[0] == 172 && ip.GetAddressBytes()[1] is >= 16 and <= 31);
-
-    private static string? Secret(string? value, string blockId)
-    {
-        if (value is null || !value.StartsWith("${secret.", StringComparison.Ordinal) || !value.EndsWith('}')) return value;
-        return Environment.GetEnvironmentVariable(value[9..^1]) ?? throw new PipelineDataException("Referenced server secret is unavailable.", blockId);
-    }
+    private static NpgsqlConnection CreateConnection(PostgresInputStep postgres) =>
+        PostgresConnection.Create(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username, postgres.Password, postgres.SslMode);
 
     private static ColumnRecord MapColumn(string name, string dataType, DbColumn column, bool nullable)
     {

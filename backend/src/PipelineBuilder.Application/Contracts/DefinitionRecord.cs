@@ -108,9 +108,10 @@ public sealed record ApiProviderRecord(string Id, string Url, ColumnRecord[] Sch
     string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
     string? ClientId = null, string? ClientSecret = null, string? Scope = null, string? NextPath = null,
     bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
-    string? UseLinkHeaderVariable = null) : DataProviderRecord(Id);
+    string? UseLinkHeaderVariable = null, int BatchSize = 0) : DataProviderRecord(Id);
 public sealed record PostgresProviderRecord(string Id, string Host, string Port, string Database, string Username, string Password,
-    string SslMode, string Query, ColumnRecord[] Schema) : DataProviderRecord(Id);
+    string SslMode, string Query, ColumnRecord[] Schema, string WriteMode = "Insert", string Destination = "Direct",
+    string? TargetSchema = null, string? TargetTable = null, string[]? ConflictColumns = null) : DataProviderRecord(Id);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(ComparisonRecord), "compare")]
@@ -216,9 +217,10 @@ public static class DefinitionMapping
         ParquetProviderRecord parquet => new ParquetDataProvider(parquet.Id, parquet.Path, parquet.Schema?.Select(MapTo).ToArray()),
         ApiProviderRecord api => new ApiDataProvider(api.Id, api.Url, api.Schema.Select(MapTo).ToArray(), api.DataPath, api.Method,
             api.Format, api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey,
-            api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable),
+            api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable, api.BatchSize),
         PostgresProviderRecord postgres => new PostgresDataProvider(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username,
-            postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema.Select(MapTo).ToArray()),
+            postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema.Select(MapTo).ToArray(), postgres.WriteMode ?? "Insert", postgres.Destination ?? "Direct",
+            postgres.TargetSchema ?? "public", postgres.TargetTable ?? "", postgres.ConflictColumns ?? []),
         _ => throw new ArgumentException("Unsupported data provider.")
     };
 

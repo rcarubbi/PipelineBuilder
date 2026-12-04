@@ -15,9 +15,10 @@ public sealed record ApiDataProvider(string Id, string Url, Column[] Schema, str
     string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
     string? ClientId = null, string? ClientSecret = null, string? Scope = null, string? NextPath = null,
     bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
-    string? UseLinkHeaderVariable = null) : DataProvider(Id);
+    string? UseLinkHeaderVariable = null, int BatchSize = 0) : DataProvider(Id);
 public sealed record PostgresDataProvider(string Id, string Host, string Port, string Database, string Username, string Password,
-    string SslMode, string Query, Column[] Schema) : DataProvider(Id);
+    string SslMode, string Query, Column[] Schema, string WriteMode = "Insert", string Destination = "Direct",
+    string TargetSchema = "public", string TargetTable = "", string[]? ConflictColumns = null) : DataProvider(Id);
 public sealed record ReadStep(string Id, DataProvider Provider) : PipelineStep(Id);
 public sealed record WriteStep(string Id, DataProvider Provider) : PipelineStep(Id);
 public sealed record CsvStep(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
@@ -99,9 +100,13 @@ public static class PipelineValidation
                     break;
                 case WriteStep write:
                     if (index != definition.Steps.Length - 1) issues.Add(new(step.Id, "Write must be last and unique."));
-                    if (write.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider))
+                    if (write.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider or ApiDataProvider or PostgresDataProvider))
                         issues.Add(new(write.Provider.Id, "Choose a supported write provider."));
-                    if (string.IsNullOrWhiteSpace(ProviderPath(write.Provider))) issues.Add(new(write.Provider.Id, "Output path is required."));
+                    if (write.Provider is ApiDataProvider apiWrite)
+                        ValidateApiProvider(apiWrite, issues, output: true);
+                    else if (write.Provider is PostgresDataProvider postgresWrite)
+                        ValidatePostgresDestination(postgresWrite, current, issues);
+                    else if (string.IsNullOrWhiteSpace(ProviderPath(write.Provider))) issues.Add(new(write.Provider.Id, "Output path is required."));
                     if (write.Provider is CsvDataProvider csvWrite && !HasVariable(csvWrite.Delimiter) &&
                         (csvWrite.Delimiter.Length != 1 || csvWrite.Delimiter is "\r" or "\n" or "\""))
                         issues.Add(new(write.Provider.Id, "Choose one valid output CSV delimiter."));
@@ -394,27 +399,7 @@ public static class PipelineValidation
                 issues.Add(new(id, "Parquet input path is required."));
                 break;
             case ApiDataProvider api:
-                if (!HasVariable(api.Url) && (!Uri.TryCreate(api.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")))
-                    issues.Add(new(id, "API input needs an absolute HTTP or HTTPS URL."));
-                if (api.Url.Length > 4096 || api.DataPath.Length > 512 || (api.NextPath?.Length ?? 0) > 512)
-                    issues.Add(new(id, "API URL and response paths exceed their length limits."));
-                if ((api.Body?.Length ?? 0) > 1_048_576 || api.Headers?.Count > 50)
-                    issues.Add(new(id, "API request body is limited to 1 MiB and custom headers to 50."));
-                if (!HasVariable(api.Method) && api.Method is not ("GET" or "POST")) issues.Add(new(id, "API method must be GET or POST."));
-                if (!HasVariable(api.Format) && api.Format is not ("auto" or "json" or "xml")) issues.Add(new(id, "API format must be auto, json or xml."));
-                if (!HasVariable(api.Authentication) && api.Authentication is not ("none" or "basic" or "bearer" or "apiKey" or "oauth2"))
-                    issues.Add(new(id, "Unsupported API authentication mode."));
-                if (api.Authentication == "oauth2" && (string.IsNullOrWhiteSpace(api.OAuthTokenUrl) || string.IsNullOrWhiteSpace(api.ClientId) || string.IsNullOrWhiteSpace(api.ClientSecret)))
-                    issues.Add(new(id, "OAuth 2.0 Client Credentials requires token URL, client ID and client secret."));
-                if (api.Authentication == "basic" && !IsSecretReference(api.Password) ||
-                    api.Authentication == "bearer" && !IsSecretReference(api.Token) ||
-                    api.Authentication == "apiKey" && !IsSecretReference(api.ApiKey) ||
-                    api.Authentication == "oauth2" && !IsSecretReference(api.ClientSecret))
-                    issues.Add(new(id, "Credentials must use a server-side ${secret.NAME} reference."));
-                if (api.Headers?.Any(header => header.Key.Length > 128 || header.Value.Length > 4096 ||
-                    (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || header.Key.Contains("api-key", StringComparison.OrdinalIgnoreCase)) &&
-                    !IsSecretReference(header.Value)) == true)
-                    issues.Add(new(id, "Sensitive custom headers must use ${secret.NAME}; header values are limited to 4096 characters."));
+                ValidateApiProvider(api, issues, output: false);
                 break;
             case PostgresDataProvider postgres:
                 if (string.IsNullOrWhiteSpace(postgres.Host) || string.IsNullOrWhiteSpace(postgres.Database) ||
@@ -429,6 +414,84 @@ public static class PipelineValidation
                     issues.Add(new(id, "PostgreSQL passwords must use a server-side ${secret.NAME} reference."));
                 break;
         }
+    }
+
+    private static void ValidateApiProvider(ApiDataProvider api, List<PipelineIssue> issues, bool output)
+    {
+        var id = api.Id;
+        if (!HasVariable(api.Url) && (!Uri.TryCreate(api.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0))
+            issues.Add(new(id, "API URL must be an absolute HTTP or HTTPS URL without embedded credentials."));
+        if (api.Url.Length > 4096 || !output && (api.DataPath.Length > 512 || (api.NextPath?.Length ?? 0) > 512))
+            issues.Add(new(id, "API URL and response paths exceed their length limits."));
+        if (output)
+        {
+            if (api.Method is not ("POST" or "PUT" or "PATCH")) issues.Add(new(id, "API write method must be POST, PUT or PATCH."));
+            if (api.BatchSize is < 0 or > 1024) issues.Add(new(id, "API batch size must be between 0 and 1024."));
+        }
+        else
+        {
+            if ((api.Body?.Length ?? 0) > 1_048_576 || api.Headers?.Count > 50)
+                issues.Add(new(id, "API request body is limited to 1 MiB and custom headers to 50."));
+            if (!HasVariable(api.Method) && api.Method is not ("GET" or "POST")) issues.Add(new(id, "API method must be GET or POST."));
+            if (!HasVariable(api.Format) && api.Format is not ("auto" or "json" or "xml")) issues.Add(new(id, "API format must be auto, json or xml."));
+        }
+        if (api.Headers?.Count > 50 || api.Headers?.Any(header => header.Key.Length > 128 || header.Value.Length > 4096 ||
+            (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || header.Key.Contains("api-key", StringComparison.OrdinalIgnoreCase)) &&
+            !IsSecretReference(header.Value)) == true)
+            issues.Add(new(id, "Sensitive custom headers must use ${secret.NAME}; header values are limited to 4096 characters and 50 headers."));
+        if (!HasVariable(api.Authentication) && api.Authentication is not ("none" or "basic" or "bearer" or "apiKey" or "oauth2"))
+            issues.Add(new(id, "Unsupported API authentication mode."));
+        if (api.Authentication == "oauth2" && (string.IsNullOrWhiteSpace(api.OAuthTokenUrl) || string.IsNullOrWhiteSpace(api.ClientId) || string.IsNullOrWhiteSpace(api.ClientSecret)))
+            issues.Add(new(id, "OAuth 2.0 Client Credentials requires token URL, client ID and client secret."));
+        if (api.Authentication == "basic" && !IsSecretReference(api.Password) ||
+            api.Authentication == "bearer" && !IsSecretReference(api.Token) ||
+            api.Authentication == "apiKey" && !IsSecretReference(api.ApiKey) ||
+            api.Authentication == "oauth2" && !IsSecretReference(api.ClientSecret))
+            issues.Add(new(id, "Credentials must use a server-side ${secret.NAME} reference."));
+    }
+
+    private static void ValidatePostgresDestination(PostgresDataProvider postgres, Column[] output, List<PipelineIssue> issues)
+    {
+        var id = postgres.Id;
+        if (string.IsNullOrWhiteSpace(postgres.Host) || string.IsNullOrWhiteSpace(postgres.Database) ||
+            string.IsNullOrWhiteSpace(postgres.Username))
+            issues.Add(new(id, "PostgreSQL destination needs a host, database and username."));
+        if (!HasVariable(postgres.Port) && (!int.TryParse(postgres.Port, out var port) || port is < 1 or > 65535))
+            issues.Add(new(id, "PostgreSQL port must be between 1 and 65535."));
+        if (!HasVariable(postgres.SslMode) && postgres.SslMode is not ("Disable" or "Prefer" or "Require" or "VerifyCA" or "VerifyFull"))
+            issues.Add(new(id, "Choose a supported PostgreSQL SSL mode."));
+        if (!string.IsNullOrEmpty(postgres.Password) && !IsSecretReference(postgres.Password))
+            issues.Add(new(id, "PostgreSQL passwords must use a server-side ${secret.NAME} reference."));
+        if (string.IsNullOrWhiteSpace(postgres.TargetSchema) || string.IsNullOrWhiteSpace(postgres.TargetTable))
+            issues.Add(new(id, "PostgreSQL destination schema and table are required."));
+        if (postgres.WriteMode is not ("Insert" or "Upsert"))
+            issues.Add(new(id, "PostgreSQL write mode must be Insert or Upsert."));
+        if (postgres.Destination is not ("Direct" or "Staging"))
+            issues.Add(new(id, "PostgreSQL destination must be Direct or Staging."));
+        if (System.Text.Encoding.UTF8.GetByteCount(postgres.TargetSchema) > 63 || System.Text.Encoding.UTF8.GetByteCount(postgres.TargetTable) > 63 ||
+            postgres.TargetSchema.Contains('\0') || postgres.TargetTable.Contains('\0'))
+            issues.Add(new(id, "PostgreSQL schema and table names must be at most 63 UTF-8 bytes and cannot contain null characters."));
+        if (output.Length is < 1 or > 200)
+            issues.Add(new(id, "PostgreSQL writes require 1 to 200 output columns."));
+        if (output.Any(column => string.IsNullOrWhiteSpace(column.Name) || column.Name.Contains('\0') ||
+                System.Text.Encoding.UTF8.GetByteCount(column.Name) > 63) ||
+            output.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != output.Length)
+            issues.Add(new(id, "PostgreSQL output column names must be unique, nonempty and at most 63 UTF-8 bytes."));
+        if (output.Any(column => column.Type == ColumnType.Decimal &&
+                (column.Precision is < 1 or > 28 || column.Scale < 0 || column.Scale > column.Precision)))
+            issues.Add(new(id, "PostgreSQL decimal output columns need precision from 1 to 28 and a scale within that precision."));
+
+        var keys = postgres.ConflictColumns ?? [];
+        if (postgres.WriteMode == "Upsert")
+        {
+            if (keys.Length is < 1 or > 200 || keys.Distinct(StringComparer.Ordinal).Count() != keys.Length ||
+                keys.Any(key => string.IsNullOrWhiteSpace(key) || !output.Any(column => column.Name == key)))
+                issues.Add(new(id, "Upsert requires unique conflict columns from the output schema."));
+            else if (keys.Any(key => output.First(column => column.Name == key).Nullable))
+                issues.Add(new(id, "Upsert conflict columns must be non-nullable in the output schema."));
+        }
+        else if (keys.Length > 0)
+            issues.Add(new(id, "Conflict columns are only valid for Upsert."));
     }
 
     private static Column[] ProviderSchema(DataProvider provider) => provider switch

@@ -164,6 +164,35 @@ public sealed class PipelineApiClientTests
         await server;
     }
 
+    [TestMethod]
+    [DataRow("POST")]
+    [DataRow("PUT")]
+    [DataRow("PATCH")]
+    public async Task Write_WhenTransientFailureOccurs_ThenDoesNotRetry(string method)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var server = Task.Run(async () =>
+        {
+            using var connection = await listener.AcceptTcpClientAsync(timeout.Token);
+            var request = await ReadRequest(connection.GetStream(), timeout.Token);
+            request.Method.ShouldBe(method);
+            const string response = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            await connection.GetStream().WriteAsync(Encoding.ASCII.GetBytes(response), timeout.Token);
+        }, timeout.Token);
+
+        using var services = CreateServices();
+        var client = services.GetRequiredService<PipelineApiClient>();
+        var provider = new ApiDataProvider("api", $"http://127.0.0.1:{port}/items", [], Method: method);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Write(provider, Encoding.UTF8.GetBytes("{}"), timeout.Token));
+
+        error.Message.ShouldBe("API returned HTTP 503.");
+        await server;
+    }
+
     private static async Task<ObservedRequest> ReadRequest(NetworkStream stream, CancellationToken ct)
     {
         using var reader = new StreamReader(stream, Encoding.ASCII, detectEncodingFromByteOrderMarks: false, leaveOpen: true);

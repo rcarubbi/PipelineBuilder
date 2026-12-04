@@ -124,7 +124,57 @@ const legacyPipelineTemplates: PipelineTemplate[] = [
   },
 ];
 
-export const pipelineTemplates: PipelineTemplate[] = legacyPipelineTemplates.map(template => ({
-  ...template,
-  definition: upgradeDefinition(template.definition),
-}));
+const postgresOutputTemplate: PipelineTemplate = {
+  id: 'customers-to-postgres',
+  name: 'Customers CSV to PostgreSQL',
+  description: 'Load customers.csv into public.imported_customers on the Compose PostgreSQL demo instance. Upsert by customer ID; configure another writable database in the provider properties.',
+  source: 'CSV → PostgreSQL',
+  definition: {
+    formatVersion: 2,
+    steps: [
+      { type: 'read', id: 'customers-read', provider: {
+        providerType: 'csv', id: 'customers-source', path: 'customers.csv', schema: [
+          { name: 'id', type: 'int64', nullable: false },
+          { name: 'name', type: 'string', nullable: false },
+          { name: 'age', type: 'int64', nullable: false },
+          { name: 'country', type: 'string', nullable: false },
+        ], delimiter: ',', hasHeader: true,
+      } },
+      { type: 'write', id: 'postgres-write', provider: {
+        providerType: 'postgres', id: 'customers-destination', host: 'demo-postgres', port: '5432',
+        database: 'sales_demo', username: 'pipeline_writer', password: '${secret.DEMO_POSTGRES_WRITER_PASSWORD}', sslMode: 'Disable',
+        query: '', schema: [], writeMode: 'Upsert', destination: 'Direct', targetSchema: 'public', targetTable: 'imported_customers', conflictColumns: ['id'],
+      } },
+    ],
+  },
+};
+
+const apiOutputTemplate: PipelineTemplate = {
+  id: 'customers-to-api',
+  name: 'Customers CSV to API',
+  description: 'Send sample customer rows to the Compose sample API’s in-memory /customers endpoint. It upserts by ID; each row is sent separately.',
+  source: 'CSV → HTTP API',
+  definition: {
+    formatVersion: 2,
+    steps: [
+      { type: 'read', id: 'customers-read', provider: {
+        providerType: 'csv', id: 'customers-source', path: 'customers.csv', schema: [
+          { name: 'id', type: 'int64', nullable: false },
+          { name: 'name', type: 'string', nullable: false },
+          { name: 'age', type: 'int64', nullable: false },
+          { name: 'country', type: 'string', nullable: false },
+        ], delimiter: ',', hasHeader: true,
+      } },
+      { type: 'write', id: 'api-write', provider: {
+        providerType: 'api', id: 'customers-api', url: 'http://sample-api:8081/customers', schema: [], dataPath: '',
+        method: 'POST', format: 'json', authentication: 'none', useLinkHeader: false, batchSize: 0,
+      } },
+    ],
+  },
+};
+
+export const pipelineTemplates: PipelineTemplate[] = [
+  ...legacyPipelineTemplates.map(template => ({ ...template, definition: upgradeDefinition(template.definition) })),
+  postgresOutputTemplate,
+  apiOutputTemplate,
+];

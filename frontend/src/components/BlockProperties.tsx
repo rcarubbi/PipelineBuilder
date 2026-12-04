@@ -34,7 +34,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
     provider_api: 'API provider', provider_postgres: 'PostgreSQL provider', pipeline_read: 'Read action', pipeline_write: 'Write action' } as Record<string, string>)[block.type] ??
     block.type.replace('pipeline_', '').replace('predicate_', '');
   const providerInput = ['pipeline_read', 'pipeline_join', 'pipeline_lookup'].includes(block.getParent()?.type ?? '');
-  const providerOutput = block.getParent()?.type === 'pipeline_write';
+  const providerOutput = block.type === 'pipeline_write' || block.getParent()?.type === 'pipeline_write';
   const watchedPath = block.type === 'trigger_file' ? String(block.getFieldValue('PATH') ?? '').trim() : '';
   const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
   const headerOption = () => <VariableModeField label="Header row" variable={!!configuration.hasHeaderVariable}
@@ -97,34 +97,50 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       <IconButton icon="search" label="Discover schema" onClick={onDiscover} />
       <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
     </>}
-    {(block.type === 'provider_api' || block.type === 'pipeline_apiInput') && (() => {
-      const api = configuration.api ?? {};
+    {(block.type === 'provider_api' || block.type === 'pipeline_apiInput' ||
+      block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_api') && (() => {
+      const apiBlock = block.type === 'pipeline_write' ? block.getInputTargetBlock('PROVIDER')! : block;
+      const apiConfiguration = getBlockData(apiBlock);
+      const api = apiConfiguration.api ?? {};
       const dataPaths = Array.isArray(api.dataPaths) ? api.dataPaths as string[] : [];
-      const setApi = (name: string, value: unknown) => data({ api: { ...(getBlockData(block).api ?? {}), [name]: value } });
+      const setApi = (name: string, value: unknown) => {
+        const current = getBlockData(apiBlock);
+        apiBlock.data = JSON.stringify({ ...current, api: { ...(current.api ?? {}), [name]: value } });
+        onChange();
+      };
       const text = (name: string, label: string, placeholder = '') => <label>{label}<Input value={String(api[name] ?? '')} placeholder={placeholder} onChange={e => setApi(name, e.target.value)} /></label>;
       return <>
         {text('url', 'URL', 'https://example.com/api/items')}
-        <VariableModeField label="Method" variable={!!api.methodVariable} variableValue={String(api.methodVariable ?? '')} placeholder="${var.METHOD}"
-          onModeChange={mode => { if (mode && !api.methodVariable) setApi('methodVariable', '${var.METHOD}'); else if (!mode) setApi('methodVariable', ''); }}
-          onVariableChange={value => setApi('methodVariable', value)}>
-          <label className="field-control"><span className="visually-hidden">Method</span><Select value={String(api.method ?? 'GET')} onChange={e => setApi('method', e.target.value)}><option>GET</option><option>POST</option></Select></label>
-        </VariableModeField>
-        <VariableModeField label="Response format" variable={!!api.formatVariable} variableValue={String(api.formatVariable ?? '')} placeholder="${var.FORMAT}"
-          onModeChange={mode => { if (mode && !api.formatVariable) setApi('formatVariable', '${var.FORMAT}'); else if (!mode) setApi('formatVariable', ''); }}
-          onVariableChange={value => setApi('formatVariable', value)}>
-          <label className="field-control"><span className="visually-hidden">Response format</span><Select value={String(api.format ?? 'auto')} onChange={e => setApi('format', e.target.value)}><option value="auto">Auto (Content-Type)</option><option value="json">JSON</option><option value="xml">XML</option></Select></label>
-        </VariableModeField>
-        <label>Rows path<Select aria-label="Discovered response paths" value={String(api.dataPath ?? '')} onChange={e => {
-          setApi('dataPath', e.target.value);
-          onDiscover();
-        }}>
-          <option value="">Response root</option>
-          {dataPaths.map(path => <option key={path} value={path}>{path.replace(/[./]/g, ' › ')}</option>)}
-          {Boolean(api.dataPath) && !dataPaths.includes(String(api.dataPath)) &&
-            <option value={String(api.dataPath)}>{String(api.dataPath).replace(/[./]/g, ' › ')}</option>}
-        </Select></label>
-        {text('dataPath', 'Custom JSON/XML path')}
-        {text('body', 'POST body (JSON)')}
+        {providerOutput ? <>
+          <label>Write method<Select aria-label="API write method" value={String(api.writeMethod ?? 'POST')} onChange={e => setApi('writeMethod', e.target.value)}>
+            <option>POST</option><option>PUT</option><option>PATCH</option>
+          </Select></label>
+          <label>Batch size<Input aria-label="API batch size" type="number" min={0} max={1024} step={1} value={Number(api.batchSize ?? 0)}
+            onChange={e => setApi('batchSize', Number(e.target.value))} /></label>
+          <p className="muted">0 sends one JSON object per request. Positive values send JSON arrays, up to 1024 rows and 1 MiB per request. A failed request stops the run; accepted rows cannot be rolled back and a run retry may resend them.</p>
+        </> : <>
+          <VariableModeField label="Method" variable={!!api.methodVariable} variableValue={String(api.methodVariable ?? '')} placeholder="${var.METHOD}"
+            onModeChange={mode => { if (mode && !api.methodVariable) setApi('methodVariable', '${var.METHOD}'); else if (!mode) setApi('methodVariable', ''); }}
+            onVariableChange={value => setApi('methodVariable', value)}>
+            <label className="field-control"><span className="visually-hidden">Method</span><Select value={String(api.method ?? 'GET')} onChange={e => setApi('method', e.target.value)}><option>GET</option><option>POST</option></Select></label>
+          </VariableModeField>
+          <VariableModeField label="Response format" variable={!!api.formatVariable} variableValue={String(api.formatVariable ?? '')} placeholder="${var.FORMAT}"
+            onModeChange={mode => { if (mode && !api.formatVariable) setApi('formatVariable', '${var.FORMAT}'); else if (!mode) setApi('formatVariable', ''); }}
+            onVariableChange={value => setApi('formatVariable', value)}>
+            <label className="field-control"><span className="visually-hidden">Response format</span><Select value={String(api.format ?? 'auto')} onChange={e => setApi('format', e.target.value)}><option value="auto">Auto (Content-Type)</option><option value="json">JSON</option><option value="xml">XML</option></Select></label>
+          </VariableModeField>
+          <label>Rows path<Select aria-label="Discovered response paths" value={String(api.dataPath ?? '')} onChange={e => {
+            setApi('dataPath', e.target.value);
+            onDiscover();
+          }}>
+            <option value="">Response root</option>
+            {dataPaths.map(path => <option key={path} value={path}>{path.replace(/[./]/g, ' › ')}</option>)}
+            {Boolean(api.dataPath) && !dataPaths.includes(String(api.dataPath)) &&
+              <option value={String(api.dataPath)}>{String(api.dataPath).replace(/[./]/g, ' › ')}</option>}
+          </Select></label>
+          {text('dataPath', 'Custom JSON/XML path')}
+          {text('body', 'POST body (JSON)')}
+        </>}
         <label>Custom headers (JSON object)<Textarea value={JSON.stringify(api.headers ?? {})} onChange={e => {
           try { setApi('headers', JSON.parse(e.target.value)); } catch { /* Keep the last valid serialized header map. */ }
         }} /></label>
@@ -137,19 +153,32 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         {(api.authentication === 'bearer' || api.authenticationVariable) && text('token', 'Bearer token', '${secret.NAME}')}
         {(api.authentication === 'apiKey' || api.authenticationVariable) && <>{text('apiKeyName', 'API key header')}{text('apiKey', 'API key', '${secret.NAME}')}</>}
         {(api.authentication === 'oauth2' || api.authenticationVariable) && <>{text('oauthTokenUrl', 'Token URL')}{text('clientId', 'Client ID')}{text('clientSecret', 'Client secret', '${secret.NAME}')}{text('scope', 'Scope (optional)')}</>}
-        {text('nextPath', 'HATEOAS next path (optional)')}
-        <VariableModeField label="Link rel=next header" variable={!!api.useLinkHeaderVariable} variableValue={String(api.useLinkHeaderVariable ?? '')} placeholder="${env.USE_LINK_HEADER}"
-          onModeChange={mode => { if (mode && !api.useLinkHeaderVariable) setApi('useLinkHeaderVariable', '${env.USE_LINK_HEADER}'); else if (!mode) setApi('useLinkHeaderVariable', ''); }}
-          onVariableChange={value => setApi('useLinkHeaderVariable', value)}>
-          <SwitchField label='Use Link rel="next" header' checked={Boolean(api.useLinkHeader)} onCheckedChange={checked => setApi('useLinkHeader', checked)} />
-        </VariableModeField>
-        <IconButton icon="search" label="Fetch sample and discover schema" onClick={onDiscover} />
-        <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+        {!providerOutput && <>
+          {text('nextPath', 'HATEOAS next path (optional)')}
+          <VariableModeField label="Link rel=next header" variable={!!api.useLinkHeaderVariable} variableValue={String(api.useLinkHeaderVariable ?? '')} placeholder="${env.USE_LINK_HEADER}"
+            onModeChange={mode => { if (mode && !api.useLinkHeaderVariable) setApi('useLinkHeaderVariable', '${env.USE_LINK_HEADER}'); else if (!mode) setApi('useLinkHeaderVariable', ''); }}
+            onVariableChange={value => setApi('useLinkHeaderVariable', value)}>
+            <SwitchField label='Use Link rel="next" header' checked={Boolean(api.useLinkHeader)} onCheckedChange={checked => setApi('useLinkHeader', checked)} />
+          </VariableModeField>
+          <IconButton icon="search" label="Fetch sample and discover schema" onClick={onDiscover} />
+          <ColumnEditor columns={apiConfiguration.schema ?? []} onChange={schema => {
+            apiBlock.data = JSON.stringify({ ...getBlockData(apiBlock), schema });
+            onChange();
+          }} />
+        </>}
       </>;
     })()}
-    {(block.type === 'provider_postgres' || block.type === 'pipeline_postgresInput') && (() => {
-      const postgres = configuration.postgres ?? {};
-      const setPostgres = (name: string, value: unknown) => data({ postgres: { ...(getBlockData(block).postgres ?? {}), [name]: value } });
+    {(block.type === 'provider_postgres' || block.type === 'pipeline_postgresInput' ||
+      block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_postgres') && (() => {
+      const postgresBlock = block.type === 'pipeline_write' ? block.getInputTargetBlock('PROVIDER')! : block;
+      const postgresConfiguration = getBlockData(postgresBlock);
+      const postgres = postgresConfiguration.postgres ?? {};
+      const setPostgres = (name: string, value: unknown) => {
+        const current = getBlockData(postgresBlock);
+        postgresBlock.data = JSON.stringify({ ...current, postgres: { ...(current.postgres ?? {}), [name]: value } });
+        onChange();
+      };
+      const conflictColumns = Array.isArray(postgres.conflictColumns) ? postgres.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
       const text = (name: string, label: string, placeholder: string, defaultValue = '', inputType = 'text') => {
         const variableName = `${name}Variable`;
         const variable = Boolean(postgres[variableName]);
@@ -181,15 +210,40 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         {text('username', 'Username', '${env.PG_USERNAME}')}
         {text('password', 'Password secret reference', '${secret.PG_PASSWORD}', '', 'password')}
         {variableSelect('sslMode', 'SSL mode', ['Disable', 'Prefer', 'Require', 'VerifyCA', 'VerifyFull'], 'Prefer')}
-        <VariableModeField label="SQL query" variable={Boolean(postgres.queryVariable)} variableValue={String(postgres.queryVariable ?? '')}
-          placeholder="${var.SQL_QUERY}" onModeChange={mode => setPostgres('queryVariable', mode ? String(postgres.queryVariable || '${var.SQL_QUERY}') : '')}
-          onVariableChange={value => setPostgres('queryVariable', value)}>
-          <label className="field-control"><span className="visually-hidden">SQL query</span><Textarea rows={8} value={String(postgres.query ?? '')} placeholder="SELECT id, name FROM public.customers"
-            onChange={event => setPostgres('query', event.target.value)} /></label>
-        </VariableModeField>
-        <p className="muted">The server connects to the configured database. Queries run in a read-only transaction. Use <code>{'${secret.NAME}'}</code> references for passwords.</p>
-        <IconButton icon="search" label="Run query and discover PostgreSQL schema" onClick={onDiscover} />
-        <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+        {providerOutput ? <>
+          {text('targetSchema', 'Target schema', '${env.PG_TARGET_SCHEMA}', 'public')}
+          {text('targetTable', 'Target table', '${env.PG_TARGET_TABLE}')}
+          <label>Write mode<Select aria-label="PostgreSQL write mode" value={String(postgres.writeMode ?? 'Insert')} onChange={event => setPostgres('writeMode', event.target.value)}>
+            <option value="Insert">Insert</option><option value="Upsert">Upsert</option>
+          </Select></label>
+          <label>Destination<Select aria-label="PostgreSQL destination" value={String(postgres.destination ?? 'Direct')} onChange={event => setPostgres('destination', event.target.value)}>
+            <option value="Direct">Final table directly</option><option value="Staging">Via temporary staging table</option>
+          </Select></label>
+          {postgres.writeMode === 'Upsert' && <fieldset>
+            <legend>Upsert conflict columns</legend>
+            {inputSchema.map(column => <label className="group-by-option" key={column.name}>
+              <input type="checkbox" aria-label={`Upsert conflict column ${column.name}`} checked={conflictColumns.includes(column.name)} disabled={column.nullable}
+                onChange={event => setPostgres('conflictColumns', event.target.checked
+                  ? [...new Set([...conflictColumns, column.name])]
+                  : conflictColumns.filter(name => name !== column.name))} /> <span>{column.name}</span>
+            </label>)}
+          </fieldset>}
+          {postgres.writeMode === 'Upsert' && <p className="muted">Choose non-nullable output columns backed by a PostgreSQL unique constraint.</p>}
+          <p className="muted">The final table must already exist. Output columns are matched by name. Use <code>{'${secret.NAME}'}</code> references for passwords.</p>
+        </> : <>
+          <VariableModeField label="SQL query" variable={Boolean(postgres.queryVariable)} variableValue={String(postgres.queryVariable ?? '')}
+            placeholder="${var.SQL_QUERY}" onModeChange={mode => setPostgres('queryVariable', mode ? String(postgres.queryVariable || '${var.SQL_QUERY}') : '')}
+            onVariableChange={value => setPostgres('queryVariable', value)}>
+            <label className="field-control"><span className="visually-hidden">SQL query</span><Textarea rows={8} value={String(postgres.query ?? '')} placeholder="SELECT id, name FROM public.customers"
+              onChange={event => setPostgres('query', event.target.value)} /></label>
+          </VariableModeField>
+          <p className="muted">The server connects to the configured database. Queries run in a read-only transaction. Use <code>{'${secret.NAME}'}</code> references for passwords.</p>
+          <IconButton icon="search" label="Run query and discover PostgreSQL schema" onClick={onDiscover} />
+          <ColumnEditor columns={postgresConfiguration.schema ?? []} onChange={schema => {
+            postgresBlock.data = JSON.stringify({ ...getBlockData(postgresBlock), schema });
+            onChange();
+          }} />
+        </>}
       </>;
     })()}
     {block.type === 'pipeline_csvOutput' && <>

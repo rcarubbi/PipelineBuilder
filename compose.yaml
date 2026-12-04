@@ -22,6 +22,7 @@ services:
       POSTGRES_PASSWORD: local-demo-admin-password
     volumes:
       - ./examples/postgres/init.sql:/docker-entrypoint-initdb.d/10-demo.sql:ro
+      - ./examples/postgres/20-output.sql:/docker-entrypoint-initdb.d/20-output.sql:ro
       - demo-pipeline-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U demo_admin -d sales_demo"]
@@ -58,6 +59,7 @@ services:
       PipelinePostgres__AllowedHosts: demo-postgres
       PipelineApi__AllowedHosts: sample-api
       DEMO_POSTGRES_PASSWORD: local-demo-reader-password
+      DEMO_POSTGRES_WRITER_PASSWORD: local-demo-writer-password
     ports:
       - "127.0.0.1:5050:8080"
     volumes:

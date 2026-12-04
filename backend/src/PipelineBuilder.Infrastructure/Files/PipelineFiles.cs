@@ -125,11 +125,16 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         };
         var output = pipeline.Steps[^1];
         var outputProvider = output is WriteStep write ? write.Provider : null;
-        var outputPathExpression = outputProvider is not null ? ProviderPath(outputProvider) : output switch
-        {
-            ParquetStep parquet => parquet.Path, CsvOutputStep csvPath => csvPath.Path, ExcelOutputStep excelPath => excelPath.Path,
-            _ => throw new PipelineDataException("Unsupported output.")
-        };
+        var apiOutput = outputProvider as ApiDataProvider;
+        var postgresOutput = outputProvider as PostgresDataProvider;
+        var apiOrPostgresOutput = apiOutput is not null || postgresOutput is not null;
+        var outputPathExpression = "";
+        if (!apiOrPostgresOutput)
+            outputPathExpression = outputProvider is not null ? ProviderPath(outputProvider) : output switch
+            {
+                ParquetStep parquet => parquet.Path, CsvOutputStep csvPath => csvPath.Path, ExcelOutputStep excelPath => excelPath.Path,
+                _ => throw new PipelineDataException("Unsupported output.")
+            };
         var parquetOutput = outputProvider is ParquetDataProvider || output is ParquetStep;
         var csvOutputSettings = outputProvider as CsvDataProvider ?? (output is CsvOutputStep csvOutputLegacy
             ? new CsvDataProvider(csvOutputLegacy.Id, csvOutputLegacy.Path, [], csvOutputLegacy.Delimiter, csvOutputLegacy.HasHeader, csvOutputLegacy.HasHeaderVariable) : null);
@@ -143,9 +148,12 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         {
             var inputPath = inputProvider is ApiDataProvider or PostgresDataProvider || input is ApiInputStep or PostgresInputStep
                 ? inputPathExpression : paths.Input(inputPathExpression);
-            string outputPath;
-            try { outputPath = runId == Guid.Empty ? paths.Output(outputPathExpression) : paths.ManagedOutput(runId, outputPathExpression); }
-            catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, outputProvider?.Id ?? output.Id, ex); }
+            var outputPath = "";
+            if (!apiOrPostgresOutput)
+            {
+                try { outputPath = runId == Guid.Empty ? paths.Output(outputPathExpression) : paths.ManagedOutput(runId, outputPathExpression); }
+                catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, outputProvider?.Id ?? output.Id, ex); }
+            }
             var outputSchema = analysis.Schemas[^1].Input;
             long written = 0;
             var state = new RunState();
@@ -197,50 +205,59 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             }
             activeBlock = output.Id;
             activeErrorBlock = outputProvider?.Id ?? output.Id;
-            temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
             await stepLogs.Start(output, ct);
-            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
+            if (apiOutput is not null)
+                written = await ApiOutputWriter.Write(apiOutput, outputSchema,
+                    rows.Select(entry => entry.Values), apiClient, isCancelled, ct);
+            else if (postgresOutput is not null)
+                written = await PostgresOutputWriter.Write(postgresOutput, outputSchema,
+                    rows.Select(entry => entry.Values), isCancelled, ct);
+            else
             {
-                var parquetSchema = parquetOutput ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
-                await using var writer = parquetSchema is null ? null : await ParquetWriter.CreateAsync(parquetSchema, stream, cancellationToken: ct);
-                using var textWriter = csvOutputSettings is not null ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
-                using var csvOutput = csvOutputSettings is not null ? new CsvWriter(textWriter!, Configuration(csvOutputSettings.Delimiter, csvOutputSettings.HasHeader)) : null;
-                await using var excelWriter = excelOutputSettings is not null
-                    ? new ExcelOutputWriter(stream, outputPath, excelOutputSettings.Sheet, output.Id) : null;
-                if (excelOutputSettings?.HasHeader is true)
-                    excelWriter!.Write(outputSchema.Select(column => (object?)column.Name));
-                if (csvOutputSettings?.HasHeader is true)
+                temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
+                await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
                 {
-                    foreach (var column in outputSchema) csvOutput!.WriteField(column.Name);
-                    await csvOutput!.NextRecordAsync();
-                }
-                List<Dictionary<string, object?>> batch = [];
-                await foreach (var row in rows.Select(entry => entry.Values))
-                {
-                    ct.ThrowIfCancellationRequested();
+                    var parquetSchema = parquetOutput ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
+                    await using var writer = parquetSchema is null ? null : await ParquetWriter.CreateAsync(parquetSchema, stream, cancellationToken: ct);
+                    using var textWriter = csvOutputSettings is not null ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
+                    using var csvOutput = csvOutputSettings is not null ? new CsvWriter(textWriter!, Configuration(csvOutputSettings.Delimiter, csvOutputSettings.HasHeader)) : null;
+                    await using var excelWriter = excelOutputSettings is not null
+                        ? new ExcelOutputWriter(stream, outputPath, excelOutputSettings.Sheet, output.Id) : null;
+                    if (excelOutputSettings?.HasHeader is true)
+                        excelWriter!.Write(outputSchema.Select(column => (object?)column.Name));
+                    if (csvOutputSettings?.HasHeader is true)
+                    {
+                        foreach (var column in outputSchema) csvOutput!.WriteField(column.Name);
+                        await csvOutput!.NextRecordAsync();
+                    }
+                    List<Dictionary<string, object?>> batch = [];
+                    await foreach (var row in rows.Select(entry => entry.Values))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        activeBlock = output.Id;
+                        if (csvOutput is not null)
+                        {
+                            foreach (var column in outputSchema) csvOutput.WriteField(ValueConversion.Format(row[column.Name]));
+                            await csvOutput.NextRecordAsync();
+                        }
+                        else if (excelWriter is not null) excelWriter.Write(outputSchema.Select(column => row[column.Name]));
+                        else batch.Add(row);
+                        written++;
+                        if (batch.Count == BatchSize)
+                        {
+                            await ParquetBatchWriter.Write(writer!, parquetSchema!, outputSchema, batch, ct);
+                            batch.Clear();
+                        }
+                    }
                     activeBlock = output.Id;
-                    if (csvOutput is not null)
-                    {
-                        foreach (var column in outputSchema) csvOutput.WriteField(ValueConversion.Format(row[column.Name]));
-                        await csvOutput.NextRecordAsync();
-                    }
-                    else if (excelWriter is not null) excelWriter.Write(outputSchema.Select(column => row[column.Name]));
-                    else batch.Add(row);
-                    written++;
-                    if (batch.Count == BatchSize)
-                    {
-                        await ParquetBatchWriter.Write(writer!, parquetSchema!, outputSchema, batch, ct);
-                        batch.Clear();
-                    }
+                    if (writer is not null && (batch.Count > 0 || written == 0)) await ParquetBatchWriter.Write(writer, parquetSchema!, outputSchema, batch, ct);
+                    if (excelWriter is not null) await excelWriter.Complete(ct);
                 }
-                activeBlock = output.Id;
-                if (writer is not null && (batch.Count > 0 || written == 0)) await ParquetBatchWriter.Write(writer, parquetSchema!, outputSchema, batch, ct);
-                if (excelWriter is not null) await excelWriter.Complete(ct);
+                ct.ThrowIfCancellationRequested();
+                if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+                File.Move(temporary, outputPath, overwrite: false);
+                temporary = null;
             }
-            ct.ThrowIfCancellationRequested();
-            if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
-            File.Move(temporary, outputPath, overwrite: false);
-            temporary = null;
             await stepLogs.Finish(output, ct);
             return new(state.Read, written, state.Rejected);
         }

@@ -79,6 +79,86 @@ it('configures PostgreSQL connection fields and SQL through variable modes', asy
   } finally { workspace.dispose(); }
 });
 
+it('shows PostgreSQL write properties instead of read query discovery settings', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const write = workspace.newBlock('pipeline_write');
+    const provider = workspace.newBlock('provider_postgres');
+    provider.data = JSON.stringify({ postgres: { targetSchema: 'public', targetTable: 'customers' } });
+    write.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+
+    render(<BlockProperties block={provider} inputSchema={[
+      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
+    ]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('Target schema')).toHaveValue('public');
+    expect(screen.getByLabelText('Target table')).toHaveValue('customers');
+    expect(screen.getByLabelText('PostgreSQL write mode')).toHaveValue('Insert');
+    expect(screen.getByLabelText('PostgreSQL destination')).toHaveValue('Direct');
+    expect(screen.queryByLabelText('SQL query')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run query and discover PostgreSQL schema' })).not.toBeInTheDocument();
+  } finally { workspace.dispose(); }
+});
+
+it('uses the Group by checkbox layout for PostgreSQL conflict columns', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const write = workspace.newBlock('pipeline_write');
+    const provider = workspace.newBlock('provider_postgres');
+    provider.data = JSON.stringify({ postgres: { targetSchema: 'public', targetTable: 'customers', writeMode: 'Upsert', conflictColumns: ['id'] } });
+    write.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+
+    render(<BlockProperties block={provider} inputSchema={[
+      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: true },
+    ]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('Upsert conflict column id').closest('label')).toHaveClass('group-by-option');
+    expect(screen.getByLabelText('Upsert conflict column name').closest('label')).toHaveClass('group-by-option');
+    expect(screen.getByLabelText('Upsert conflict column name')).toBeDisabled();
+  } finally { workspace.dispose(); }
+});
+
+it('shows API write method and batch settings when the Write action is selected', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const write = workspace.newBlock('pipeline_write');
+    const provider = workspace.newBlock('provider_api');
+    provider.data = JSON.stringify({ api: { url: 'https://example.test/items', writeMethod: 'PUT', batchSize: 3 } });
+    write.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+
+    render(<BlockProperties block={write} inputSchema={[{ name: 'id', type: 'int64', nullable: false }]}
+      onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('API write method')).toHaveValue('PUT');
+    expect(screen.getByLabelText('API batch size')).toHaveValue(3);
+    expect(screen.queryByLabelText('Response format')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Rows path')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Fetch sample and discover schema' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('API batch size'), { target: { value: '0' } });
+    expect(JSON.parse(provider.data!).api.batchSize).toBe(0);
+  } finally { workspace.dispose(); }
+});
+
+it('shows PostgreSQL destination properties when the Write action itself is selected', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const write = workspace.newBlock('pipeline_write');
+    const provider = workspace.newBlock('provider_postgres');
+    provider.data = JSON.stringify({ postgres: { targetSchema: 'public', targetTable: 'customers' } });
+    write.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+
+    render(<BlockProperties block={write} inputSchema={[
+      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
+    ]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('Target schema')).toHaveValue('public');
+    expect(screen.getByLabelText('Target table')).toHaveValue('customers');
+    expect(screen.queryByLabelText('SQL query')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Target table'), { target: { value: 'customers_out' } });
+    expect(JSON.parse(provider.data!).postgres.targetTable).toBe('customers_out');
+  } finally { workspace.dispose(); }
+});
+
 it('updates right-side output nullability when switching join types', async () => {
   const workspace = new Blockly.Workspace();
   try {

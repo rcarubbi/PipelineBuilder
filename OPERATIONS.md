@@ -32,9 +32,22 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   `Files:OutputRoot`, `PipelineApi:AllowedHosts`, and
   `PipelinePostgres:AllowedHosts` using the deployment secret/configuration
   system. Do not reuse the local compose password.
+- The local Compose PostgreSQL output template uses a writer role and
+  `public.imported_customers`. New demo databases apply this setup on first
+  initialization. For an existing `demo-pipeline-data` volume, refresh the
+  service so the new SQL file is mounted, then apply it once. The named data
+  volume is preserved:
+
+  ```powershell
+  docker compose up -d demo-postgres
+  docker compose exec -T demo-postgres psql -U demo_admin -d sales_demo -f /docker-entrypoint-initdb.d/20-output.sql
+  ```
 - Credentialed API requests and OAuth token exchanges require HTTPS. HTTP is
   limited to explicitly allowlisted hosts and requests without custom headers
   or authentication.
+- API writes are external side effects. A failed request stops the run, but
+  earlier accepted rows cannot be rolled back; retrying the run may send those
+  rows again. Use an idempotent endpoint or server-side deduplication.
 - Keep one API/worker instance per database. Readiness must pass before
   accepting work: `GET /health/ready`.
 - Restrict access to output directories and exported JSON. Pipeline JSON and

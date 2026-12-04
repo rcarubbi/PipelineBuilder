@@ -26,7 +26,7 @@ The app is intended for a local or trusted network. The documented setup uses on
 
 - Data-provider blocks: CSV, Parquet, Excel, HTTP API, or external PostgreSQL. Read and Write actions connect to providers; Join and Lookup connect a reference provider.
 - Processing: linear map, filter, row validation, grouping/aggregation, CSV lookup, and bounded left/inner joins against CSV or Parquet references. Join keys must be unique on the right; right-side inputs are limited to 50 MiB and 100,000 rows. No branching or user scripts.
-- Outputs: CSV, Parquet, or Excel files.
+- Outputs: CSV, Parquet, Excel, PostgreSQL, or HTTP API. PostgreSQL writes require an existing target table and support Insert or Upsert, directly or through a temporary staging table. API writes send JSON rows with POST, PUT, or PATCH and support batching.
 - Runs use server-side paths and environment values. Existing output files are not overwritten.
 - Schedules and run history are persisted in PostgreSQL. Missed runs are not replayed after downtime.
 - The project remains a proof of concept. Production API access requires configured OIDC/JWT authentication and operator roles; development-only local identity is not production security.

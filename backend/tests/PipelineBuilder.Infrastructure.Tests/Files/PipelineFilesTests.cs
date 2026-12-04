@@ -2,6 +2,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -631,6 +632,164 @@ public sealed class PipelineFilesTests
     }
 
     [TestMethod]
+    [TestCategory("Docker")]
+    public async Task PostgresWrite_When_InsertUpsertAndConflictOccur_Then_WritesAtomically()
+    {
+        await using var container = new PostgreSqlBuilder("postgres:17-alpine").Build();
+        await container.StartAsync(_ct);
+        var connection = new NpgsqlConnectionStringBuilder(container.GetConnectionString()) { SslMode = SslMode.Disable };
+        var host = connection.Host!;
+        var allowedHosts = Environment.GetEnvironmentVariable("PipelinePostgres__AllowedHosts");
+        var testPassword = Environment.GetEnvironmentVariable("PG_TEST_PASSWORD");
+        Environment.SetEnvironmentVariable("PipelinePostgres__AllowedHosts", host);
+        Environment.SetEnvironmentVariable("PG_TEST_PASSWORD", connection.Password);
+        try
+        {
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var create = new NpgsqlCommand("CREATE TABLE public.customers (id bigint PRIMARY KEY, name text NOT NULL, created_at timestamp without time zone NOT NULL)", db);
+                await create.ExecuteNonQueryAsync(_ct);
+                await using var timezone = new NpgsqlCommand($"ALTER DATABASE \"{connection.Database}\" SET timezone TO 'Pacific/Kiritimati'", db);
+                await timezone.ExecuteNonQueryAsync(_ct);
+                await using var seedRow = new NpgsqlCommand("INSERT INTO public.customers VALUES (1, 'Existing', timestamp '2026-01-01 00:00:00')", db);
+                await seedRow.ExecuteNonQueryAsync(_ct);
+            }
+
+            var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64), new ColumnRecord("name", ColumnTypeRecord.String),
+                new ColumnRecord("created_at", ColumnTypeRecord.Timestamp) };
+            DefinitionRecord Definition(string mode, string destination, string[]? keys = null) => new(2,
+            [
+                new ReadRecord("read", new CsvProviderRecord("source", "data.csv", schema)),
+                new WriteRecord("write", new PostgresProviderRecord("destination", host, connection.Port.ToString(), connection.Database!,
+                    connection.Username!, "${secret.PG_TEST_PASSWORD}", "Disable", "", [], mode, destination, "public", "customers", keys))
+            ]);
+
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n2,Inserted,2026-01-02T12:00:00.0000000Z\n", _ct);
+            var inserted = await _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(false), _ct);
+            inserted.RowsWritten.ShouldBe(1);
+
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n6,Staged,2026-01-08T12:00:00.0000000Z\n", _ct);
+            var stagedInsert = await _sut.Execute(Definition("Insert", "Staging"), _ => Task.FromResult(false), _ct);
+            stagedInsert.RowsWritten.ShouldBe(1);
+
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n1,First,2026-01-03T12:00:00.0000000Z\n1,Last,2026-01-04T12:00:00.0000000Z\n3,New,2026-01-05T12:00:00.0000000Z\n", _ct);
+            var upserted = await _sut.Execute(Definition("Upsert", "Staging", ["id"]), _ => Task.FromResult(false), _ct);
+            upserted.RowsWritten.ShouldBe(2);
+
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var verify = new NpgsqlCommand("SELECT id, name, created_at FROM public.customers ORDER BY id", db);
+                await using var reader = await verify.ExecuteReaderAsync(_ct);
+                var rows = new List<(long Id, string Name, DateTime CreatedAt)>();
+                while (await reader.ReadAsync(_ct)) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetDateTime(2)));
+                rows.ShouldBe([
+                    (1, "Last", new DateTime(2026, 1, 4, 12, 0, 0, DateTimeKind.Unspecified)),
+                    (2, "Inserted", new DateTime(2026, 1, 2, 12, 0, 0, DateTimeKind.Unspecified)),
+                    (3, "New", new DateTime(2026, 1, 5, 12, 0, 0, DateTimeKind.Unspecified)),
+                    (6, "Staged", new DateTime(2026, 1, 8, 12, 0, 0, DateTimeKind.Unspecified))
+                ]);
+            }
+
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n1,DirectFirst,2026-01-09T12:00:00.0000000Z\n1,DirectLast,2026-01-10T12:00:00.0000000Z\n", _ct);
+            var directUpsert = await _sut.Execute(Definition("Upsert", "Direct", ["id"]), _ => Task.FromResult(false), _ct);
+            directUpsert.RowsWritten.ShouldBe(2);
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var verify = new NpgsqlCommand("SELECT name FROM public.customers WHERE id = 1", db);
+                (await verify.ExecuteScalarAsync(_ct)).ShouldBe("DirectLast");
+            }
+
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n4,Transient,2026-01-06T12:00:00.0000000Z\n1,Conflict,2026-01-06T12:00:00.0000000Z\n", _ct);
+            var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(false), _ct));
+            error.BlockId.ShouldBe("destination");
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var count = new NpgsqlCommand("SELECT count(*) FROM public.customers WHERE id = 4", db);
+                (await count.ExecuteScalarAsync(_ct)).ShouldBe(0L);
+            }
+
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n5,Cancelled,2026-01-07T12:00:00.0000000Z\n", _ct);
+            await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(true), _ct));
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var count = new NpgsqlCommand("SELECT count(*) FROM public.customers WHERE id = 5", db);
+                (await count.ExecuteScalarAsync(_ct)).ShouldBe(0L);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PipelinePostgres__AllowedHosts", allowedHosts);
+            Environment.SetEnvironmentVariable("PG_TEST_PASSWORD", testPassword);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(0, "POST", 3)]
+    [DataRow(1, "PUT", 3)]
+    [DataRow(2, "PATCH", 2)]
+    public async Task ApiWrite_When_BatchSizeIsConfigured_Then_SendsJsonObjectsOrArrays(int batchSize, string method, int expectedRequests)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        _apiOptions.AllowedHosts = "127.0.0.1";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        List<(string Method, string ContentType, JsonDocument Body)> requests = [];
+        var server = Task.Run(async () =>
+        {
+            for (var index = 0; index < expectedRequests; index++)
+            {
+                using var connection = await listener.AcceptTcpClientAsync(timeout.Token);
+                var request = await ReadHttpRequest(connection.GetStream(), timeout.Token);
+                requests.Add((request.Method, request.Headers.GetValueOrDefault("Content-Type", ""), JsonDocument.Parse(request.Body)));
+                var response = Encoding.ASCII.GetBytes("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                await connection.GetStream().WriteAsync(response, timeout.Token);
+            }
+        }, timeout.Token);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/api-write.csv"), "id,name\n1,Ana\n2,Sam\n3,Lee\n", _ct);
+            var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64), new ColumnRecord("name", ColumnTypeRecord.String) };
+            var definition = new DefinitionRecord(2,
+            [
+                new ReadRecord("read", new CsvProviderRecord("source", "api-write.csv", schema)),
+                new WriteRecord("write", new ApiProviderRecord("api-destination", $"http://127.0.0.1:{port}/items", [],
+                    Method: method, Authentication: "none", BatchSize: batchSize))
+            ]);
+
+            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+
+            result.RowsWritten.ShouldBe(3);
+            await server;
+            requests.Count.ShouldBe(expectedRequests);
+            requests.ShouldAllBe(request => request.Method == method && request.ContentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase));
+            var ids = batchSize == 0
+                ? requests.Select(request => request.Body.RootElement.GetProperty("id").GetInt64()).ToArray()
+                : requests.SelectMany(request =>
+                {
+                    request.Body.RootElement.ValueKind.ShouldBe(JsonValueKind.Array);
+                    return request.Body.RootElement.EnumerateArray().Select(row => row.GetProperty("id").GetInt64());
+                }).ToArray();
+            ids.ShouldBe([1, 2, 3]);
+            if (batchSize == 2)
+            {
+                requests[0].Body.RootElement.GetArrayLength().ShouldBe(2);
+                requests[1].Body.RootElement.GetArrayLength().ShouldBe(1);
+            }
+        }
+        finally
+        {
+            listener.Stop();
+            foreach (var request in requests) request.Body.Dispose();
+        }
+    }
+
+    [TestMethod]
     public async Task DiscoverExcel_When_HeaderAndRowsExist_Then_InfersColumnTypes()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n25,Bia\n", _ct);
@@ -959,6 +1118,29 @@ public sealed class PipelineFilesTests
     [TestMethod]
     public async Task Discover_When_PathEscapesRoot_Then_RejectsAccess() =>
         await Should.ThrowAsync<PipelineDataException>(() => _sut.Discover("../outside.csv", ",", true, _ct));
+
+    private static async Task<(string Method, Dictionary<string, string> Headers, byte[] Body)> ReadHttpRequest(NetworkStream stream, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        var next = new byte[1];
+        while (true)
+        {
+            if (await stream.ReadAsync(next.AsMemory(), ct) == 0) throw new IOException("HTTP request ended before its headers.");
+            buffer.WriteByte(next[0]);
+            if (buffer.Length < 4) continue;
+            var bytes = buffer.GetBuffer();
+            var last = (int)buffer.Length - 4;
+            if (bytes[last] == 13 && bytes[last + 1] == 10 && bytes[last + 2] == 13 && bytes[last + 3] == 10) break;
+        }
+
+        var lines = Encoding.ASCII.GetString(buffer.ToArray()).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        var requestLine = lines[0].Split(' ');
+        var headers = lines.Skip(1).Select(line => line.Split(':', 2))
+            .ToDictionary(parts => parts[0], parts => parts[1].Trim(), StringComparer.OrdinalIgnoreCase);
+        var body = new byte[int.Parse(headers.GetValueOrDefault("Content-Length", "0"), CultureInfo.InvariantCulture)];
+        await stream.ReadExactlyAsync(body.AsMemory(), ct);
+        return (requestLine[0], headers, body);
+    }
 
     private sealed class TestEnvironment : IHostEnvironment
     {

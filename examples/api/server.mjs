@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const orders = {
   orders: [
@@ -11,16 +13,59 @@ const orders = {
   ],
 };
 
-createServer((request, response) => {
-  if (request.url === '/health') {
-    response.writeHead(200).end('ok');
-    return;
+export function createSampleApiServer() {
+  const customers = new Map();
+  return createServer(async (request, response) => {
+    if (request.url === '/health') {
+      response.writeHead(200).end('ok');
+      return;
+    }
+    if (request.method === 'GET' && request.url === '/orders') {
+      sendJson(response, 200, orders);
+      return;
+    }
+    if (request.method === 'GET' && request.url === '/customers') {
+      sendJson(response, 200, { customers: [...customers.values()] });
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/customers') {
+      let payload;
+      try { payload = await readJson(request); }
+      catch { sendJson(response, 400, { error: 'expected valid JSON with at most 1 MiB of data' }); return; }
+      const rows = Array.isArray(payload) ? payload : [payload];
+      if (!rows.length || !rows.every(validCustomer)) {
+        sendJson(response, 400, { error: 'customers require integer id and age, and string name and country' });
+        return;
+      }
+      for (const customer of rows) customers.set(customer.id, customer);
+      sendJson(response, 202, { accepted: rows.length });
+      return;
+    }
+    sendJson(response, 404, { error: 'not found' });
+  });
+}
+
+function sendJson(response, status, value) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(value));
+}
+
+async function readJson(request) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    length += chunk.length;
+    if (length > 1_048_576) throw new RangeError('request body is too large');
+    chunks.push(chunk);
   }
-  if (request.method === 'GET' && request.url === '/orders') {
-    response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-    response.end(JSON.stringify(orders));
-    return;
-  }
-  response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error: 'not found' }));
-}).listen(8081, '0.0.0.0');
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function validCustomer(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Number.isSafeInteger(value.id) && Number.isSafeInteger(value.age) &&
+    typeof value.name === 'string' && typeof value.country === 'string';
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  createSampleApiServer().listen(8081, '0.0.0.0');

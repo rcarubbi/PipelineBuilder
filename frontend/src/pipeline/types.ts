@@ -23,8 +23,8 @@ export type DataProvider =
   | { providerType: 'csv'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { providerType: 'excel'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[]; sheet: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { providerType: 'parquet'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[] }
-  | { providerType: 'api'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string> }
-  | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[] };
+  | { providerType: 'api'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string>; batchSize?: number }
+  | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[]; writeMode?: 'Insert' | 'Upsert'; destination?: 'Direct' | 'Staging'; targetSchema?: string; targetTable?: string; conflictColumns?: string[] };
 export type Step =
   | { type: 'read'; id: string; provider: DataProvider }
   | { type: 'write'; id: string; provider: DataProvider }

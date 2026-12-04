@@ -82,6 +82,43 @@ it('lets a user choose a blank canvas or open an example as an unsaved template 
   }));
 });
 
+it('offers a CSV-to-PostgreSQL output template', async () => {
+  const openDesigner = vi.fn<(pipelineId?: string, template?: PipelineTemplate | null) => void>();
+  const user = userEvent.setup();
+  render(<PipelinesPage onOpenDesigner={openDesigner} />);
+  await screen.findByText('Customers');
+
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(await screen.findByRole('button', { name: /Customers CSV to PostgreSQL/ }));
+
+  expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    id: 'customers-to-postgres',
+    definition: expect.objectContaining({ steps: expect.arrayContaining([
+      expect.objectContaining({ type: 'write', provider: expect.objectContaining({ providerType: 'postgres', host: 'demo-postgres',
+        database: 'sales_demo', targetTable: 'imported_customers', writeMode: 'Upsert', conflictColumns: ['id'] }) }),
+    ]) }),
+  }));
+});
+
+it('offers a CSV-to-API output template for the Compose sample endpoint', async () => {
+  const openDesigner = vi.fn<(pipelineId?: string, template?: PipelineTemplate | null) => void>();
+  const user = userEvent.setup();
+  render(<PipelinesPage onOpenDesigner={openDesigner} />);
+  await screen.findByText('Customers');
+
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(await screen.findByRole('button', { name: /Customers CSV to API/ }));
+
+  expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    id: 'customers-to-api',
+    definition: expect.objectContaining({ steps: expect.arrayContaining([
+      expect.objectContaining({ type: 'write', provider: expect.objectContaining({
+        providerType: 'api', url: 'http://sample-api:8081/customers', method: 'POST', batchSize: 0,
+      }) }),
+    ]) }),
+  }));
+});
+
 it('runs the saved revision in the environment selected by the user', async () => {
   vi.mocked(api.run).mockResolvedValue({ id: 'run-1' } as Awaited<ReturnType<typeof api.run>>);
   const user = userEvent.setup();

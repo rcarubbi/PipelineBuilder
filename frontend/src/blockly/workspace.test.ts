@@ -289,6 +289,33 @@ describe('pipeline workspace', () => {
     } finally { restored.dispose(); }
   });
 
+  it('compiles and restores an API Write provider with a batch payload setting', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    connectProvider(input, fileProvider(workspace, 'provider_csv', 'api-source', 'orders.csv', { schema: [
+      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
+    ] }));
+    const write = workspace.newBlock('pipeline_write');
+    const provider = workspace.newBlock('provider_api', 'api-destination');
+    provider.data = JSON.stringify({ api: {
+      url: 'https://example.test/items', authentication: 'bearer', token: '${secret.API_TOKEN}',
+      writeMethod: 'PATCH', batchSize: 2, headers: { 'X-Source': 'pipeline' },
+    } });
+    connectProvider(write, provider);
+    input.nextConnection!.connect(write.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+
+    expect(definition.steps[1]).toMatchObject({ type: 'write', provider: {
+      providerType: 'api', method: 'PATCH', batchSize: 2, schema: [], body: '', headers: { 'X-Source': 'pipeline' },
+    } });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
   it('compiles and restores PostgreSQL input and resolves discovery variables', () => {
     workspace.clear();
     const input = workspace.newBlock('pipeline_read');
@@ -317,6 +344,37 @@ describe('pipeline workspace', () => {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
       expect(compileWorkspace(restored)).toEqual(definition);
     } finally { restored.dispose(); }
+  });
+
+  it('compiles PostgreSQL write mode, target, conflict keys and variables', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    connectProvider(input, fileProvider(workspace, 'provider_csv', 'orders-source', 'orders.csv', { schema: [
+      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
+    ] }));
+    const write = workspace.newBlock('pipeline_write');
+    const destination = workspace.newBlock('provider_postgres', 'orders-destination');
+    destination.data = JSON.stringify({ postgres: {
+      host: 'db.example', port: '5432', database: 'sales', username: 'writer', password: '${secret.PG_PASSWORD}', sslMode: 'Require',
+      targetSchemaVariable: '${env.PG_SCHEMA}', targetTable: 'orders', writeMode: 'Upsert', destination: 'Staging', conflictColumns: ['id'],
+    } });
+    connectProvider(write, destination);
+    input.nextConnection!.connect(write.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+
+    expect(definition.steps[1]).toMatchObject({ type: 'write', provider: {
+      providerType: 'postgres', query: '', schema: [], writeMode: 'Upsert', destination: 'Staging',
+      targetSchema: '${env.PG_SCHEMA}', targetTable: 'orders', conflictColumns: ['id'],
+    } });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+
+    destination.data = JSON.stringify({ postgres: { ...JSON.parse(destination.data!).postgres, conflictColumns: [] } });
+    expect(() => compileWorkspace(workspace)).toThrow('Select one or more output columns for the PostgreSQL upsert conflict key.');
   });
 
   it('compiles native variable assignments and references, including renaming and restored definitions', () => {

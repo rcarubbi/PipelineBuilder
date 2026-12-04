@@ -43,6 +43,88 @@ public sealed class DefinitionValidatorTests
     }
 
     [TestMethod]
+    public async Task ValidateAsync_When_PostgresIsWriteDestination_Then_AcceptsItsSettings()
+    {
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
+            new WriteRecord("write", new PostgresProviderRecord("destination", "db.example", "5432", "sales", "writer",
+                "${secret.PG_PASSWORD}", "Require", "", [], "Upsert", "Staging", "public", "customers", ["id"]))
+        ]);
+
+        var result = await new DefinitionValidator().ValidateAsync(definition);
+
+        result.IsValid.ShouldBeTrue();
+        PipelineValidation.Analyze(definition.MapTo()).Issues.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task ValidateAsync_When_ApiIsWriteDestination_Then_AcceptsWriteVerbs()
+    {
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
+            new WriteRecord("write", new ApiProviderRecord("destination", "https://api.example.test/items", [], Method: "PATCH", BatchSize: 4))
+        ]);
+
+        var result = await new DefinitionValidator().ValidateAsync(definition);
+
+        result.IsValid.ShouldBeTrue();
+        PipelineValidation.Analyze(definition.MapTo()).Issues.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void Analyze_When_ApiWriteBatchSizeExceedsLimit_Then_RejectsDefinition()
+    {
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
+            new WriteRecord("write", new ApiProviderRecord("destination", "https://api.example.test/items", [], Method: "POST", BatchSize: 1025))
+        ]);
+
+        var analysis = PipelineValidation.Analyze(definition.MapTo());
+
+        analysis.Issues.ShouldContain(issue => issue.BlockId == "destination" && issue.Message.Contains("batch size", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public void Analyze_When_PostgresUpsertKeyIsNotAnOutputColumn_Then_RejectsDefinition()
+    {
+        var definition = new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
+            new WriteRecord("write", new PostgresProviderRecord("destination", "db.example", "5432", "sales", "writer",
+                "", "Require", "", [], "Upsert", "Direct", "public", "customers", ["missing"]))
+        ]);
+
+        var analysis = PipelineValidation.Analyze(definition.MapTo());
+
+        analysis.Issues.ShouldContain(issue => issue.BlockId == "destination" && issue.Message.Contains("conflict columns", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public void Create_When_PostgresTargetUsesEnvironmentVariables_Then_ResolvesTargetIdentifiers()
+    {
+        using var workspace = JsonDocument.Parse("{}");
+        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("PostgreSQL output", new DefinitionRecord(2,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
+            new WriteRecord("write", new PostgresProviderRecord("destination", "db.example", "5432", "sales", "writer",
+                "${secret.PG_PASSWORD}", "Require", "", [], TargetSchema: "${env.PG_SCHEMA}", TargetTable: "${env.TABLE_NAME}"))
+        ]), workspace.RootElement, new Dictionary<string, Dictionary<string, string>>
+        {
+            ["production"] = new() { ["PG_SCHEMA"] = "warehouse", ["TABLE_NAME"] = "customers" }
+        }));
+
+        var result = RunSnapshotFactory.Create(pipeline, "production", RunTriggers.Manual);
+
+        result.IsError.ShouldBeFalse();
+        var destination = result.Value.Definition.Steps[1].ShouldBeOfType<WriteRecord>().Provider.ShouldBeOfType<PostgresProviderRecord>();
+        destination.TargetSchema.ShouldBe("warehouse");
+        destination.TargetTable.ShouldBe("customers");
+    }
+
+    [TestMethod]
     public async Task ValidateAsync_When_JoinUsesUnsupportedProvider_Then_RejectsDefinition()
     {
         var definition = new DefinitionRecord(2,
