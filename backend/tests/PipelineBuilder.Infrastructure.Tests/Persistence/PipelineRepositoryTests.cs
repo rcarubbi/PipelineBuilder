@@ -185,10 +185,10 @@ public sealed class PipelineRepositoryTests
         (await new DesignerQueries(_db).GetRun(queued.Value.Id, _ct))!.Status.ShouldBe("Failed");
         var alert = await _db.EmailOutbox.SingleAsync(item => item.DedupeKey!.StartsWith($"run-failed:{run.Id:N}"), _ct);
         alert.Subject.ShouldContain("Alerted failure");
-        alert.Body.ShouldContain("https://designer.example.test/?page=designer&pipeline=");
+        alert.Body.ShouldContain("https://designer.example.test/designer?pipeline=");
         var html = AccountEmailLayout.ToHtml(alert.Subject, alert.Body);
         html.ShouldContain("Open pipeline");
-        html.ShouldContain("href=\"https://designer.example.test/?page=designer&amp;pipeline=");
+        html.ShouldContain("href=\"https://designer.example.test/designer?pipeline=");
     }
 
     [TestMethod]

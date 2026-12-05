@@ -161,8 +161,8 @@ it('runs the existing revision after environment validation and links to its exe
   expect(api.validateEnvironment).toHaveBeenCalledWith(expect.objectContaining({ name: 'Saved export' }), 'test');
   expect(api.save).not.toHaveBeenCalled();
   expect(api.run).toHaveBeenCalledWith('pipeline-1', 4, 'test');
-  expect(await screen.findByRole('link', { name: 'Track this execution' })).toHaveAttribute('href', '?page=run&run=run-1');
-  expect(screen.getByRole('link', { name: 'view history' })).toHaveAttribute('href', '?page=logs&pipeline=pipeline-1');
+  expect(await screen.findByRole('link', { name: 'Track this execution' })).toHaveAttribute('href', '/run/run-1');
+  expect(screen.getByRole('link', { name: 'view history' })).toHaveAttribute('href', '/logs?pipeline=pipeline-1');
 });
 
 it('does not enqueue when selected environment preflight fails', async () => {
@@ -296,7 +296,7 @@ it('does not replace a failed load with an editable new pipeline', async () => {
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Pipeline not found.');
   expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Back to pipelines' })).toHaveAttribute('href', '/?page=pipelines');
+  expect(screen.getByRole('link', { name: 'Back to pipelines' })).toHaveAttribute('href', '/pipelines');
   expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('HomePipelinesDesigner');
 });
 
@@ -310,7 +310,7 @@ it('creates a new draft without loading a saved pipeline or showing old header c
   expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('HomePipelinesDesigner');
   const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }));
   expect(navigation.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('aria-current', 'page');
-  expect(navigation.getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/?page=schedules');
+  expect(navigation.getByRole('link', { name: 'Schedules' })).toHaveAttribute('href', '/schedules');
   expect(screen.queryByText('CSV in. Typed transformations. Parquet out.')).not.toBeInTheDocument();
   expect(screen.queryByText('POC · server files · fail-fast')).not.toBeInTheDocument();
 });

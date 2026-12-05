@@ -3,12 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { api } from './pipeline/api';
 import { Router } from './Router';
 
+vi.mock('./pages/SchedulesPage', () => ({ SchedulesPage: () => <p>Schedules page</p> }));
 vi.mock('./App', () => ({ App: ({ pipelineId }: { pipelineId?: string }) => <p>Designer {pipelineId ?? 'new'}</p> }));
 vi.mock('./pages/PipelinesPage', async () => {
   const { PageHeader } = await import('./components/PageHeader');
   return { PipelinesPage: ({ onOpenDesigner }: { onOpenDesigner: (id: string) => void }) => <><PageHeader page="Pipelines" /><div><p>Pipeline list</p><button onClick={() => onOpenDesigner('pipeline-1')}>Open designer</button></div></> };
 });
 vi.mock('./pages/ExecutionLogsPage', () => ({ ExecutionLogsPage: () => <p>Run logs</p> }));
+vi.mock('./pages/RunDetailsPage', () => ({ RunDetailsPage: ({ runId }: { runId: string }) => <p>Run details {runId}</p> }));
 vi.mock('./pipeline/api', () => ({ api: {
   load: vi.fn(), session: vi.fn().mockResolvedValue({ authenticated: true, email: 'admin@example.test', roles: ['pipeline.admin'] }),
   logout: vi.fn().mockResolvedValue({ loggedOut: true }),
@@ -28,7 +30,7 @@ it('opens the dedicated home page by default', async () => {
   history.replaceState(null, '', '/');
   render(<Router />);
   expect(await screen.findByRole('heading', { name: 'Home' })).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/?page=pipelines');
+  expect(screen.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/pipelines');
 });
 
 it('requires sign-in before showing product pages', async () => {
@@ -39,7 +41,7 @@ it('requires sign-in before showing product pages', async () => {
 });
 
 it('offers email recovery when the user forgot their password', async () => {
-  history.replaceState(null, '', '/?page=recovery');
+  history.replaceState(null, '', '/recovery');
   vi.mocked(api.session).mockResolvedValueOnce({ authenticated: false, email: null, roles: [] });
   render(<Router />);
 
@@ -52,7 +54,7 @@ it('offers email recovery when the user forgot their password', async () => {
 });
 
 it('lets a signed-out user complete the reset from the emailed link', async () => {
-  history.replaceState(null, '', '/?page=reset&email=person%40example.test&token=one-time-token');
+  history.replaceState(null, '', '/reset?email=person%40example.test&token=one-time-token');
   vi.mocked(api.session).mockResolvedValueOnce({ authenticated: false, email: null, roles: [] });
   render(<Router />);
 
@@ -67,7 +69,7 @@ it('lets a signed-out user complete the reset from the emailed link', async () =
 });
 
 it('lets a signed-out user activate an account from the emailed link', async () => {
-  history.replaceState(null, '', '/?page=activate&email=person%40example.test&token=activation-token');
+  history.replaceState(null, '', '/activate?email=person%40example.test&token=activation-token');
   vi.mocked(api.session).mockResolvedValueOnce({ authenticated: false, email: null, roles: [] });
   render(<Router />);
 
@@ -85,7 +87,7 @@ it('returns to sign-in after logging out', async () => {
 });
 
 it('does not render account administration for non-admin users', async () => {
-  history.replaceState(null, '', '?page=users');
+  history.replaceState(null, '', '/users');
   vi.mocked(api.session).mockResolvedValueOnce({
     authenticated: true, email: 'operator@example.test', roles: ['pipeline.operator'],
   });
@@ -96,7 +98,7 @@ it('does not render account administration for non-admin users', async () => {
 });
 
 it('provides a home link from account administration', async () => {
-  history.replaceState(null, '', '?page=users');
+  history.replaceState(null, '', '/users');
   render(<Router />);
 
   const home = await screen.findByRole('link', { name: 'Pipeline Builder home' });
@@ -110,7 +112,7 @@ it('shows the email and account actions directly in the top bar', async () => {
 
   expect(topbar).toHaveTextContent('admin@example.test');
   expect(topbar.querySelector('details')).not.toBeInTheDocument();
-  expect(within(topbar).getByRole('link', { name: 'Change password' })).toHaveAttribute('href', '/?page=password');
+  expect(within(topbar).getByRole('link', { name: 'Change password' })).toHaveAttribute('href', '/password');
   expect(within(topbar).getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
 });
 
@@ -129,7 +131,7 @@ it('keeps the account menu in the top bar and allows collapsing navigation', asy
 });
 
 it('allows any authenticated role to open password settings', async () => {
-  history.replaceState(null, '', '?page=password');
+  history.replaceState(null, '', '/password');
   vi.mocked(api.session).mockResolvedValueOnce({
     authenticated: true, email: 'viewer@example.test', roles: ['pipeline.viewer'],
   });
@@ -139,43 +141,66 @@ it('allows any authenticated role to open password settings', async () => {
 });
 
 it('keeps the list visible while loading a saved designer', async () => {
-  history.replaceState(null, '', '/?page=pipelines');
+  history.replaceState(null, '', '/pipelines');
   let resolve!: (value: Awaited<ReturnType<typeof api.load>>) => void;
   vi.mocked(api.load).mockReturnValueOnce(new Promise(done => { resolve = done; }));
   render(<Router />);
   await userEvent.setup().click(await screen.findByRole('button', { name: 'Open designer' }));
   expect(screen.getByText('Pipeline list')).toBeInTheDocument();
   expect(screen.getByText('Loading designer…').closest('.loading-overlay')).toBeInTheDocument();
-  expect(location.search).toBe('?page=pipelines');
+  expect(location.pathname).toBe('/pipelines');
   resolve({ id: 'pipeline-1', revision: 1, document: { name: 'Example', definition: { formatVersion: 1, steps: [] }, workspace: {}, environments: {} } });
   expect(await screen.findByText('Designer pipeline-1')).toBeInTheDocument();
-  expect(location.search).toBe('?page=designer&pipeline=pipeline-1');
+  expect(location.pathname).toBe('/designer');
+  expect(location.search).toBe('?pipeline=pipeline-1');
 });
 
 it('keeps the list visible when loading the designer fails', async () => {
-  history.replaceState(null, '', '/?page=pipelines');
+  history.replaceState(null, '', '/pipelines');
   vi.mocked(api.load).mockRejectedValueOnce(new Error('Could not load pipeline.'));
   render(<Router />);
   await userEvent.setup().click(await screen.findByRole('button', { name: 'Open designer' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not load pipeline.');
   expect(screen.getByText('Pipeline list')).toBeInTheDocument();
-  expect(location.search).toBe('?page=pipelines');
+  expect(location.pathname).toBe('/pipelines');
 });
 
 it('opens a new designer explicitly', async () => {
-  history.replaceState(null, '', '?page=designer');
+  history.replaceState(null, '', '/designer');
   render(<Router />);
   expect(await screen.findByText('Designer new')).toBeInTheDocument();
 });
 
+it('shows a custom not-found page for unknown paths', async () => {
+  history.replaceState(null, '', '/unknown-route');
+  render(<Router />);
+
+  expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Return home' })).toHaveAttribute('href', '/');
+  expect(screen.queryByRole('heading', { name: 'Home' })).not.toBeInTheDocument();
+});
+
 it('keeps existing pipeline bookmarks working', async () => {
-  history.replaceState(null, '', '?pipeline=pipeline-1');
+  history.replaceState(null, '', '/designer?pipeline=pipeline-1');
   render(<Router />);
   expect(await screen.findByText('Designer pipeline-1')).toBeInTheDocument();
 });
 
+it('opens run details without a querystring selector', async () => {
+  history.replaceState(null, '', '/run/run-1');
+  render(<Router />);
+  expect(await screen.findByText('Run details run-1')).toBeInTheDocument();
+});
+
 it('opens logs instead of the designer when a pipeline filter is present', async () => {
-  history.replaceState(null, '', '?page=logs&pipeline=pipeline-1');
+  history.replaceState(null, '', '/logs?pipeline=pipeline-1');
   render(<Router />);
   expect(await screen.findByText('Run logs')).toBeInTheDocument();
+});
+
+it('opens pathname routes directly', async () => {
+  history.replaceState(null, '', '/schedules');
+  render(<Router />);
+
+  expect(await screen.findByText('Schedules page')).toBeInTheDocument();
 });

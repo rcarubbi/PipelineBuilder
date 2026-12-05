@@ -376,6 +376,10 @@ a:hover { color: #a43e2d; }
 .home-actions a:hover { border-color: #087e83; background: #e7eee6; }
 .home-actions strong { font-size: 1.1rem; }
 .home-actions span { color: #405d57; }
+.not-found-page { display: grid; justify-items: start; align-content: center; min-height: min(60vh, 560px); padding: 32px clamp(20px, 6vw, 80px); }
+.not-found-code { color: #087e83; font-size: clamp(5rem, 16vw, 10rem); font-weight: 800; line-height: .9; letter-spacing: -.08em; }
+.not-found-page h2 { margin: 20px 0 4px; color: #18363a; font-size: clamp(1.6rem, 4vw, 2.2rem); }
+.not-found-page p { margin: 0 0 24px; color: #526a66; }
 button.icon-button.danger { background: #a52c21; border-color: #842318; color: #fff; }
 button.icon-button.danger:hover { background: #842318; border-color: #6e1c15; color: #fff; }
 
@@ -799,6 +803,9 @@ legend { color: #526a66; }
 :root[data-theme="dark"] main, :root[data-theme="dark"] .users-page { color: #e2ece6; }
 :root[data-theme="dark"] h1, :root[data-theme="dark"] h2, :root[data-theme="dark"] h3,
 :root[data-theme="dark"] .screen-heading h2, :root[data-theme="dark"] .history-table caption { color: #e2ece6; }
+:root[data-theme="dark"] .not-found-page h2 { color: #e2ece6; }
+:root[data-theme="dark"] .not-found-page p { color: #bacbc3; }
+:root[data-theme="dark"] .not-found-code { color: #69d2ca; }
 :root[data-theme="dark"] .screen-heading p, :root[data-theme="dark"] .muted,
 :root[data-theme="dark"] .breadcrumbs ol { color: #b9cbc3; }
 :root[data-theme="dark"] .breadcrumbs { border-color: #304641; background: #172421; }

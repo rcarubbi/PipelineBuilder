@@ -55,7 +55,7 @@ internal sealed class LocalAccountService(
 
         var token = WebUtility.UrlEncode(await users.GeneratePasswordResetTokenAsync(user));
         var baseUrl = configuration["Email:FrontendUrl"] ?? throw new InvalidOperationException("Configure Email:FrontendUrl.");
-        var link = $"{baseUrl.TrimEnd('/')}/?page=reset&email={Uri.EscapeDataString(user.Email)}&token={token}";
+        var link = $"{baseUrl.TrimEnd('/')}/reset?email={Uri.EscapeDataString(user.Email)}&token={token}";
         await QueueEmail(user.Email, "Reset your Pipeline Builder password",
             $"Use this one-time link to reset your password:\n\n{link}\n\nIf you did not request this, ignore this email.",
             ct);
@@ -196,7 +196,7 @@ internal sealed class LocalAccountService(
         if (user.Email is null) return false;
         var token = WebUtility.UrlEncode(await users.GenerateEmailConfirmationTokenAsync(user));
         var baseUrl = configuration["Email:FrontendUrl"] ?? throw new InvalidOperationException("Configure Email:FrontendUrl.");
-        var link = $"{baseUrl.TrimEnd('/')}/?page=activate&email={Uri.EscapeDataString(user.Email)}&token={token}";
+        var link = $"{baseUrl.TrimEnd('/')}/activate?email={Uri.EscapeDataString(user.Email)}&token={token}";
         await QueueEmail(user.Email, "Activate your Pipeline Builder account",
             $"Activate your account using this one-time link:\n\n{link}\n\nIf you were not expecting this email, ignore it.", ct);
         return true;

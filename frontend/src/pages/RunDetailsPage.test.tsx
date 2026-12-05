@@ -26,7 +26,7 @@ it('queues a retry and links to the new attempt', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Retry from beginning' }));
 
   expect(await screen.findByText(/Retry queued:/)).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'run-2' })).toHaveAttribute('href', '?page=run&run=run-2');
+  expect(screen.getByRole('link', { name: 'run-2' })).toHaveAttribute('href', '/run/run-2');
   expect(api.retryRun).toHaveBeenCalledWith('run-1');
 });
 

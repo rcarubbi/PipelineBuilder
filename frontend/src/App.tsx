@@ -180,7 +180,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     savedEnvironments.current = JSON.stringify(environments);
     setNeedsUpgrade(false);
     setRevision(result.revision); setChangeNumber(n => n + 1);
-    history.replaceState(null, '', `?page=designer&pipeline=${id}`);
+    history.replaceState(null, '', `/designer?pipeline=${encodeURIComponent(id)}`);
     setMessage(`Saved revision ${result.revision}.`);
     return result;
   }
@@ -324,7 +324,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
 
   if (loading || pipelineId && !initialWorkspace || !triggerOptionsLoaded) return <>
     <PageHeader page="Designer" />
-    <main><IconLink icon="list" label="Back to pipelines" href="/?page=pipelines" />
+    <main><IconLink icon="list" label="Back to pipelines" href="/pipelines" />
       {loading ? <Loading label="Loading pipeline…" /> : error && <Toaster><Toast key={`load-error:${error}`} variant="destructive">{error}</Toast></Toaster>}
     </main>
   </>;
@@ -335,7 +335,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       <div className="screen-heading"><h2>Designer</h2><p>Connect an input, optional map or filter steps, and one output.</p></div>
       <Card className="designer-toolbar" aria-label="Pipeline actions">
         <div className="designer-identity">
-          <IconLink icon="list" label="Back to pipelines" href="/?page=pipelines" />
+          <IconLink icon="list" label="Back to pipelines" href="/pipelines" />
           <label>Pipeline name<Input value={name} onChange={e => { setName(e.target.value); setChangeNumber(n => n + 1); }} /></label>
           <label>Environment<Select value={environment} onChange={e => setEnvironment(e.target.value)}>{availableEnvironments.map(env => <option key={env}>{env}</option>)}</Select></label>
           <span className="revision-state"><span className={`state-dot${dirty ? ' is-draft' : ''}`} />Revision {revision} · {dirty ? 'unsaved changes' : 'saved'}</span>
@@ -357,7 +357,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         {error && <Toast key={`error:${error}`} variant="destructive">{error}</Toast>}
         {designError && <Toast key={`design:${designError}`}>{designError}</Toast>}
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
-      {runNotice && <Toast key={`run:${runNotice}`}>Run {runNotice} queued. <a className="toast-link" href={`?page=run&run=${encodeURIComponent(runNotice)}`}>Track this execution</a> or <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(id)}`}>view history</a>.</Toast>}
+      {runNotice && <Toast key={`run:${runNotice}`}>Run {runNotice} queued. <a className="toast-link" href={`/run/${encodeURIComponent(runNotice)}`}>Track this execution</a> or <a className="toast-link" href={`/logs?pipeline=${encodeURIComponent(id)}`}>view history</a>.</Toast>}
       </Toaster>}
       <div ref={designer} className={`designer${propertiesOpen ? '' : ' properties-collapsed'}${resizingProperties ? ' is-resizing' : ''}`}
         style={{ '--properties-width': `${propertiesWidth}px` } as CSSProperties}>

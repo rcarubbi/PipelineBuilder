@@ -50,7 +50,7 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(screen.getByText('The process stopped during execution.')).toBeInTheDocument();
   expect(screen.getAllByText('Trigger: Scheduled: nightly')).toHaveLength(3);
   expect(screen.getAllByText('Triggered by: Scheduler')).toHaveLength(3);
-  expect(screen.getAllByRole('link', { name: 'Open run details' })[0]).toHaveAttribute('href', '?page=run&run=run-1');
+  expect(screen.getAllByRole('link', { name: 'Open run details' })[0]).toHaveAttribute('href', '/run/run-1');
 });
 
 it('does not present queued, running or cancelled runs as successful', async () => {
@@ -131,7 +131,7 @@ it('shows request errors and lets the user retry', async () => {
 });
 
 it('requests only the selected pipeline history', async () => {
-  history.replaceState(null, '', '?page=logs&pipeline=pipeline-1');
+  history.replaceState(null, '', '/logs?pipeline=pipeline-1');
   vi.mocked(api.history).mockResolvedValue({ page: 1, hasMore: false, totalCount: 1, pipelineName: 'Customers', runs: [run] });
   render(<ExecutionLogsPage />);
 
@@ -139,7 +139,7 @@ it('requests only the selected pipeline history', async () => {
 
   expect(api.history).toHaveBeenCalledWith(1, 'pipeline-1', 25);
   const navigation = within(screen.getByRole('navigation', { name: 'Main navigation' }));
-  expect(navigation.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/?page=pipelines');
+  expect(navigation.getByRole('link', { name: 'Pipelines' })).toHaveAttribute('href', '/pipelines');
   expect(screen.getByRole('heading', { name: 'Run history', level: 2 })).toBeInTheDocument();
   expect(screen.getByText(/Showing runs for/)).toHaveTextContent('Customers');
   expect(screen.getByText(/Showing runs for/)).toHaveTextContent('pipeline-1');

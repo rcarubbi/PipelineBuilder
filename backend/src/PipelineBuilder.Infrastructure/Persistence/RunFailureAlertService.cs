@@ -36,5 +36,5 @@ internal sealed class RunFailureAlertService(PipelineDbContext db, IOptions<Pipe
     }
 
     private string PipelineUrl(Guid pipelineId) =>
-        $"{(configuration["Email:FrontendUrl"] ?? throw new InvalidOperationException("Configure Email:FrontendUrl.")).TrimEnd('/')}/?page=designer&pipeline={Uri.EscapeDataString(pipelineId.ToString())}";
+        $"{(configuration["Email:FrontendUrl"] ?? throw new InvalidOperationException("Configure Email:FrontendUrl.")).TrimEnd('/')}/designer?pipeline={Uri.EscapeDataString(pipelineId.ToString())}";
 }

@@ -62,7 +62,7 @@ it('uploads selected file into the chosen pipeline taxonomy', async () => {
 });
 
 it('opens directly into the pipeline folder from the pipeline list link', async () => {
-  window.history.replaceState(null, '', '/?page=files&pipeline=pipeline-1');
+  window.history.replaceState(null, '', '/files?pipeline=pipeline-1');
   render(<FilesPage />);
 
   expect(await screen.findByRole('heading', { name: 'Customers' })).toBeInTheDocument();

@@ -110,16 +110,16 @@ export function RunDetailsPage({ runId }: { runId: string }) {
             {step.error && <p>{step.error}</p>}
           </li>)}</ol>
         </section>}
-        {run.parentRunId && <p>Retry of <a href={`?page=run&run=${encodeURIComponent(run.parentRunId)}`}><code>{run.parentRunId}</code></a></p>}
+        {run.parentRunId && <p>Retry of <a href={`/run/${encodeURIComponent(run.parentRunId)}`}><code>{run.parentRunId}</code></a></p>}
         {(run.status === 'Failed' || run.status === 'Interrupted') &&
           <Button disabled={busy} onClick={() => void retry()}>{busy ? 'Queueing retry…' : 'Retry from beginning'}</Button>}
-        {retryId && <p role="status">Retry queued: <a href={`?page=run&run=${encodeURIComponent(retryId)}`}><code>{retryId}</code></a></p>}
+        {retryId && <p role="status">Retry queued: <a href={`/run/${encodeURIComponent(retryId)}`}><code>{retryId}</code></a></p>}
         {activeStatuses.has(run.status) && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
         {outputs.length > 0 && <section className="run-output-files" aria-label="Output files">
           <h3>Output files</h3>
           {outputs.map(file => <p key={file.fileName}><a href={`/api/v1/files/outputs/${run.id}/${encodeURIComponent(file.fileName)}`} download>{file.fileName}</a> · {formatBytes(file.size)}</p>)}
         </section>}
-        <p><a href={`?page=logs&pipeline=${encodeURIComponent(run.pipelineId)}`}>Execution history</a></p>
+        <p><a href={`/logs?pipeline=${encodeURIComponent(run.pipelineId)}`}>Execution history</a></p>
       </>}
     </main>
   </>;

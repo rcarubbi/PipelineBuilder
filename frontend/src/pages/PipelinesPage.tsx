@@ -125,7 +125,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       const { parseImport } = await import('../pipeline/exchange');
       const imported = await api.importPipeline(parseImport(await file.text(), file.name));
       if (onOpenDesigner) onOpenDesigner(imported.id);
-      else window.location.assign(`?page=designer&pipeline=${encodeURIComponent(imported.id)}`);
+      else window.location.assign(`/designer?pipeline=${encodeURIComponent(imported.id)}`);
     } catch (ex) { setError(ex instanceof Error ? ex.message : 'Could not import pipeline.'); }
     finally { setBusy(false); }
   }
@@ -143,7 +143,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   function createFrom(template: PipelineTemplate | null) {
     setNewPipelineOpen(false);
     if (onOpenDesigner) onOpenDesigner(undefined, template);
-    else window.location.assign('?page=designer');
+    else window.location.assign('/designer');
   }
 
   return <>
@@ -151,7 +151,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
     <main>
       <div className="screen-heading"><h2>Pipelines</h2><p>Build, validate, and run your data workflows.</p></div>
       <Card className="page-toolbar" aria-label="Pipeline list actions">
-        <a className="new-pipeline-link" aria-label="Create new pipeline" href="?page=designer" onClick={event => {
+        <a className="new-pipeline-link" aria-label="Create new pipeline" href="/designer" onClick={event => {
           if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); setNewPipelineOpen(true); }
         }}><Icon name="add" />New pipeline</a>
         <button className="text-action" aria-label="Import pipeline from JSON" disabled={busy} onClick={() => importInput.current?.click()}><Icon name="import" />Import JSON</button>
@@ -161,7 +161,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       </Card>
       {(message || runNotice || error) && <Toaster>
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
-        {runNotice && <Toast key={`run:${runNotice.id}`}>Run {runNotice.id} queued. <a className="toast-link" href={`?page=run&run=${encodeURIComponent(runNotice.id)}`}>Track this execution</a> or <a className="toast-link" href={`?page=logs&pipeline=${encodeURIComponent(runNotice.pipelineId)}`}>view history</a>.</Toast>}
+        {runNotice && <Toast key={`run:${runNotice.id}`}>Run {runNotice.id} queued. <a className="toast-link" href={`/run/${encodeURIComponent(runNotice.id)}`}>Track this execution</a> or <a className="toast-link" href={`/logs?pipeline=${encodeURIComponent(runNotice.pipelineId)}`}>view history</a>.</Toast>}
         {error && <Toast key={`error:${error}`} variant="destructive">{error}</Toast>}
       </Toaster>}
       {loading && <Loading label="Loading pipelines…" />}
@@ -201,9 +201,9 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
                  <button className="row-run-action" aria-label={`Run ${pipeline.name}`} title={`Run ${pipeline.name}`}
                    disabled={busy || pipeline.environments.length === 0} onClick={() => void run(pipeline)}><Icon name="play" />Run</button>
                  <IconButton icon="export" label={`Export ${pipeline.name} as JSON`} disabled={busy} onClick={() => void exportPipeline(pipeline.id)} />
-                 <IconLink icon="logs" label={`View logs for ${pipeline.name}`} href={`?page=logs&pipeline=${pipeline.id}`} />
-                 <IconLink icon="folder" label={`View files for ${pipeline.name}`} href={`?page=files&pipeline=${encodeURIComponent(pipeline.id)}`} />
-                 <IconLink icon="edit" label={`Open ${pipeline.name} in designer`} href={`?page=designer&pipeline=${pipeline.id}`} onClick={event => {
+                  <IconLink icon="logs" label={`View logs for ${pipeline.name}`} href={`/logs?pipeline=${encodeURIComponent(pipeline.id)}`} />
+                  <IconLink icon="folder" label={`View files for ${pipeline.name}`} href={`/files?pipeline=${encodeURIComponent(pipeline.id)}`} />
+                  <IconLink icon="edit" label={`Open ${pipeline.name} in designer`} href={`/designer?pipeline=${encodeURIComponent(pipeline.id)}`} onClick={event => {
                   if (onOpenDesigner && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); onOpenDesigner(pipeline.id); }
                 }} />
                 <IconButton icon="trash" label={`Delete ${pipeline.name}`} className="danger" disabled={busy} onClick={() => setDeleting(pipeline)} />

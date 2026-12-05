@@ -28,10 +28,11 @@ Open <http://localhost:5173> and sign in with the credentials you created. For l
 
 | Page | Address |
 | --- | --- |
-| Pipelines | <http://localhost:5173/?page=pipelines> |
-| Designer | <http://localhost:5173/?page=designer> |
-| Run history | <http://localhost:5173/?page=logs> |
-| Files | <http://localhost:5173/?page=files> |
+| Pipelines | <http://localhost:5173/pipelines> |
+| Designer | <http://localhost:5173/designer> |
+| Schedules | <http://localhost:5173/schedules> |
+| Run history | <http://localhost:5173/logs> |
+| Files | <http://localhost:5173/files> |
 | API / Swagger | <http://localhost:5050/swagger> |
 | TickerQ dashboard (Development only) | <http://localhost:5050/tickerq-dashboard> |
 | Local email inbox | <http://localhost:8080> |

@@ -58,7 +58,7 @@ export function LoginPage({ onLogin }: { onLogin: (session: { authenticated: tru
           <label>Email<Input autoComplete="username" type="email" value={email} onChange={event => setEmail(event.target.value)} /></label>
           <label>Password<Input autoComplete="current-password" type="password" value={password} onChange={event => setPassword(event.target.value)} /></label>
           <button type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} {!busy && <span aria-hidden="true">→</span>}</button>
-          <a href="?page=recovery">Forgot password?</a>
+          <a href="/recovery">Forgot password?</a>
         </FormCard>
         <p className="login-secure"><span aria-hidden="true">⌑</span> Secure access to your pipeline workspace</p>
       </section>

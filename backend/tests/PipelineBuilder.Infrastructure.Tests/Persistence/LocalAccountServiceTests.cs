@@ -255,6 +255,10 @@ public sealed class LocalAccountServiceTests
 
             var manager = scope.ServiceProvider.GetRequiredService<UserManager<PipelineUser>>();
             var user = await manager.FindByEmailAsync("operator@example.test");
+            var outbox = scope.ServiceProvider.GetRequiredService<PipelineDbContext>().EmailOutbox;
+            var activationEmail = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.SingleAsync(
+                outbox, item => item.To == "operator@example.test" && item.Subject.Contains("Activate"));
+            activationEmail.Body.ShouldContain("https://designer.example.test/activate?email=operator%40example.test&token=");
             var token = await manager.GenerateEmailConfirmationTokenAsync(user!);
             (await service.ConfirmEmail("operator@example.test", token, CancellationToken.None)).IsError.ShouldBeFalse();
             (await service.AuthenticateBasic("operator@example.test", "Operator-Password-123!")).ShouldNotBeNull();

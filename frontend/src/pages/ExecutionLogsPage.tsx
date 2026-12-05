@@ -68,7 +68,7 @@ export function ExecutionLogsPage() {
             <TableHeader><TableRow><TableHead scope="col">Run</TableHead><TableHead scope="col">Time</TableHead><TableHead scope="col">Result</TableHead></TableRow></TableHeader>
             <TableBody>{history.runs.map(run => <TableRow key={run.id}>
               <TableCell>{!pipelineId && <p><strong>{run.pipelineName ?? 'Pipeline'}</strong> <span className="muted">(<code>{run.pipelineId}</code>)</span></p>}
-                <p><a className="run-detail-link" href={`?page=run&run=${encodeURIComponent(run.id)}`}>Open run details <span aria-hidden="true">→</span></a></p>
+                <p><a className="run-detail-link" href={`/run/${encodeURIComponent(run.id)}`}>Open run details <span aria-hidden="true">→</span></a></p>
                 <p>Revision {run.revision} · {run.environment}</p><p>Trigger: {run.trigger ?? 'Manual'}</p>
                 <p>Triggered by: {run.triggeredBy ?? (run.trigger?.startsWith('Scheduled:') ? 'Scheduler' : 'Not recorded')}</p>
                 <p className="muted">Run: <code>{run.id}</code></p></TableCell>

@@ -34,7 +34,7 @@ it('toggles and persists the theme on the recovery page', async () => {
 });
 
 it('reports an incomplete reset link in a toast', async () => {
-  window.history.replaceState({}, '', '/?page=reset');
+  window.history.replaceState({}, '', '/reset');
   render(<ResetPasswordPage />);
   expect(document.querySelector('form')).toHaveAttribute('novalidate');
   await userEvent.setup().click(screen.getByRole('button', { name: 'Reset password' }));
@@ -44,7 +44,7 @@ it('reports an incomplete reset link in a toast', async () => {
 });
 
 it('validates reset password length before calling the API', async () => {
-  window.history.replaceState({}, '', '/?page=reset&email=user%40example.test&token=valid-token');
+  window.history.replaceState({}, '', '/reset?email=user%40example.test&token=valid-token');
   render(<ResetPasswordPage />);
   const user = userEvent.setup();
   await user.type(screen.getByLabelText('New password'), 'short');

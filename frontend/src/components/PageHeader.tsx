@@ -5,10 +5,10 @@ import { ThemeToggle } from './ThemeToggle';
 
 const links = [
   { label: 'Home', href: '/', page: 'Home', icon: House },
-  { label: 'Pipelines', href: '/?page=pipelines', page: 'Pipelines', icon: Workflow },
-  { label: 'Schedules', href: '/?page=schedules', page: 'Schedules', icon: CalendarClock },
-  { label: 'Run history', href: '/?page=logs', page: 'Execution logs', icon: History },
-  { label: 'Files', href: '/?page=files', page: 'Files', icon: Files },
+  { label: 'Pipelines', href: '/pipelines', page: 'Pipelines', icon: Workflow },
+  { label: 'Schedules', href: '/schedules', page: 'Schedules', icon: CalendarClock },
+  { label: 'Run history', href: '/logs', page: 'Execution logs', icon: History },
+  { label: 'Files', href: '/files', page: 'Files', icon: Files },
 ];
 
 export function PageHeader({ page }: { page: string }) {
@@ -21,8 +21,8 @@ export function PageHeader({ page }: { page: string }) {
   }
   const activePage = page === 'Designer' ? 'Pipelines' : page;
   const linksForUser = session.roles.includes('pipeline.admin')
-     ? [...links, { label: 'Accounts', href: '/?page=users', page: 'Accounts', icon: UsersRound },
-       { label: 'Audit log', href: '/?page=audit', page: 'Audit log', icon: ClipboardList }]
+     ? [...links, { label: 'Accounts', href: '/users', page: 'Accounts', icon: UsersRound },
+        { label: 'Audit log', href: '/audit', page: 'Audit log', icon: ClipboardList }]
     : links;
   const crumbs = page === 'Home' ? ['Home']
     : page === 'Pipelines' ? ['Home', page]
@@ -31,9 +31,9 @@ export function PageHeader({ page }: { page: string }) {
           : page === 'Execution logs' ? ['Home', 'Run history']
             : ['Home', page];
   const crumbLinks: Record<string, string> = {
-    Home: '/', Pipelines: '/?page=pipelines', Schedules: '/?page=schedules',
-    'Run history': '/?page=logs', Accounts: '/?page=users',
-    'Audit log': '/?page=audit',
+    Home: '/', Pipelines: '/pipelines', Schedules: '/schedules',
+    'Run history': '/logs', Accounts: '/users',
+    'Audit log': '/audit',
   };
   return <>
   <header className="app-topbar">
@@ -49,7 +49,7 @@ export function PageHeader({ page }: { page: string }) {
     {session.authenticated && <div className="account-menu">
       <span className="account-email" title={session.email ?? undefined}>{session.email}</span>
       <ThemeToggle className="account-action" />
-      <a className="account-action" href="/?page=password" aria-label="Change password" title="Change password"><KeyRound aria-hidden="true" /></a>
+      <a className="account-action" href="/password" aria-label="Change password" title="Change password"><KeyRound aria-hidden="true" /></a>
       <button className="account-action" type="button" onClick={signOut} aria-label="Sign out" title="Sign out"><LogOut aria-hidden="true" /></button>
     </div>}
   </header>

@@ -29,6 +29,23 @@ export function Router() {
   const [session, setSession] = useState<Session | null>(null);
   const [sessionError, setSessionError] = useState('');
   const openingRef = useRef(false);
+  const [path, setPath] = useState(location.pathname);
+  const route = path.replace(/\/+$/, '') || '/';
+  const [queryString, setQueryString] = useState(location.search);
+  const parameters = new URLSearchParams(queryString);
+  const pageRoutes: Record<string, string> = {
+    '/': 'home', '/pipelines': 'pipelines', '/designer': 'designer', '/schedules': 'schedules',
+    '/logs': 'logs', '/files': 'files', '/password': 'password', '/users': 'users',
+    '/audit': 'audit', '/recovery': 'recovery', '/reset': 'reset', '/activate': 'activate',
+  };
+  const runPath = route.match(/^\/run\/([^/]+)$/);
+  const currentPage = runPath || route === '/run'
+    ? 'run'
+    : route === '/files' && parameters.has('pipeline')
+      ? 'pipeline-files'
+      : pageRoutes[route];
+  const runId = runPath ? decodeURIComponent(runPath[1]) : parameters.get('run');
+  const isUnknownPath = currentPage === undefined;
   useEffect(() => {
     let active = true;
     api.session().then(result => { if (active) setSession(result); })
@@ -36,7 +53,11 @@ export function Router() {
     return () => { active = false; };
   }, []);
   useEffect(() => {
-    const onPopState = () => window.location.reload();
+    const onPopState = () => {
+      setPath(location.pathname);
+      setQueryString(location.search);
+      setOpened(null);
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -46,47 +67,60 @@ export function Router() {
     setOpening(true); setOpenError('');
     try {
       const [module, pipeline] = await Promise.all([import('./App'), pipelineId ? api.load(pipelineId) : Promise.resolve(undefined)]);
-      const url = pipelineId ? `?page=designer&pipeline=${encodeURIComponent(pipelineId)}` : '?page=designer';
+      const url = pipelineId ? `/designer?pipeline=${encodeURIComponent(pipelineId)}` : '/designer';
       history.pushState(null, '', url);
+      setPath('/designer');
+      setQueryString(pipelineId ? `?pipeline=${encodeURIComponent(pipelineId)}` : '');
       setOpened({ component: module.App, pipeline, pipelineId, draft });
     } catch (error) {
       setOpenError(error instanceof Error ? error.message : 'Could not open designer.');
     } finally { openingRef.current = false; setOpening(false); }
   }
-  const parameters = new URLSearchParams(location.search);
-  if (parameters.get('page') === 'activate') return <ActivateAccountPage />;
-  if (parameters.get('page') === 'reset') return <ResetPasswordPage />;
+  if (currentPage === 'activate') return <ActivateAccountPage />;
+  if (currentPage === 'reset') return <ResetPasswordPage />;
+  if (currentPage === 'run' && !runId) return <main role="alert">Run ID is required.</main>;
   if (!session) return sessionError
     ? <main role="alert">{sessionError} <button onClick={() => window.location.reload()}>Retry</button></main>
     : <Loading label="Checking sign-in…" />;
-  if (!session.authenticated) return new URLSearchParams(location.search).get('page') === 'recovery'
+  if (!session.authenticated) return isUnknownPath
+    ? <LoginPage onLogin={setSession} />
+    : currentPage === 'recovery'
     ? <RecoveryPage />
     : <LoginPage onLogin={setSession} />;
 
   let page;
-  if (opened) {
+  if (isUnknownPath) {
+    page = <>
+      <PageHeader page="Page not found" />
+      <main className="not-found-page">
+        <span className="not-found-code" aria-hidden="true">404</span>
+        <h2>Page not found</h2>
+        <p>This address doesn’t lead to a page in Pipeline Builder.</p>
+        <a className="action-button primary" href="/">Return home</a>
+      </main>
+    </>;
+  } else if (opened) {
     const OpenedDesigner = opened.component;
     page = <OpenedDesigner pipelineId={opened.pipelineId} initialPipeline={opened.pipeline} initialDraft={opened.draft} />;
   } else {
-    if (parameters.get('page') === 'run' && parameters.has('run')) page = <RunDetailsPage runId={parameters.get('run')!} />;
-    else if (parameters.get('page') === 'logs') page = <ExecutionLogsPage />;
-    else if (parameters.get('page') === 'files') page = <FilesPage />;
-    else if (parameters.get('page') === 'schedules') page = <SchedulesPage />;
-    else if (parameters.get('page') === 'password') page = <PasswordPage />;
-    else if (parameters.get('page') === 'reset') page = <ResetPasswordPage />;
-    else if (parameters.get('page') === 'users')
+    if (currentPage === 'run') page = <RunDetailsPage runId={runId!} />;
+    else if (currentPage === 'logs') page = <ExecutionLogsPage />;
+    else if (currentPage === 'files' || currentPage === 'pipeline-files') page = <FilesPage />;
+    else if (currentPage === 'schedules') page = <SchedulesPage />;
+    else if (currentPage === 'password') page = <PasswordPage />;
+    else if (currentPage === 'users')
       page = session.roles.includes('pipeline.admin') ? <UsersPage /> : <>
         <PageHeader page="Accounts" />
         <main role="alert">Administrator privileges are required to manage accounts.</main>
       </>;
-    else if (parameters.get('page') === 'audit')
+    else if (currentPage === 'audit')
       page = session.roles.includes('pipeline.admin') ? <AuditLogPage /> : <>
         <PageHeader page="Audit log" />
         <main role="alert">Administrator privileges are required to view the audit log.</main>
       </>;
-    else if (parameters.get('page') === 'designer' || parameters.has('pipeline'))
+    else if (currentPage === 'designer')
       page = <Suspense fallback={<Loading label="Loading designer…" />}><Designer pipelineId={parameters.get('pipeline') ?? undefined} /></Suspense>;
-    else if (parameters.get('page') === 'pipelines') page = <>
+    else if (currentPage === 'pipelines') page = <>
       <PipelinesPage onOpenDesigner={openDesigner} />
       {openError && <Toaster><Toast key={`error:${openError}`} variant="destructive">{openError}</Toast></Toaster>}
       {opening && <Loading label="Loading designer…" />}
