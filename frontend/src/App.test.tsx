@@ -269,6 +269,8 @@ it('switches between the canvas and a read-only executable JSON view without los
   const editor = screen.getByLabelText('Test block editor');
   const canvasTab = screen.getByRole('tab', { name: 'Canvas' });
   const jsonTab = screen.getByRole('tab', { name: 'Pipeline JSON (read-only)' });
+  expect(canvasTab).toHaveClass('designer-view-tab-canvas');
+  expect(jsonTab).toHaveClass('designer-view-tab-json');
   expect(canvasTab).toHaveAttribute('aria-selected', 'true');
   expect(screen.queryByRole('tabpanel', { name: 'Pipeline JSON' })).not.toBeInTheDocument();
   expect(document.querySelector('#designer-json pre')).not.toBeInTheDocument();

@@ -402,9 +402,9 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         <section className="workspace">
           <Tabs className="designer-tabs" value={view} onValueChange={value => setView(value as 'canvas' | 'json')}>
             <div className="view-switch">
-              <TabsList aria-label="Designer view">
-                <TabsTrigger value="canvas" aria-label="Canvas"><Icon name="blocks" /></TabsTrigger>
-                <TabsTrigger value="json" aria-label="Pipeline JSON (read-only)"><Icon name="code" /></TabsTrigger>
+              <TabsList className="designer-view-tabs" aria-label="Designer view">
+                <TabsTrigger className="designer-view-tab designer-view-tab-canvas" value="canvas" aria-label="Canvas"><Icon name="blocks" /></TabsTrigger>
+                <TabsTrigger className="designer-view-tab designer-view-tab-json" value="json" aria-label="Pipeline JSON (read-only)"><Icon name="code" /></TabsTrigger>
               </TabsList>
               <span className="muted">{view === 'canvas' ? 'Canvas' : 'Pipeline JSON · read-only; contains environment values'}</span>
               <IconButton icon={propertiesOpen ? 'right' : 'left'} className="properties-toggle"
