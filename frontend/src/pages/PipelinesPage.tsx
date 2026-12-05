@@ -123,7 +123,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
     try {
       if (file.size > 1024 * 1024) throw new Error('JSON files must be 1 MiB or smaller.');
       const { parseImport } = await import('../pipeline/exchange');
-      const imported = await api.importPipeline(parseImport(await file.text(), file.name));
+      const imported = await api.importPipeline(await parseImport(await file.text(), file.name));
       if (onOpenDesigner) onOpenDesigner(imported.id);
       else window.location.assign(`/designer?pipeline=${encodeURIComponent(imported.id)}`);
     } catch (ex) { setError(ex instanceof Error ? ex.message : 'Could not import pipeline.'); }

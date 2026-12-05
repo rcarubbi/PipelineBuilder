@@ -1,7 +1,5 @@
-import * as Blockly from 'blockly/core';
-import { compileWorkspace, definitionToWorkspace } from '../blockly/workspace';
-import { upgradeDefinition } from './upgrade';
 import type { Column, DataProvider, Definition, PipelineDocument, PipelineTrigger, SavedPipeline, Step } from './types';
+import { upgradeDefinition } from './upgrade';
 
 const maxImportBytes = 1024 * 1024;
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -128,7 +126,9 @@ function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function definitionWorkspace(definition: Definition, previousWorkspace?: Record<string, unknown>): Record<string, unknown> {
+async function definitionWorkspace(definition: Definition, previousWorkspace?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const Blockly = await import('blockly/core');
+  const { compileWorkspace, definitionToWorkspace } = await import('../blockly/workspace');
   const workspace = new Blockly.Workspace();
   try {
     Blockly.serialization.workspaces.load(definitionToWorkspace(definition, previousWorkspace), workspace);
@@ -157,7 +157,7 @@ function referencedVariables(definition: Definition): string[] {
   return [...variables].sort();
 }
 
-export function parseImport(text: string, fileName: string): PipelineDocument {
+export async function parseImport(text: string, fileName: string): Promise<PipelineDocument> {
   if (new TextEncoder().encode(text).byteLength > maxImportBytes) throw new Error('JSON files must be 1 MiB or smaller.');
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new Error('The selected file is not valid JSON.'); }
@@ -170,8 +170,10 @@ export function parseImport(text: string, fileName: string): PipelineDocument {
     const storedDefinition = normalizeDefinition(source.definition);
     const definition = upgradeDefinition(storedDefinition);
     const workspace = storedDefinition.formatVersion === 1 || source.workspace === undefined
-      ? definitionWorkspace(definition, isRecord(source.workspace) ? source.workspace : undefined) : (() => {
+      ? await definitionWorkspace(definition, isRecord(source.workspace) ? source.workspace : undefined) : await (async () => {
       if (!isRecord(source.workspace)) throw new Error('Pipeline workspace must be a JSON object.');
+      const Blockly = await import('blockly/core');
+      const { compileWorkspace } = await import('../blockly/workspace');
       const candidate = new Blockly.Workspace();
       try {
         Blockly.serialization.workspaces.load(source.workspace, candidate);
@@ -190,13 +192,14 @@ export function parseImport(text: string, fileName: string): PipelineDocument {
   const definition = upgradeDefinition(normalizeDefinition(parsed));
   return {
     name: fileNameWithoutExtension(fileName), definition,
-    workspace: definitionWorkspace(definition),
+    workspace: await definitionWorkspace(definition),
     triggers: normalizeTriggers(parsed.triggers),
     environments: parsed.environments === undefined
       ? { default: Object.fromEntries(referencedVariables(definition).map(variable => [variable, ''])) }
       : normalizeEnvironments(parsed.environments),
   };
 }
+
 
 export function downloadPipeline(pipeline: SavedPipeline): string {
   const envelope = {

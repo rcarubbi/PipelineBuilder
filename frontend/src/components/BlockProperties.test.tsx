@@ -1,7 +1,39 @@
 import * as Blockly from 'blockly/core';
+import '../blockly/workspace';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { api } from '../pipeline/api';
 import { BlockProperties } from './BlockProperties';
+
+vi.mock('../pipeline/api', () => ({ api: { inputFiles: vi.fn() } }));
+
+beforeEach(() => {
+  vi.mocked(api.inputFiles).mockResolvedValue([
+    { id: 'input-1', name: 'customers.csv', pipelineId: null, size: 2048, createdAt: '2026-11-30T10:00:00Z', runId: null },
+  ]);
+});
+
+afterEach(() => vi.clearAllMocks());
+
+it('reloads uploaded inputs when the selected block changes', async () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const firstBlock = workspace.newBlock('pipeline_csv');
+    const secondBlock = workspace.newBlock('pipeline_csv');
+    const props = { inputSchema: [], onChange: vi.fn(), onDiscover: vi.fn() };
+    const { rerender } = render(<BlockProperties {...props} block={firstBlock} />);
+
+    expect(await screen.findByRole('option', { name: /customers\.csv/ })).toBeInTheDocument();
+    expect(api.inputFiles).toHaveBeenCalledOnce();
+
+    rerender(<BlockProperties key={secondBlock.id} {...props} block={secondBlock} />);
+
+    expect(await screen.findByRole('option', { name: /customers\.csv/ })).toBeInTheDocument();
+    expect(api.inputFiles).toHaveBeenCalledTimes(2);
+  } finally {
+    workspace.dispose();
+  }
+});
 
 it('shows the server input path watched by a file trigger', () => {
   const workspace = new Blockly.Workspace();

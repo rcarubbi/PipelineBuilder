@@ -35,7 +35,7 @@ it('exports and restores the saved document without installation-specific fields
   expect(exported).not.toHaveProperty('id');
   expect(exported).not.toHaveProperty('revision');
   expect(click).toHaveBeenCalledOnce();
-  expect(parseImport(await blob.text(), 'Customers.json')).toEqual(saved.document);
+  expect(await parseImport(await blob.text(), 'Customers.json')).toEqual(saved.document);
 });
 
 it('exports Blockly variable assignments and their values', async () => {
@@ -61,7 +61,7 @@ it('exports Blockly variable assignments and their values', async () => {
   expect(exported.pipeline.definition.variables).toEqual([
     { name: 'filename', value: { kind: 'literal', id: value.id, value: 'customers.csv' } },
   ]);
-  expect(parseImport(text, 'pipeline.json').definition.variables).toEqual(exported.pipeline.definition.variables);
+  expect((await parseImport(text, 'pipeline.json')).definition.variables).toEqual(exported.pipeline.definition.variables);
 });
 
 it('exports environment definitions created with Blockly environment blocks', async () => {
@@ -83,10 +83,10 @@ it('exports environment definitions created with Blockly environment blocks', as
 
   const text = await (createObjectURL.mock.calls[0][0] as Blob).text();
   expect(JSON.parse(text).pipeline.environments).toEqual({ test: { INPUT_FILE: 'test.csv' } });
-  expect(parseImport(text, 'pipeline.json').environments).toEqual({ test: { INPUT_FILE: 'test.csv' } });
+  expect((await parseImport(text, 'pipeline.json')).environments).toEqual({ test: { INPUT_FILE: 'test.csv' } });
 });
 
-it('imports an exported pipeline with an API input', () => {
+it('imports an exported pipeline with an API input', async () => {
   const workspace = new Blockly.Workspace();
   const input = workspace.newBlock('pipeline_read');
   const provider = workspace.newBlock('provider_api');
@@ -108,12 +108,12 @@ it('imports an exported pipeline with an API input', () => {
   };
   workspace.dispose();
 
-  const imported = parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document }), 'api.json');
+  const imported = await parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document }), 'api.json');
   expect(imported.definition).toEqual(upgradeDefinition(document.definition));
   expect(imported.name).toBe(document.name);
 });
 
-it('round-trips an exported PostgreSQL pipeline with secret and variable references', () => {
+it('round-trips an exported PostgreSQL pipeline with secret and variable references', async () => {
   const definition = { formatVersion: 1 as const, variables: [], steps: [
     { type: 'postgresInput' as const, id: 'postgres', host: '${env.PG_HOST}', port: '5432', database: 'customers', username: 'reader',
       password: '${secret.PG_PASSWORD}', sslMode: 'Require', query: 'SELECT id FROM customers', schema: [
@@ -124,12 +124,12 @@ it('round-trips an exported PostgreSQL pipeline with secret and variable referen
   const document = { name: 'PostgreSQL import', definition, workspace: definitionToWorkspace(definition), environments: { dev: { PG_HOST: 'db.example' } } };
   const envelope = { format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document };
 
-  const imported = parseImport(JSON.stringify(envelope), 'postgres.json');
+  const imported = await parseImport(JSON.stringify(envelope), 'postgres.json');
   expect(imported.definition).toEqual(upgradeDefinition(definition));
   expect(imported.environments).toEqual(document.environments);
 });
 
-it('rebuilds Blockly and default variables from a definition-only file', () => {
+it('rebuilds Blockly and default variables from a definition-only file', async () => {
   const definition = structuredClone(saved.document.definition);
   const read = definition.steps[0];
   if (read.type === 'read' && read.provider.providerType === 'csv') {
@@ -138,7 +138,7 @@ it('rebuilds Blockly and default variables from a definition-only file', () => {
     read.provider.schema = read.provider.schema.map(({ name, type }) => ({ name, type } as typeof read.provider.schema[number]));
   }
 
-  const imported = parseImport(JSON.stringify(definition), 'customers-template.json');
+  const imported = await parseImport(JSON.stringify(definition), 'customers-template.json');
   const workspace = new Blockly.Workspace();
   try {
     Blockly.serialization.workspaces.load(imported.workspace, workspace);
@@ -148,9 +148,9 @@ it('rebuilds Blockly and default variables from a definition-only file', () => {
   } finally { workspace.dispose(); }
 });
 
-it('preserves environments attached to a bare definition import', () => {
+it('preserves environments attached to a bare definition import', async () => {
   const definition = structuredClone(saved.document.definition);
-  const imported = parseImport(JSON.stringify({
+  const imported = await parseImport(JSON.stringify({
     ...definition,
     environments: { development: { name: '' } },
   }), 'join-example.json');
@@ -158,14 +158,14 @@ it('preserves environments attached to a bare definition import', () => {
   expect(imported.environments).toEqual({ development: { name: '' } });
 });
 
-it('rejects malformed environment values on a bare definition import', () => {
+it('rejects malformed environment values on a bare definition import', async () => {
   const definition = structuredClone(saved.document.definition);
 
-  expect(() => parseImport(JSON.stringify({ ...definition, environments: { development: { name: 7 } } }), 'invalid.json'))
-    .toThrow('Each environment must contain named variables with text values.');
+  await expect(parseImport(JSON.stringify({ ...definition, environments: { development: { name: 7 } } }), 'invalid.json'))
+    .rejects.toThrow('Each environment must contain named variables with text values.');
 });
 
-it('rejects an exported workspace that disagrees with its executable definition', () => {
+it('rejects an exported workspace that disagrees with its executable definition', async () => {
   const workspace = new Blockly.Workspace();
   Blockly.serialization.workspaces.load(saved.document.workspace, workspace);
   workspace.getBlockById('csv-provider')!.getInputTargetBlock('PATH')!.setFieldValue('different.csv', 'VALUE');
@@ -174,10 +174,10 @@ it('rejects an exported workspace that disagrees with its executable definition'
   } };
   workspace.dispose();
 
-  expect(() => parseImport(JSON.stringify(mismatched), 'Customers.json')).toThrow('does not match');
+  await expect(parseImport(JSON.stringify(mismatched), 'Customers.json')).rejects.toThrow('does not match');
 });
 
-it('imports backend exports with null optional fields omitted from Blockly data', () => {
+it('imports backend exports with null optional fields omitted from Blockly data', async () => {
   const document = structuredClone(saved.document);
   const definition = document.definition as unknown as Record<string, any>;
   const read = definition.steps[0];
@@ -191,10 +191,10 @@ it('imports backend exports with null optional fields omitted from Blockly data'
   filter.criteria.valueExpression = null;
   filter.criteria.operatorVariable = null;
 
-  expect(parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: { ...document, definition } }), 'Customers.json').name).toBe('Customers');
+  expect((await parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: { ...document, definition } }), 'Customers.json')).name).toBe('Customers');
 });
 
-it('rejects unsupported formats and files larger than one mebibyte', () => {
-  expect(() => parseImport('{"format":"other"}', 'pipeline.json')).toThrow('Unsupported');
-  expect(() => parseImport(' '.repeat(1024 * 1024 + 1), 'large.json')).toThrow('1 MiB');
+it('rejects unsupported formats and files larger than one mebibyte', async () => {
+  await expect(parseImport('{"format":"other"}', 'pipeline.json')).rejects.toThrow('Unsupported');
+  await expect(parseImport(' '.repeat(1024 * 1024 + 1), 'large.json')).rejects.toThrow('1 MiB');
 });

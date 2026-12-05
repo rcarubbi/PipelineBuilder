@@ -131,7 +131,9 @@ it('upgrades a saved version 1 definition when saved from the migrated canvas', 
   const user = userEvent.setup();
   render(<App pipelineId={legacyPipeline.id} initialPipeline={legacyPipeline} />);
 
-  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const save = await screen.findByRole('button', { name: 'Save' });
+  await waitFor(() => expect(save).toBeEnabled());
+  await user.click(save);
 
   await waitFor(() => expect(api.save).toHaveBeenCalledOnce());
   const updated = vi.mocked(api.save).mock.calls[0][2];
@@ -188,15 +190,22 @@ it('checks the selected environment without saving the pipeline', async () => {
   expect(await screen.findByText('Configuration is valid for “test”. Input availability is checked when the run starts.')).toBeInTheDocument();
 });
 
-it('confirms leaving the designer when the name has unsaved changes', async () => {
+it('protects unsaved edits and allows navigation after saving', async () => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value(this: HTMLDialogElement) { this.setAttribute('open', ''); } });
   const user = userEvent.setup();
   render(<App pipelineId="pipeline-1" />);
-  const name = await screen.findByLabelText('Pipeline name');
+  await screen.findByText('Revision 4 · saved');
+  const name = screen.getByLabelText('Pipeline name');
   await user.type(name, ' changed');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   await user.click(screen.getByRole('link', { name: 'Back to pipelines' }));
   expect(screen.getByRole('dialog', { name: 'Leave designer?' })).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText('Revision 5 · saved');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+  expect(fireEvent.click(screen.getByRole('link', { name: 'Back to pipelines' }))).toBe(true);
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
 });
@@ -256,11 +265,13 @@ it('requires designer changes to be saved before export', async () => {
 it('switches between the canvas and a read-only executable JSON view without losing the canvas', async () => {
   const user = userEvent.setup();
   render(<App pipelineId="pipeline-1" />);
-  await screen.findByLabelText('Pipeline name');
+  await screen.findByText('Revision 4 · saved');
+  const editor = screen.getByLabelText('Test block editor');
   const canvasTab = screen.getByRole('tab', { name: 'Canvas' });
   const jsonTab = screen.getByRole('tab', { name: 'Pipeline JSON (read-only)' });
   expect(canvasTab).toHaveAttribute('aria-selected', 'true');
   expect(screen.queryByRole('tabpanel', { name: 'Pipeline JSON' })).not.toBeInTheDocument();
+  expect(document.querySelector('#designer-json pre')).not.toBeInTheDocument();
   expect(screen.queryByText('Pipeline JSON', { selector: 'summary' })).not.toBeInTheDocument();
 
   await user.click(jsonTab);
@@ -268,7 +279,11 @@ it('switches between the canvas and a read-only executable JSON view without los
   expect(jsonTab).toHaveAttribute('aria-selected', 'true');
   expect(document.getElementById('designer-canvas')).toHaveAttribute('hidden');
   const json = within(screen.getByRole('tabpanel', { name: 'Pipeline JSON (read-only)' }));
-  const view = document.querySelector('#designer-json pre')!;
+  const view = await waitFor(() => {
+    const preview = document.querySelector('#designer-json pre');
+    expect(preview).toBeInTheDocument();
+    return preview!;
+  });
   expect(view.textContent).toContain('"formatVersion": 2');
   expect(JSON.parse(view.textContent!)).toEqual({ ...saved.document.definition, environments: saved.document.environments });
   expect(view.querySelectorAll('.json-token-property').length).toBeGreaterThan(0);
@@ -277,7 +292,7 @@ it('switches between the canvas and a read-only executable JSON view without los
   await user.click(canvasTab);
 
   expect(screen.getByRole('tabpanel', { name: 'Canvas' })).toBeVisible();
-  expect(screen.getByLabelText('Test block editor')).toBeInTheDocument();
+  expect(screen.getByLabelText('Test block editor')).toBe(editor);
 });
 
 it('restores saved environment values as Blockly blocks without an external editor', async () => {

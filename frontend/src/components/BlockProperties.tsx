@@ -2,7 +2,6 @@ import type * as Blockly from 'blockly/core';
 import { ColumnEditor } from './ColumnEditor';
 import { ColumnFields } from './ColumnFields';
 import { IconButton } from './Icon';
-import { getBlockData } from '../blockly/workspace';
 import type { AggregateOperation, Aggregation, Column, Mapping } from '../pipeline/types';
 import { VariableModeField } from './VariableModeField';
 import { Input } from './ui/input';
@@ -11,6 +10,20 @@ import { Textarea } from './ui/textarea';
 import { SwitchField } from './ui/switch-field';
 import { useEffect, useState } from 'react';
 import { api } from '../pipeline/api';
+
+function getBlockData(block: Blockly.Block): {
+  schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
+  hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
+  groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; columns?: Mapping[];
+  key?: string; lookupKey?: string; onMissing?: 'Fail' | 'Keep' | 'Skip'; delimiter?: string;
+  rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
+  joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
+  managedInputPath?: string; managedInputName?: string; managedInputId?: string;
+} {
+  const data = block.data ? JSON.parse(block.data) : {};
+  if (!data || typeof data !== 'object') throw new Error('Invalid block configuration.');
+  return data;
+}
 
 interface Props { block: Blockly.Block; inputSchema: Column[]; pipelineId?: string; onChange: () => void; onDiscover: () => void }
 type BlockDataChanges = {

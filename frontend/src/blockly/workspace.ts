@@ -7,6 +7,8 @@ export { upgradeDefinition } from '../pipeline/upgrade';
 
 // Blockly's locale types include a synthetic default export; the ESM locale contains named strings.
 Blockly.setLocale(Object.fromEntries(Object.entries(En).filter((entry): entry is [string, string] => typeof entry[1] === 'string')));
+export const saveWorkspace = (workspace: Blockly.Workspace) =>
+  Blockly.serialization.workspaces.save(workspace) as Record<string, unknown>;
 let scheduleOptions: [string, string][] = [['Select schedule', '']];
 let pipelineOptions: { id: string; name: string; environments: string[] }[] = [];
 const currentOption = (options: [string, string][], value: string | null): [string, string][] => {
