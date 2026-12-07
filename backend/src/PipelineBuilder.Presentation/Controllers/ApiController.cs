@@ -15,6 +15,11 @@ public abstract class ApiController : ControllerBase
     protected ActionResult<TResponse> Respond<TOutput, TResponse>(ErrorOr<TOutput> result, Func<TOutput, TResponse> map)
     {
         if (!result.IsError) return Ok(map(result.Value));
+        return RespondError(result);
+    }
+
+    protected ActionResult RespondError<TOutput>(ErrorOr<TOutput> result)
+    {
         var first = result.FirstError;
         var status = first.Type switch
         {

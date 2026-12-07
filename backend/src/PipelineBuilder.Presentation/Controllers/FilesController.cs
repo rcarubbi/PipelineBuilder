@@ -1,58 +1,77 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.UseCases.Files;
 
 namespace PipelineBuilder.Presentation.Controllers;
 
-[ApiController]
-[Route("api/v{version:apiVersion}/files")]
-public sealed class FilesController(IManagedFileCatalog files) : ControllerBase
+[Route(ApiRoutes.Files)]
+public sealed class FilesController : ApiController
 {
     private const long MaxUploadBytes = 25 * 1024 * 1024;
+    private const string SharedFolder = "shared";
+    private const string DownloadContentType = "application/octet-stream";
+
     [HttpGet("inputs")]
-    [Authorize(Policy = "PipelineRead")]
-    public async Task<ActionResult<ManagedInputRecord[]>> Inputs(CancellationToken ct) => Ok(await files.ListInputs(ct));
+    [Authorize(Policy = AuthorizationPolicies.PipelineRead)]
+    public async Task<ActionResult<ManagedInputRecord[]>> Inputs(
+        [FromServices] IUseCase<ListManagedInputsInput, ListManagedInputsOutput> list, CancellationToken ct) =>
+        Respond(await list.Handle(new(), ct), output => output.Files);
 
     [HttpPost("inputs")]
-    [Authorize(Policy = "PipelineRead")]
+    [Authorize(Policy = AuthorizationPolicies.PipelineRead)]
     [RequestSizeLimit(MaxUploadBytes + 1024 * 1024)]
-    public async Task<IActionResult> Upload(IFormFile? file, [FromForm] string? folder, CancellationToken ct)
+    public async Task<IActionResult> Upload(IFormFile? file, [FromForm] string? folder,
+        [FromServices] IUseCase<UploadManagedInputInput, UploadManagedInputOutput> upload, CancellationToken ct)
     {
         if (file is null || file.Length is <= 0 or > MaxUploadBytes)
             return BadRequest(new { title = "Choose a file smaller than 25 MiB." });
         var name = Path.GetFileName(file.FileName);
-        if (string.IsNullOrWhiteSpace(name))
-            return BadRequest(new { title = "Choose a file." });
+        if (string.IsNullOrWhiteSpace(name)) return BadRequest(new { title = "Choose a file." });
         Guid? pipelineId = null;
-        if (string.IsNullOrEmpty(folder) || folder == "shared") pipelineId = null;
-        else if (Guid.TryParse(folder, out var parsedPipelineId)) pipelineId = parsedPipelineId;
-        else return BadRequest(new { title = "Choose a valid folder." });
+        if (!string.IsNullOrEmpty(folder) && folder != SharedFolder)
+        {
+            if (!Guid.TryParse(folder, out var parsedPipelineId)) return BadRequest(new { title = "Choose a valid folder." });
+            pipelineId = parsedPipelineId;
+        }
         try
         {
             await using var content = file.OpenReadStream();
-            return Ok(await files.Upload(content, name, pipelineId, ct));
+            var result = await upload.Handle(new(content, name, pipelineId), ct);
+            return result.IsError ? RespondError(result) : Ok(result.Value.File);
         }
         catch (KeyNotFoundException) { return NotFound(new { title = "Pipeline not found." }); }
     }
 
     [HttpDelete("inputs/{id:guid}")]
-    [Authorize(Policy = "PipelineRead")]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken ct) =>
-        await files.Delete(id, ct) ? NoContent() : NotFound();
+    [Authorize(Policy = AuthorizationPolicies.PipelineRead)]
+    public async Task<IActionResult> Delete(Guid id,
+        [FromServices] IUseCase<DeleteManagedInputInput, DeleteManagedInputOutput> delete, CancellationToken ct)
+    {
+        var result = await delete.Handle(new(id), ct);
+        if (result.IsError) return RespondError(result);
+        return result.Value.Deleted ? NoContent() : NotFound();
+    }
 
     [HttpGet("inputs/{id:guid}/download")]
-    [Authorize(Policy = "PipelineRead")]
-    public async Task<IActionResult> DownloadInput(Guid id, CancellationToken ct)
+    [Authorize(Policy = AuthorizationPolicies.PipelineRead)]
+    public async Task<ActionResult<object>> DownloadInput(Guid id,
+        [FromServices] IUseCase<GetManagedInputInput, GetManagedInputOutput> get, CancellationToken ct)
     {
-        var file = await files.GetInput(id, ct);
-        return file is null ? NotFound() : PhysicalFile(file.Path, "application/octet-stream", file.FileName);
+        var result = await get.Handle(new(id), ct);
+        if (result.IsError) return RespondError(result);
+        var file = result.Value.File;
+        return file is null ? NotFound() : PhysicalFile(file.Path, DownloadContentType, file.FileName);
     }
 
     [HttpGet("outputs/{runId:guid}/{fileName}")]
-    [Authorize(Policy = "PipelineRead")]
-    public async Task<IActionResult> DownloadOutput(Guid runId, string fileName, CancellationToken ct)
+    [Authorize(Policy = AuthorizationPolicies.PipelineRead)]
+    public async Task<ActionResult<object>> DownloadOutput(Guid runId, string fileName,
+        [FromServices] IUseCase<GetManagedOutputInput, GetManagedOutputOutput> get, CancellationToken ct)
     {
-        var file = await files.GetOutput(runId, fileName, ct);
-        return file is null ? NotFound() : PhysicalFile(file.Path, "application/octet-stream", file.FileName);
+        var result = await get.Handle(new(runId, fileName), ct);
+        if (result.IsError) return RespondError(result);
+        var file = result.Value.File;
+        return file is null ? NotFound() : PhysicalFile(file.Path, DownloadContentType, file.FileName);
     }
 }

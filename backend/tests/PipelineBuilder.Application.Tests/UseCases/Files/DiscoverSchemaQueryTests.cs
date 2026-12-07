@@ -24,7 +24,7 @@ public sealed class DiscoverSchemaQueryTests
         var input = new PostgresInputRecord("postgres", "db.example", "5432", "customers", "reader", "${secret.PG_PASSWORD}",
             "Require", "SELECT id FROM customers", []);
         var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64) };
-        _files.Setup(files => files.DiscoverPostgres(It.Is<PostgresInputStep>(step => step.Host == input.Host && step.Query == input.Query), _ct))
+        _files.Setup(files => files.DiscoverPostgres(It.Is<SqlInputStep>(step => step.Host == input.Host && step.Query == input.Query), _ct))
             .ReturnsAsync(schema);
 
         var result = await _sut.Handle(new("", ",", true, "postgres", Postgres: input), _ct);
@@ -32,7 +32,7 @@ public sealed class DiscoverSchemaQueryTests
         result.IsError.ShouldBeFalse();
         result.Value.Schema.ShouldBe(schema);
         result.Value.SampleLimit.ShouldBe(100);
-        _files.Verify(files => files.DiscoverPostgres(It.IsAny<PostgresInputStep>(), _ct), Times.Once);
+        _files.Verify(files => files.DiscoverPostgres(It.IsAny<SqlInputStep>(), _ct), Times.Once);
     }
 
     [TestMethod]

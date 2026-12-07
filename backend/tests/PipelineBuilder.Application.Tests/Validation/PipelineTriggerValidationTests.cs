@@ -90,4 +90,15 @@ public sealed class PipelineTriggerValidationTests
         PipelineTriggerValidation.Normalize(Document(
             new PipelineCompletionTriggerRecord("c", "not-a-guid", "Any", "Success", ["dev"]))).IsError.ShouldBeTrue();
     }
+
+    [TestMethod]
+    public void Normalize_When_MessageProviderPortUsesVariable_Then_AcceptsTrigger()
+    {
+        var provider = new RabbitMqProviderRecord("provider", "broker", "${RABBIT_PORT}", "pipeline", "${secret.PASSWORD}",
+            "/", "control", "", "", []);
+
+        var result = PipelineTriggerValidation.Normalize(Document(new RabbitMqStartTriggerRecord("start", provider, ["dev"])));
+
+        result.IsError.ShouldBeFalse();
+    }
 }

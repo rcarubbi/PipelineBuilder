@@ -28,7 +28,6 @@ public sealed partial class TriggerScheduledRunsCommand(IScheduleQueries schedul
             if (link.AttachedAt >= occurrence.Value) continue;
             var pipeline = await queries.GetPipeline(link.PipelineId, ct);
             if (pipeline is null) continue;
-            // Overlap is per environment: the dev and test runs of one trigger must not block each other.
             if (await queries.HasActiveRun(pipeline.Id, link.Environment, ct))
             {
                 Log.Skipped(logger, pipeline.Id, link.Environment, schedule.Alias);
@@ -36,8 +35,9 @@ public sealed partial class TriggerScheduledRunsCommand(IScheduleQueries schedul
                 continue;
             }
             var run = await admission.QueueScheduled(pipeline, link.Environment, schedule.Alias, ct);
-            if (run.IsError && run.FirstError.Code == "Run.AlreadyActive")
+            if (run.IsError && run.FirstError.Code == RunErrorCodes.AlreadyActive)
             {
+                Log.Skipped(logger, pipeline.Id, link.Environment, schedule.Alias);
                 skipped++;
                 continue;
             }

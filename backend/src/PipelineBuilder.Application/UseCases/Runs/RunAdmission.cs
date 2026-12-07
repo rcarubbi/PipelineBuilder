@@ -10,7 +10,7 @@ public sealed class RunAdmission(IPipelineRepository repository)
         Queue(pipeline, environment, RunTriggers.Manual, actor, ct);
 
     public Task<ErrorOr<RunRecord>> QueueScheduled(SavedPipelineRecord pipeline, string environment, string scheduleAlias, CancellationToken ct) =>
-        Queue(pipeline, environment, RunTriggers.Scheduled(scheduleAlias), "Scheduler", ct);
+        Queue(pipeline, environment, RunTriggers.Scheduled(scheduleAlias), "Scheduler", ct, RunOverlapPolicy.SkipIfActive);
 
     public Task<ErrorOr<RunRecord>> QueueFileChange(SavedPipelineRecord pipeline, string environment, FileTriggerRecord trigger,
         string eventIdentity, CancellationToken ct) =>
@@ -29,14 +29,15 @@ public sealed class RunAdmission(IPipelineRepository repository)
         return await Enqueue(pipeline, snapshot.Value, "Pipeline completion", ct, sourceRunId);
     }
 
-    private async Task<ErrorOr<RunRecord>> Queue(SavedPipelineRecord pipeline, string environment, string trigger, string? actor, CancellationToken ct)
+    private async Task<ErrorOr<RunRecord>> Queue(SavedPipelineRecord pipeline, string environment, string trigger, string? actor,
+        CancellationToken ct, RunOverlapPolicy overlapPolicy = RunOverlapPolicy.Allow)
     {
         var snapshot = RunSnapshotFactory.Create(pipeline, environment, trigger);
         if (snapshot.IsError) return snapshot.Errors;
-        return await Enqueue(pipeline, snapshot.Value, actor, ct);
+        return await Enqueue(pipeline, snapshot.Value, actor, ct, overlapPolicy: overlapPolicy);
     }
 
     private Task<ErrorOr<RunRecord>> Enqueue(SavedPipelineRecord pipeline, RunSnapshotRecord snapshot, string? actor,
-        CancellationToken ct, Guid? parentRunId = null) =>
-        repository.Enqueue(pipeline.Id, pipeline.Revision, snapshot with { TriggeredBy = actor }, ct, parentRunId);
+        CancellationToken ct, Guid? parentRunId = null, RunOverlapPolicy overlapPolicy = RunOverlapPolicy.Allow) =>
+        repository.Enqueue(pipeline.Id, pipeline.Revision, snapshot with { TriggeredBy = actor }, ct, parentRunId, overlapPolicy);
 }

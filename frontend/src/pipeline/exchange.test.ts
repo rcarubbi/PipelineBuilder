@@ -129,6 +129,26 @@ it('round-trips an exported PostgreSQL pipeline with secret and variable referen
   expect(imported.environments).toEqual(document.environments);
 });
 
+it('round-trips a RabbitMQ provider in an exported pipeline', async () => {
+  const definition = { formatVersion: 2 as const, variables: [], steps: [
+    { type: 'read' as const, id: 'read', provider: { providerType: 'rabbitmq' as const, id: 'source', host: 'broker', port: '5672',
+      username: 'pipeline', password: '${secret.PASSWORD}', virtualHost: '/', queue: 'orders', exchange: '', routingKey: '',
+      schema: [{ name: 'id', type: 'int64' as const, nullable: false, precision: 18, scale: 2 }], acknowledgmentMode: 'OnReceipt' as const } },
+    { type: 'write' as const, id: 'write', provider: { providerType: 'csv' as const, id: 'destination', path: 'output.csv',
+      schema: [], delimiter: ',', hasHeader: true } },
+  ] };
+  const document = { name: 'RabbitMQ pipeline', definition, workspace: definitionToWorkspace(definition), environments: { test: {} } };
+
+  const imported = await parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document }), 'rabbit.json');
+
+  const read = imported.definition.steps[0];
+  expect(read.type).toBe('read');
+  if (read.type === 'read') expect(read.provider).toMatchObject({
+    providerType: 'rabbitmq', id: 'source', host: 'broker', queue: 'orders', password: '${secret.PASSWORD}',
+    schema: [{ name: 'id', type: 'int64' }],
+  });
+});
+
 it('rebuilds Blockly and default variables from a definition-only file', async () => {
   const definition = structuredClone(saved.document.definition);
   const read = definition.steps[0];

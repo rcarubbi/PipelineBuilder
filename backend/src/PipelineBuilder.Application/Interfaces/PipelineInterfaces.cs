@@ -9,21 +9,25 @@ public interface IPipelineRepository
     Task LockTriggerGraph(CancellationToken ct);
     Task<ErrorOr<SavedPipelineRecord>> Save(Guid id, int expectedRevision, DocumentRecord document, CancellationToken ct);
     Task<ErrorOr<bool>> Delete(Guid id, int expectedRevision, CancellationToken ct);
-    Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct, Guid? parentRunId = null);
+    Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct,
+        Guid? parentRunId = null, RunOverlapPolicy overlapPolicy = RunOverlapPolicy.Allow);
     Task<ErrorOr<RunRecord>> Retry(Guid runId, string? triggeredBy, CancellationToken ct);
     Task<RunRecord> RecordRejected(Guid pipelineId, int revision, string environment, string trigger, string error, CancellationToken ct);
     Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct, int regularCapacity = int.MaxValue, int longRunningCapacity = int.MaxValue);
-    Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct);
+    Task<bool> Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct);
     Task RecordStepLog(Guid runId, StepExecutionLogRecord record, CancellationToken ct);
-    Task<bool> IsCancellationRequested(Guid id, CancellationToken ct);
+    Task<bool> IsExecutionAbortRequested(Guid id, CancellationToken ct);
     Task<bool> IsStopRequested(Guid id, CancellationToken ct);
+    Task<bool> RequestInterruption(Guid id, string reason, CancellationToken ct);
     Task LockRun(Guid id, CancellationToken ct);
-    Task<(string Status, string StopState)?> GetRunState(Guid id, CancellationToken ct);
+    Task<RunExecutionState?> GetRunState(Guid id, CancellationToken ct);
     Task<bool> Cancel(Guid id, CancellationToken ct);
     Task<bool> Stop(Guid id, CancellationToken ct);
 }
 
 public sealed record ClaimedRunRecord(Guid Id, Guid PipelineId, int Revision, RunSnapshotRecord Snapshot);
+public enum RunOverlapPolicy { Allow, SkipIfActive }
+public sealed record RunExecutionState(string Status, string StopState, bool InterruptionRequested, string? Error);
 
 public interface IDesignerQueries
 {
@@ -46,8 +50,8 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverParquet(string path, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverExcel(string path, string sheet, bool hasHeader, CancellationToken ct);
-    Task<ApiSchemaDiscoveryRecord> DiscoverApi(ApiInputStep api, CancellationToken ct);
-    Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct);
+    Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpInputStep api, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverPostgres(SqlInputStep postgres, CancellationToken ct);
     Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
@@ -80,7 +84,7 @@ public interface IRunFailureAlerts
 /// <summary>Keeps a run's Stop subscription alive while it executes.</summary>
 public interface IRunStopSubscriptions
 {
-    Task Open(Guid runId, Guid pipelineId, string environment, CancellationToken ct);
+    Task Open(ClaimedRunRecord run, CancellationToken ct);
     Task Close(Guid runId);
 }
 

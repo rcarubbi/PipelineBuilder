@@ -60,7 +60,8 @@ export function RunDetailsPage({ runId }: { runId: string }) {
       await api.cancel(runId);
       setRun(await api.getRun(runId));
     } catch (ex) {
-      setError(ex instanceof Error ? ex.message : 'Could not cancel this execution.');
+      try { setRun(await api.getRun(runId)); } catch { /* Preserve the original cancellation conflict. */ }
+      setError(ex instanceof Error ? ex.message : 'Could not cancel this queued run.');
     } finally {
       setBusy(false);
     }
@@ -115,6 +116,7 @@ export function RunDetailsPage({ runId }: { runId: string }) {
         {(run.status === 'Failed' || run.status === 'Interrupted') &&
           <Alert role="alert" variant="destructive">{run.error || 'No failure reason was recorded.'}{run.blockId &&
             <> <span>Failing step: {failedStep || <code>{run.blockId}</code>}</span></>}</Alert>}
+        {run.status === 'Running' && run.error && <Alert role="status">Execution interruption requested: {run.error}</Alert>}
         {run.stepLogs && run.stepLogs.length > 0 && <section className="run-step-logs" aria-label="Step execution log">
           <h3>Step execution</h3>
           <ol>{run.stepLogs.map(step => <li key={step.stepId} className={`step-log status-${step.status.toLowerCase()}`}>
@@ -128,9 +130,9 @@ export function RunDetailsPage({ runId }: { runId: string }) {
         {(run.status === 'Failed' || run.status === 'Interrupted') &&
           <Button disabled={busy} onClick={() => void retry()}>{busy ? 'Queueing retry…' : 'Retry from beginning'}</Button>}
         {retryId && <p role="status">Retry queued: <a href={`/run/${encodeURIComponent(retryId)}`}><code>{retryId}</code></a></p>}
-        {run.status === 'Queued' && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
-        {run.status === 'Running' && <Button variant="destructive" disabled={busy || run.stopState === 'Requested'}
-          onClick={() => void stop()}>{busy ? 'Stopping…' : run.stopState === 'Requested' ? 'Stop requested' : 'Stop execution'}</Button>}
+        {run.status === 'Queued' && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel queued run'}</Button>}
+        {run.status === 'Running' && <Button variant="destructive" disabled={busy || run.stopState === 'Requested' || !!run.error}
+          onClick={() => void stop()}>{busy ? 'Stopping…' : run.stopState === 'Requested' ? 'Stop requested' : run.error ? 'Interruption requested' : 'Stop execution'}</Button>}
         {outputs.length > 0 && <section className="run-output-files" aria-label="Output files">
           <h3>Output files</h3>
           {outputs.map(file => <p key={file.fileName}><a href={`/api/v1/files/outputs/${run.id}/${encodeURIComponent(file.fileName)}`} download>{file.fileName}</a> · {formatBytes(file.size)}</p>)}

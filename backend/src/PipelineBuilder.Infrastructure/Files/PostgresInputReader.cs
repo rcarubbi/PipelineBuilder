@@ -17,7 +17,7 @@ internal static class PostgresInputReader
     private const int CommandTimeoutSeconds = 60;
     private const int DiscoverySampleRows = 100;
 
-    public static async Task<ColumnRecord[]> Discover(PostgresInputStep postgres, ResiliencePipeline resilience, CancellationToken ct)
+    public static async Task<ColumnRecord[]> Discover(SqlInputStep postgres, ResiliencePipeline resilience, CancellationToken ct)
     {
         try
         {
@@ -31,7 +31,7 @@ internal static class PostgresInputReader
         }
     }
 
-    private static async ValueTask<ColumnRecord[]> DiscoverOnce(PostgresInputStep postgres, CancellationToken ct)
+    private static async ValueTask<ColumnRecord[]> DiscoverOnce(SqlInputStep postgres, CancellationToken ct)
     {
         await using var connection = CreateConnection(postgres);
         await connection.OpenAsync(ct);
@@ -57,7 +57,7 @@ internal static class PostgresInputReader
             hasNull[index] || samples == 0 && nullable[index])).ToArray();
     }
 
-    public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PostgresInputStep postgres, ResiliencePipeline resilience,
+    public static async IAsyncEnumerable<Dictionary<string, object?>> Read(SqlInputStep postgres, ResiliencePipeline resilience,
         [EnumeratorCancellation] CancellationToken ct, Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         await PostgresConnection.ValidateHost(postgres.Host, postgres.Id, ct);
@@ -101,7 +101,7 @@ internal static class PostgresInputReader
         }
     }
 
-    private static async ValueTask<PostgresSession> OpenSession(PostgresInputStep postgres, CancellationToken ct)
+    private static async ValueTask<PostgresSession> OpenSession(SqlInputStep postgres, CancellationToken ct)
     {
         var connection = CreateConnection(postgres);
         NpgsqlTransaction? transaction = null;
@@ -137,7 +137,7 @@ internal static class PostgresInputReader
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static NpgsqlCommand CreateCommand(PostgresInputStep postgres, NpgsqlConnection connection, NpgsqlTransaction transaction) =>
+    private static NpgsqlCommand CreateCommand(SqlInputStep postgres, NpgsqlConnection connection, NpgsqlTransaction transaction) =>
         new(postgres.Query, connection, transaction) { CommandTimeout = CommandTimeoutSeconds };
 
     private sealed class PostgresSession(NpgsqlConnection connection, NpgsqlTransaction transaction,
@@ -161,7 +161,7 @@ internal static class PostgresInputReader
         }
     }
 
-    private static NpgsqlConnection CreateConnection(PostgresInputStep postgres) =>
+    private static NpgsqlConnection CreateConnection(SqlInputStep postgres) =>
         PostgresConnection.Create(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username, postgres.Password, postgres.SslMode);
 
     private static ColumnRecord MapColumn(string name, string dataType, DbColumn column, bool nullable)

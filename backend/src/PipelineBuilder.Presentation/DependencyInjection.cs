@@ -59,7 +59,7 @@ public static class DependencyInjection
                 Version = "v1"
             });
             var jwtMode = string.Equals(configuration["Authentication:Mode"], "Jwt", StringComparison.OrdinalIgnoreCase);
-            options.AddSecurityDefinition(jwtMode ? "Bearer" : "Basic", new OpenApiSecurityScheme
+            options.AddSecurityDefinition(jwtMode ? AuthenticationSchemes.Bearer : AuthenticationSchemes.Basic, new OpenApiSecurityScheme
             {
                 Name = null,
                 Type = SecuritySchemeType.Http,
@@ -68,7 +68,7 @@ public static class DependencyInjection
                     ? "Enter a bearer access token."
                     : "Enter your local account email as username and password."
             });
-            var schemeId = jwtMode ? "Bearer" : "Basic";
+            var schemeId = jwtMode ? AuthenticationSchemes.Bearer : AuthenticationSchemes.Basic;
             options.AddSecurityRequirement(document =>
                 new OpenApiSecurityRequirement { [new OpenApiSecuritySchemeReference(schemeId, document)] = [] });
         });
@@ -87,8 +87,13 @@ public static class DependencyInjection
             options.Cookie.SameSite = SameSiteMode.Strict;
             options.Cookie.Path = "/";
         });
-        var authMode = configuration["Authentication:Mode"];
-        if (string.Equals(authMode, "Jwt", StringComparison.OrdinalIgnoreCase))
+        var authMode = configuration[$"{AuthenticationOptions.SectionName}:Mode"] ?? AuthenticationOptions.LocalMode;
+        services.AddOptions<AuthenticationOptions>()
+            .Configure(options => options.Mode = authMode)
+            .Validate(options => string.Equals(options.Mode, AuthenticationOptions.JwtMode, StringComparison.OrdinalIgnoreCase) ||
+                options.Mode == AuthenticationOptions.LocalMode, "Authentication:Mode must be Local or Jwt.")
+            .ValidateOnStart();
+        if (string.Equals(authMode, AuthenticationOptions.JwtMode, StringComparison.OrdinalIgnoreCase))
         {
             var authority = configuration["Authentication:Authority"];
             var audience = configuration["Authentication:Audience"];
@@ -105,21 +110,21 @@ public static class DependencyInjection
                     options.TokenValidationParameters.RoleClaimType = configuration["Authentication:RoleClaimType"] ?? "role";
                 });
         }
-        else if (authMode is null or "Local")
+        else if (authMode == AuthenticationOptions.LocalMode)
         {
             services.AddAuthentication(options =>
                 {
-                    options.DefaultScheme = "LocalOrSwaggerBasic";
-                    options.DefaultChallengeScheme = "LocalOrSwaggerBasic";
+                    options.DefaultScheme = AuthenticationSchemes.LocalOrSwaggerBasic;
+                    options.DefaultChallengeScheme = AuthenticationSchemes.LocalOrSwaggerBasic;
                 })
-                .AddPolicyScheme("LocalOrSwaggerBasic", "Local cookie or Swagger Basic", options =>
+                .AddPolicyScheme(AuthenticationSchemes.LocalOrSwaggerBasic, "Local cookie or Swagger Basic", options =>
                     options.ForwardDefaultSelector = context =>
-                        context.Request.Headers.Authorization.ToString().StartsWith("Basic ", StringComparison.OrdinalIgnoreCase)
-                            ? "SwaggerBasic"
+                        context.Request.Headers.Authorization.ToString().StartsWith($"{AuthenticationSchemes.Basic} ", StringComparison.OrdinalIgnoreCase)
+                            ? AuthenticationSchemes.SwaggerBasic
                             : IdentityConstants.ApplicationScheme)
                 .AddIdentityCookies();
             services.AddAuthentication()
-                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, SwaggerBasicAuthenticationHandler>("SwaggerBasic", _ => { });
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, SwaggerBasicAuthenticationHandler>(AuthenticationSchemes.SwaggerBasic, _ => { });
             services.ConfigureApplicationCookie(options =>
             {
                 options.Cookie.Name = environment.IsDevelopment()
@@ -147,12 +152,12 @@ public static class DependencyInjection
         else throw new InvalidOperationException("Authentication:Mode must be Local or Jwt.");
 
         services.AddAuthorizationBuilder()
-            .AddPolicy("PipelineRead", policy => policy.RequireAuthenticatedUser()
+            .AddPolicy(AuthorizationPolicies.PipelineRead, policy => policy.RequireAuthenticatedUser()
                 .RequireRole(PipelineRoles.Viewer, PipelineRoles.Operator, PipelineRoles.Admin))
-            .AddPolicy("PipelineOperator", policy => policy.RequireAuthenticatedUser()
+            .AddPolicy(AuthorizationPolicies.PipelineOperator, policy => policy.RequireAuthenticatedUser()
                 .RequireRole(PipelineRoles.Operator, PipelineRoles.Admin))
-            .AddPolicy("PipelineAdmin", policy => policy.RequireAuthenticatedUser().RequireRole(PipelineRoles.Admin));
-        services.AddRateLimiter(options => options.AddPolicy("password-reset", context =>
+            .AddPolicy(AuthorizationPolicies.PipelineAdmin, policy => policy.RequireAuthenticatedUser().RequireRole(PipelineRoles.Admin));
+        services.AddRateLimiter(options => options.AddPolicy(AuthorizationPolicies.PasswordReset, context =>
             RateLimitPartition.GetFixedWindowLimiter(
                 context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                 _ => new FixedWindowRateLimiterOptions
@@ -161,9 +166,6 @@ public static class DependencyInjection
                     Window = TimeSpan.FromMinutes(1),
                     QueueLimit = 0
                 })));
-        services.AddSingleton(new AuthenticationMode(string.Equals(authMode, "Jwt", StringComparison.OrdinalIgnoreCase)));
         return services;
     }
-
-    public sealed record AuthenticationMode(bool UsesJwt);
 }

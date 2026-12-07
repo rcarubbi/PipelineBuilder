@@ -19,7 +19,7 @@ namespace PipelineBuilder.Infrastructure.Tests.Persistence;
 
 [TestClass]
 [TestCategory("Docker")]
-public sealed class LocalAccountServiceTests
+public sealed class AccountGatewayTests
 {
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
 
@@ -43,7 +43,7 @@ public sealed class LocalAccountServiceTests
         async Task<ErrorOr<PipelineBuilder.Application.Contracts.AccountRecord>> Create(string email)
         {
             await using var scope = provider.CreateAsyncScope();
-            var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+            var accounts = scope.ServiceProvider.GetRequiredService<IAccountGateway>();
             return await accounts.CreateInitialAdmin(email, "Correct-Horse-123!", CancellationToken.None);
         }
 
@@ -56,7 +56,7 @@ public sealed class LocalAccountServiceTests
         results.Single(result => !result.IsError).Value.EmailConfirmed.ShouldBeTrue();
         results.Single(result => result.IsError).Errors.ShouldContain(error => error.Code == "Account.InitialAdminExists");
         await using (var scope = provider.CreateAsyncScope())
-            (await scope.ServiceProvider.GetRequiredService<IAccountService>().GetUsers(CancellationToken.None)).Length.ShouldBe(1);
+            (await scope.ServiceProvider.GetRequiredService<IAccountGateway>().GetUsers(CancellationToken.None)).Length.ShouldBe(1);
     }
 
     [TestMethod]
@@ -80,7 +80,7 @@ public sealed class LocalAccountServiceTests
         string userId;
         await using (var scope = provider.CreateAsyncScope())
         {
-            var created = await scope.ServiceProvider.GetRequiredService<IAccountService>()
+            var created = await scope.ServiceProvider.GetRequiredService<IAccountGateway>()
                 .CreateInitialAdmin("admin@example.test", "Correct-Horse-123!", CancellationToken.None);
             userId = created.Value.Id.ToString();
         }
@@ -91,8 +91,8 @@ public sealed class LocalAccountServiceTests
         provider.GetRequiredService<IHttpContextAccessor>().HttpContext = http;
         await using (var scope = provider.CreateAsyncScope())
         {
-            var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
-            (await accounts.AuthenticateBasic("admin@example.test", "Wrong-Password-123!")).ShouldBeNull();
+            var accounts = scope.ServiceProvider.GetRequiredService<IAccountGateway>();
+            (await accounts.AuthenticateBasic("admin@example.test", "Wrong-Password-123!", CancellationToken.None)).ShouldBeNull();
             var wrongCurrent = await accounts.ChangePassword(userId, "Wrong-Password-123!", "New-Correct-456!", CancellationToken.None);
             wrongCurrent.IsError.ShouldBeTrue();
 
@@ -132,7 +132,7 @@ public sealed class LocalAccountServiceTests
 
         await using (var scope = provider.CreateAsyncScope())
         {
-            var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+            var accounts = scope.ServiceProvider.GetRequiredService<IAccountGateway>();
             var admin = (await accounts.CreateInitialAdmin("admin@example.test", "Correct-Horse-123!", CancellationToken.None)).Value;
 
             var selfDelete = await accounts.DeleteUser(admin.Id, admin.Id, CancellationToken.None);
@@ -169,7 +169,7 @@ public sealed class LocalAccountServiceTests
         AccountRecord second;
         await using (var scope = provider.CreateAsyncScope())
         {
-            var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+            var accounts = scope.ServiceProvider.GetRequiredService<IAccountGateway>();
             first = (await accounts.CreateInitialAdmin("admin-one@example.test", "Correct-Horse-123!", CancellationToken.None)).Value;
             second = (await accounts.CreateUser("admin-two@example.test", "Correct-Horse-456!", PipelineRoles.Admin,
                 CancellationToken.None)).Value;
@@ -178,7 +178,7 @@ public sealed class LocalAccountServiceTests
         async Task<ErrorOr<bool>> Delete(Guid id)
         {
             await using var scope = provider.CreateAsyncScope();
-            return await scope.ServiceProvider.GetRequiredService<IAccountService>()
+            return await scope.ServiceProvider.GetRequiredService<IAccountGateway>()
                 .DeleteUser(id, Guid.NewGuid(), CancellationToken.None);
         }
 
@@ -187,7 +187,7 @@ public sealed class LocalAccountServiceTests
         results.Count(result => !result.IsError).ShouldBe(1);
         results.Single(result => result.IsError).FirstError.Code.ShouldBe("Account.LastAdministrator");
         await using var verificationScope = provider.CreateAsyncScope();
-        var users = await verificationScope.ServiceProvider.GetRequiredService<IAccountService>().GetUsers(CancellationToken.None);
+        var users = await verificationScope.ServiceProvider.GetRequiredService<IAccountGateway>().GetUsers(CancellationToken.None);
         users.Count(user => user.Roles.Contains(PipelineRoles.Admin, StringComparer.Ordinal)).ShouldBe(1);
     }
 
@@ -211,7 +211,7 @@ public sealed class LocalAccountServiceTests
 
         await using (var scope = provider.CreateAsyncScope())
         {
-            var accounts = scope.ServiceProvider.GetRequiredService<IAccountService>();
+            var accounts = scope.ServiceProvider.GetRequiredService<IAccountGateway>();
             var admin = (await accounts.CreateInitialAdmin("admin@example.test", "Correct-Horse-123!", CancellationToken.None)).Value;
             var member = (await accounts.CreateUser("member@example.test", "Correct-Horse-123!", PipelineRoles.Operator, CancellationToken.None)).Value;
 
@@ -247,11 +247,11 @@ public sealed class LocalAccountServiceTests
 
         await using (var scope = provider.CreateAsyncScope())
         {
-            var service = scope.ServiceProvider.GetRequiredService<IAccountService>();
-            var account = (await service.CreateUser("operator@example.test", "Operator-Password-123!", PipelineRoles.Operator, CancellationToken.None)).Value;
+            var gateway = scope.ServiceProvider.GetRequiredService<IAccountGateway>();
+            var account = (await gateway.CreateUser("operator@example.test", "Operator-Password-123!", PipelineRoles.Operator, CancellationToken.None)).Value;
             account.EmailConfirmed.ShouldBeFalse();
             account.ActivationEmailQueued.ShouldBe(true);
-            (await service.AuthenticateBasic("operator@example.test", "Operator-Password-123!")).ShouldBeNull();
+            (await gateway.AuthenticateBasic("operator@example.test", "Operator-Password-123!", CancellationToken.None)).ShouldBeNull();
 
             var manager = scope.ServiceProvider.GetRequiredService<UserManager<PipelineUser>>();
             var user = await manager.FindByEmailAsync("operator@example.test");
@@ -260,9 +260,9 @@ public sealed class LocalAccountServiceTests
                 outbox, item => item.To == "operator@example.test" && item.Subject.Contains("Activate"));
             activationEmail.Body.ShouldContain("https://designer.example.test/activate?email=operator%40example.test&token=");
             var token = await manager.GenerateEmailConfirmationTokenAsync(user!);
-            (await service.ConfirmEmail("operator@example.test", token, CancellationToken.None)).IsError.ShouldBeFalse();
-            (await service.AuthenticateBasic("operator@example.test", "Operator-Password-123!")).ShouldNotBeNull();
-            (await service.GetUsers(CancellationToken.None)).Single(item => item.Id == account.Id).EmailConfirmed.ShouldBeTrue();
+            (await gateway.ConfirmEmail("operator@example.test", token, CancellationToken.None)).IsError.ShouldBeFalse();
+            (await gateway.AuthenticateBasic("operator@example.test", "Operator-Password-123!", CancellationToken.None)).ShouldNotBeNull();
+            (await gateway.GetUsers(CancellationToken.None)).Single(item => item.Id == account.Id).EmailConfirmed.ShouldBeTrue();
         }
     }
 

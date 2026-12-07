@@ -132,7 +132,7 @@ public sealed class DefinitionValidatorTests
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("name", new("joined_name", ColumnTypeRecord.String, true))])
             {
-                Provider = new ExcelProviderRecord("reference", "reference.xlsx", Schema, "Sheet1")
+                Provider = new RabbitMqProviderRecord("reference", "broker", "5672", "user", "", "/", "rows", "", "", Schema)
             },
             new WriteRecord("write", new ParquetProviderRecord("destination", "output.parquet"))
         ]);
@@ -173,6 +173,31 @@ public sealed class DefinitionValidatorTests
         var csv = read.Provider.ShouldBeOfType<CsvProviderRecord>();
         csv.Path.ShouldBe("customers.csv");
         csv.PathExpression.ShouldBeNull();
+    }
+
+    [TestMethod]
+    public void Create_WhenStopTriggersExist_ThenSnapshotsOnlyTriggersForTheRunEnvironment()
+    {
+        using var workspace = JsonDocument.Parse("{}");
+        var provider = new RabbitMqProviderRecord("stop-provider", "${env.RMQ_HOST}", "5672", "pipeline",
+            "${secret.RMQ_PASSWORD}", "/", "", "control", "stop", []);
+        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 3, new DocumentRecord("Continuous input",
+            new DefinitionRecord(2, [
+                new ReadRecord("read", new RabbitMqProviderRecord("source", "broker", "5672", "pipeline", "${secret.PASSWORD}",
+                    "/", "orders", "", "", [new("id", ColumnTypeRecord.Int64)], AcknowledgmentMode: "OnReceipt"),
+                    new ManualStopReadCriteriaRecord()),
+                new WriteRecord("write", new ParquetProviderRecord("output", "out.parquet"))
+            ]), workspace.RootElement,
+            new() { ["production"] = new() { ["RMQ_HOST"] = "production-broker" }, ["development"] = new() { ["RMQ_HOST"] = "dev-broker" } },
+            [new RabbitMqStopTriggerRecord("production-stop", provider, ["production"]),
+                new RabbitMqStopTriggerRecord("development-stop", provider, ["development"])]));
+
+        var result = RunSnapshotFactory.Create(pipeline, "production", RunTriggers.Manual);
+
+        result.IsError.ShouldBeFalse();
+        result.Value.IsContinuous.ShouldBe(true);
+        result.Value.StopTriggers!.Select(trigger => trigger.Id).ShouldBe(["production-stop"]);
+        result.Value.Variables["RMQ_HOST"].ShouldBe("production-broker");
     }
 
     [TestMethod]

@@ -83,11 +83,22 @@ it('requests cancellation and reflects the persisted terminal status', async () 
   vi.mocked(api.cancel).mockResolvedValue({ cancellationRequested: true });
   render(<RunDetailsPage runId="run-1" />);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Cancel execution' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel queued run' }));
 
   await waitFor(() => expect(screen.getByText('Cancelled')).toBeInTheDocument());
   expect(api.cancel).toHaveBeenCalledWith('run-1');
-  expect(screen.queryByRole('button', { name: 'Cancel execution' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Cancel queued run' })).not.toBeInTheDocument();
+});
+
+it('refreshes when cancellation loses a race with the worker claim', async () => {
+  vi.mocked(api.getRun).mockResolvedValueOnce(queued).mockResolvedValueOnce({ ...queued, status: 'Running' });
+  vi.mocked(api.cancel).mockRejectedValue(new Error('Run is already running.'));
+  render(<RunDetailsPage runId="run-1" />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel queued run' }));
+
+  expect(await screen.findByRole('button', { name: 'Stop execution' })).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('Run is already running.');
 });
 
 it('requests graceful stop for a running execution', async () => {
@@ -100,4 +111,12 @@ it('requests graceful stop for a running execution', async () => {
 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Stop requested' })).toBeDisabled());
   expect(api.stop).toHaveBeenCalledWith('run-1');
+});
+
+it('shows a pending interruption instead of offering another stop request', async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...queued, status: 'Running', error: 'The RabbitMQ Stop subscription was lost.' });
+  render(<RunDetailsPage runId="run-1" />);
+
+  expect(await screen.findByText(/Execution interruption requested:/)).toHaveTextContent('Stop subscription was lost.');
+  expect(screen.getByRole('button', { name: 'Interruption requested' })).toBeDisabled();
 });

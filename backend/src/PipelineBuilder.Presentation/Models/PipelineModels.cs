@@ -179,71 +179,68 @@ public sealed record DocumentModel(string Name, DefinitionModel Definition, [pro
             AllowOutOfOrderMetadataProperties = true,
         };
 
-    public static PipelineTriggerRecord[] Deserialize(JsonElement payload)
-    {
-        if (payload.ValueKind != JsonValueKind.Array) return [];
-        var triggers = new List<PipelineTriggerRecord>();
-        foreach (var item in payload.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Object ||
-                !item.TryGetProperty("type", out var discriminator) ||
-                discriminator.ValueKind != JsonValueKind.String)
-                continue;
-            try
+        private static readonly IReadOnlyDictionary<string, Func<JsonElement, PipelineTriggerRecord?>> Parsers =
+            new Dictionary<string, Func<JsonElement, PipelineTriggerRecord?>>(StringComparer.Ordinal)
             {
-                switch (discriminator.GetString())
+                [PipelineTriggerTypes.Schedule] = ParseSchedule,
+                [PipelineTriggerTypes.File] = ParseFile,
+                [PipelineTriggerTypes.Pipeline] = ParsePipeline,
+                [PipelineTriggerTypes.MessageStart] = ParseMessageStart,
+                [PipelineTriggerTypes.MessageStop] = ParseMessageStop
+            };
+
+        public static PipelineTriggerRecord[] Deserialize(JsonElement payload)
+        {
+            if (payload.ValueKind != JsonValueKind.Array) return [];
+            var triggers = new List<PipelineTriggerRecord>();
+            foreach (var item in payload.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(PipelineJsonProperties.Type, out var discriminator) ||
+                    discriminator.ValueKind != JsonValueKind.String ||
+                    !Parsers.TryGetValue(discriminator.GetString()!, out var parse))
+                    continue;
+                try
                 {
-                    case "schedule":
-                        if (item.Deserialize<ScheduleTriggerRecord>(Options) is { } schedule &&
-                            !string.IsNullOrWhiteSpace(schedule.Id) &&
-                            !string.IsNullOrWhiteSpace(schedule.Schedule) &&
-                            schedule.Environments is { Length: > 0 } &&
-                            schedule.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
-                            triggers.Add(schedule);
-                        break;
-                    case "file":
-                        if (item.Deserialize<FileTriggerRecord>(Options) is { } file &&
-                            !string.IsNullOrWhiteSpace(file.Id) &&
-                            !string.IsNullOrWhiteSpace(file.Path) &&
-                            file.Change is "added" or "updated" &&
-                            file.Environments is { Length: > 0 } &&
-                            file.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
-                            triggers.Add(file);
-                        break;
-                    case "pipeline":
-                        if (item.Deserialize<PipelineCompletionTriggerRecord>(Options) is { } pipeline &&
-                            !string.IsNullOrWhiteSpace(pipeline.Id) &&
-                            Guid.TryParse(pipeline.SourcePipelineId, out _) &&
-                            !string.IsNullOrWhiteSpace(pipeline.SourceEnvironment) &&
-                            pipeline.Result is "Success" or "Error" &&
-                            pipeline.Environments is { Length: > 0 } &&
-                            pipeline.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
-                            triggers.Add(pipeline);
-                        break;
-                    case "rabbitmqStart":
-                        if (item.Deserialize<RabbitMqStartTriggerRecord>(Options) is { Provider: RabbitMqProviderRecord startProvider } start &&
-                            !string.IsNullOrWhiteSpace(start.Id) && !string.IsNullOrWhiteSpace(startProvider.Host) &&
-                            !string.IsNullOrWhiteSpace(startProvider.Queue) && start.Environments is { Length: > 0 } &&
-                            start.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
-                            triggers.Add(start);
-                        break;
-                    case "rabbitmqStop":
-                        if (item.Deserialize<RabbitMqStopTriggerRecord>(Options) is { Provider: RabbitMqProviderRecord stopProvider } stop &&
-                            !string.IsNullOrWhiteSpace(stop.Id) && !string.IsNullOrWhiteSpace(stopProvider.Host) &&
-                            !string.IsNullOrWhiteSpace(stopProvider.Exchange) && !string.IsNullOrWhiteSpace(stopProvider.RoutingKey) &&
-                            stop.Environments is { Length: > 0 } &&
-                            stop.Environments.All(environment => !string.IsNullOrWhiteSpace(environment)))
-                            triggers.Add(stop);
-                        break;
+                    if (parse(item) is { } trigger) triggers.Add(trigger);
+                }
+                catch (JsonException)
+                {
+                    // Ignore this malformed trigger while retaining the rest of the request.
                 }
             }
-            catch (JsonException)
-            {
-                // Ignore this malformed trigger while retaining the rest of the request.
-            }
+            return triggers.ToArray();
         }
-        return triggers.ToArray();
-        }
+
+        private static PipelineTriggerRecord? ParseSchedule(JsonElement item) =>
+            item.Deserialize<ScheduleTriggerRecord>(Options) is { } schedule &&
+            !string.IsNullOrWhiteSpace(schedule.Id) && !string.IsNullOrWhiteSpace(schedule.Schedule) &&
+            HasEnvironments(schedule.Environments) ? schedule : null;
+
+        private static PipelineTriggerRecord? ParseFile(JsonElement item) =>
+            item.Deserialize<FileTriggerRecord>(Options) is { } file &&
+            !string.IsNullOrWhiteSpace(file.Id) && !string.IsNullOrWhiteSpace(file.Path) &&
+            file.Change is (FileChangeTypes.Added or FileChangeTypes.Updated) && HasEnvironments(file.Environments) ? file : null;
+
+        private static PipelineTriggerRecord? ParsePipeline(JsonElement item) =>
+            item.Deserialize<PipelineCompletionTriggerRecord>(Options) is { } pipeline &&
+            !string.IsNullOrWhiteSpace(pipeline.Id) && Guid.TryParse(pipeline.SourcePipelineId, out _) &&
+            !string.IsNullOrWhiteSpace(pipeline.SourceEnvironment) &&
+            pipeline.Result is (PipelineTriggerValues.Success or PipelineTriggerValues.Error) &&
+            HasEnvironments(pipeline.Environments) ? pipeline : null;
+
+        private static PipelineTriggerRecord? ParseMessageStart(JsonElement item) =>
+            item.Deserialize<RabbitMqStartTriggerRecord>(Options) is { Provider: RabbitMqProviderRecord provider } trigger &&
+            !string.IsNullOrWhiteSpace(trigger.Id) && !string.IsNullOrWhiteSpace(provider.Host) &&
+            !string.IsNullOrWhiteSpace(provider.Queue) && HasEnvironments(trigger.Environments) ? trigger : null;
+
+        private static PipelineTriggerRecord? ParseMessageStop(JsonElement item) =>
+            item.Deserialize<RabbitMqStopTriggerRecord>(Options) is { Provider: RabbitMqProviderRecord provider } trigger &&
+            !string.IsNullOrWhiteSpace(trigger.Id) && !string.IsNullOrWhiteSpace(provider.Host) &&
+            !string.IsNullOrWhiteSpace(provider.Exchange) && !string.IsNullOrWhiteSpace(provider.RoutingKey) &&
+            HasEnvironments(trigger.Environments) ? trigger : null;
+
+        private static bool HasEnvironments(string[]? environments) => environments is { Length: > 0 } &&
+            environments.All(environment => !string.IsNullOrWhiteSpace(environment));
     }
 }
 public sealed record SavePipelineRequest([property: JsonRequired] int ExpectedRevision, DocumentModel Document);
@@ -326,7 +323,7 @@ public sealed record StepExecutionLogResponse(string StepId, string StepType, st
 public sealed record RunResponse(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId, string Trigger,
     string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0, StepExecutionLogResponse[]? StepLogs = null,
-    Guid? ParentRunId = null, string StopState = "None")
+    Guid? ParentRunId = null, string StopState = RunStopStates.None)
 {
     public static RunResponse MapFrom(RunRecord run) => new(run.Id, run.PipelineId, run.Revision, run.Environment, run.Status,
         run.CreatedAt, run.StartedAt, run.FinishedAt, run.RowsRead, run.RowsWritten, run.Error, run.BlockId, run.Trigger,

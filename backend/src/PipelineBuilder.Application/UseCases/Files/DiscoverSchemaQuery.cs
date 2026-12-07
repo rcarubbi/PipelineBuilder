@@ -24,16 +24,16 @@ public sealed class DiscoverSchemaQuery(IPipelineFiles files) : IUseCase<Discove
                 case "parquet": schema = await files.DiscoverParquet(input.Path, ct); break;
                 case "excel" when !string.IsNullOrWhiteSpace(input.Sheet): schema = await files.DiscoverExcel(input.Path, input.Sheet, input.HasHeader, ct); break;
                 case "api" when input.Api is not null:
-                    var api = await files.DiscoverApi(input.Api.MapTo() as ApiInputStep ?? throw new PipelineDataException("Invalid API configuration."), ct);
+                    var api = await files.DiscoverApi(input.Api.MapTo() as HttpInputStep ?? throw new PipelineDataException("Invalid API configuration."), ct);
                     schema = api.Schema; dataPaths = api.DataPaths; break;
                 case "postgres" when input.Postgres is not null:
-                    schema = await files.DiscoverPostgres(input.Postgres.MapTo() as PostgresInputStep ?? throw new PipelineDataException("Invalid PostgreSQL configuration."), ct);
+                    schema = await files.DiscoverPostgres(input.Postgres.MapTo() as SqlInputStep ?? throw new PipelineDataException("Invalid PostgreSQL configuration."), ct);
                     break;
                 default: throw new PipelineDataException("Choose CSV, Parquet, Excel, API, or PostgreSQL and provide any required settings.");
             }
             return new DiscoverSchemaOutput(schema, sampleLimit, dataPaths);
         }
-        catch (PipelineDataException ex) { return Error.Validation("Csv.Discovery", ex.Message); }
+        catch (PipelineDataException ex) { return Error.Validation(ConfigurationErrorCodes.CsvDiscovery, ex.Message); }
     }
 }
 public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaInput>
@@ -54,6 +54,6 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
         !string.IsNullOrWhiteSpace(postgres.Query) && postgres.Query.Length <= 65536 &&
         (string.IsNullOrEmpty(postgres.Password) || IsSecretReference(postgres.Password));
 
-    private static bool IsSecretReference(string value) => value.StartsWith("${secret.", StringComparison.Ordinal) && value.EndsWith('}') &&
+    private static bool IsSecretReference(string value) => value.StartsWith(PipelineValues.SecretReferencePrefix, StringComparison.Ordinal) && value.EndsWith('}') &&
         value.Length > 10 && value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
 }

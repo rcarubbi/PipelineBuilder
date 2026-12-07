@@ -1,131 +1,135 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PipelineBuilder.Application.Contracts;
-using PipelineBuilder.Application.Interfaces;
-using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Files;
-using PipelineBuilder.Infrastructure.Persistence;
 
 namespace PipelineBuilder.Infrastructure.JobHandlers;
 
-/// <summary>Polls saved file triggers; registrations are naturally added or removed with saved definitions.</summary>
-public sealed partial class FileTriggerWorker(IServiceScopeFactory scopeFactory, ServerPaths paths,
-    ILogger<FileTriggerWorker> logger) : BackgroundService
+public sealed partial class FileTriggerWorker : BackgroundService
 {
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
+    private readonly IServiceScopeFactory scopeFactory;
+    private readonly ServerPaths paths;
+    private readonly ILogger<FileTriggerWorker> logger;
+
+    public FileTriggerWorker(IServiceScopeFactory scopeFactory, ServerPaths paths, ILogger<FileTriggerWorker> logger)
+    {
+        this.scopeFactory = scopeFactory;
+        this.paths = paths;
+        this.logger = logger;
+    }
+
+    private static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan EventBatchDelay = TimeSpan.FromMilliseconds(250);
+    private const int EventBufferSize = 256;
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private sealed record Watch(SavedPipelineRecord Pipeline, FileTriggerRecord Trigger, string FullPath);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(PollInterval);
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        var eventsDropped = 0;
+        var changes = Channel.CreateBounded<string?>(new BoundedChannelOptions(EventBufferSize)
         {
-            try { await Poll(stoppingToken); }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            catch (Exception exception) { Log.PollFailed(logger, exception); }
-        }
-    }
-
-    private async Task Poll(CancellationToken ct)
-    {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var queries = scope.ServiceProvider.GetRequiredService<IDesignerQueries>();
-        var admission = scope.ServiceProvider.GetRequiredService<RunAdmission>();
-        var db = scope.ServiceProvider.GetRequiredService<PipelineDbContext>();
-        var active = new HashSet<(Guid PipelineId, string TriggerId)>();
-        foreach (var pipeline in await queries.GetAllPipelines(ct))
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.DropWrite
+        }, _ => Interlocked.Exchange(ref eventsDropped, 1));
+        FileSystemWatcher? watcher = null;
+        Watch[] watches = [];
+        try
         {
-            foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<FileTriggerRecord>())
+            watcher = TryWatchInputRoot(changes.Writer);
+            watches = await Reconcile(watches, stoppingToken);
+            var tick = Task.Delay(ReconcileInterval, stoppingToken);
+            var ready = changes.Reader.WaitToReadAsync(stoppingToken).AsTask();
+            while (!stoppingToken.IsCancellationRequested)
             {
-                active.Add((pipeline.Id, trigger.Id));
-                string fullPath;
-                try { fullPath = paths.WatchInput(trigger.Path); }
-                catch (PipelineDataException exception)
+                await Task.WhenAny(tick, ready);
+                var changedPaths = new HashSet<string>(PathComparer);
+                var watcherFailed = false;
+                if (ready.IsCompleted && await ready)
                 {
-                    Log.InvalidPath(logger, pipeline.Id, trigger.Id, exception.Message);
-                    continue;
-                }
-                var fingerprint = Fingerprint(fullPath);
-                var observation = await db.FileTriggerObservations.FindAsync([pipeline.Id, trigger.Id], ct);
-                if (observation is null)
-                {
-                    db.FileTriggerObservations.Add(new FileTriggerObservationEntity
+                    await Task.Delay(EventBatchDelay, stoppingToken);
+                    for (var count = 0; count < EventBufferSize && changes.Reader.TryRead(out var path); count++)
                     {
-                        PipelineId = pipeline.Id, TriggerId = trigger.Id, Path = fullPath,
-                        Change = trigger.Change, Fingerprint = fingerprint
-                    });
-                    await db.SaveChangesAsync(ct);
-                    continue;
+                        if (path is null) watcherFailed = true;
+                        else changedPaths.Add(path);
+                    }
+                    ready = changes.Reader.WaitToReadAsync(stoppingToken).AsTask();
                 }
 
-                if (!string.Equals(observation.Path, fullPath, StringComparison.Ordinal) || observation.Change != trigger.Change)
+                if (Interlocked.Exchange(ref eventsDropped, 0) != 0) watcherFailed = true;
+                if (watcherFailed)
                 {
-                    observation.Path = fullPath;
-                    observation.Change = trigger.Change;
-                    observation.Fingerprint = fingerprint;
-                    await db.SaveChangesAsync(ct);
+                    watcher?.Dispose();
+                    watcher = null;
+                }
+
+                if (tick.IsCompleted || watcherFailed)
+                {
+                    if (tick.IsCompleted)
+                    {
+                        await tick;
+                        tick = Task.Delay(ReconcileInterval, stoppingToken);
+                    }
+                    watcher ??= TryWatchInputRoot(changes.Writer);
+                    watches = await Reconcile(watches, stoppingToken);
                     continue;
                 }
 
-                var changed = trigger.Change == "added"
-                    ? observation.Fingerprint is null && fingerprint is not null
-                    : observation.Fingerprint is not null && fingerprint is not null && observation.Fingerprint != fingerprint;
-                if (!changed) { observation.Fingerprint = fingerprint; await db.SaveChangesAsync(ct); continue; }
-                await QueueChange(pipeline, trigger, observation, fingerprint!, admission, db, ct);
+                await ObserveChanges(watches, changedPaths, stoppingToken);
             }
         }
-        var stale = (await db.FileTriggerObservations.ToArrayAsync(ct))
-            .Where(row => !active.Contains((row.PipelineId, row.TriggerId))).ToArray();
-        db.FileTriggerObservations.RemoveRange(stale);
-        if (stale.Length > 0) await db.SaveChangesAsync(ct);
-    }
-
-    private async Task QueueChange(SavedPipelineRecord pipeline, FileTriggerRecord trigger,
-        FileTriggerObservationEntity observation, string fingerprint, RunAdmission admission,
-        PipelineDbContext db, CancellationToken ct)
-    {
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var lockKey = $"file-trigger|{pipeline.Id:D}|{trigger.Id}";
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
-        await db.Entry(observation).ReloadAsync(ct);
-        if (observation.Path != paths.WatchInput(trigger.Path) || observation.Change != trigger.Change)
-            return;
-        var stillChanged = trigger.Change == "added"
-            ? observation.Fingerprint is null && fingerprint is not null
-            : observation.Fingerprint is not null && observation.Fingerprint != fingerprint;
-        if (!stillChanged) return;
-
-        var version = observation.Sequence + 1;
-        var eventIdentity = $"{version}:{fingerprint}";
-        foreach (var environment in trigger.Environments)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        finally
         {
-            var enqueued = await admission.QueueFileChange(pipeline, environment, trigger, eventIdentity, ct);
-            if (enqueued.IsError)
-            {
-                Log.EnqueueFailed(logger, pipeline.Id, trigger.Id, environment,
-                    string.Join(" ", enqueued.Errors.Select(error => error.Description)));
-                return;
-            }
+            watcher?.Dispose();
         }
-
-        observation.Fingerprint = fingerprint;
-        observation.Sequence = version;
-        await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
     }
 
-    private static string? Fingerprint(string path)
+    private FileSystemWatcher? TryWatchInputRoot(ChannelWriter<string?> changes)
     {
-        if (!File.Exists(path)) return null;
-        var file = new FileInfo(path);
-        return $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{file.CreationTimeUtc.Ticks}";
+        FileSystemWatcher? watcher = null;
+        try
+        {
+            watcher = new FileSystemWatcher(paths.InputRoot)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size
+            };
+            watcher.Created += (_, args) => changes.TryWrite(args.FullPath);
+            watcher.Changed += (_, args) => changes.TryWrite(args.FullPath);
+            watcher.Deleted += (_, args) => changes.TryWrite(args.FullPath);
+            watcher.Renamed += (_, args) =>
+            {
+                changes.TryWrite(args.OldFullPath);
+                changes.TryWrite(args.FullPath);
+            };
+            watcher.Error += (_, args) =>
+            {
+                changes.TryWrite(null);
+                Log.WatcherFailed(logger, args.GetException());
+            };
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            watcher?.Dispose();
+            Log.WatcherFailed(logger, exception);
+            return null;
+        }
     }
 
     private static partial class Log
     {
-        [LoggerMessage(Level = LogLevel.Error, Message = "File trigger polling failed.")]
-        public static partial void PollFailed(ILogger logger, Exception exception);
+        [LoggerMessage(Level = LogLevel.Error, Message = "File trigger observation failed.")]
+        public static partial void ObservationFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "File system watcher failed; file triggers will reconcile from disk.")]
+        public static partial void WatcherFailed(ILogger logger, Exception exception);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "File trigger {TriggerId} on pipeline {PipelineId} has an invalid watched path: {Reason}")]
         public static partial void InvalidPath(ILogger logger, Guid pipelineId, string triggerId, string reason);

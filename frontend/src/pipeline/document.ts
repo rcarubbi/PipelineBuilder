@@ -60,7 +60,14 @@ function normalizeDefinition(value: unknown): Definition {
       if (typeof provider.useLinkHeader !== 'boolean') provider.useLinkHeader = false;
       if (provider.headers === undefined) provider.headers = {};
     }
-    if (typeof provider.providerType !== 'string' || !['csv', 'excel', 'parquet', 'api', 'postgres'].includes(provider.providerType)) throw new Error('Definition contains an unsupported data provider.');
+    if (provider.providerType === 'rabbitmq') {
+      if (typeof provider.idleTimeoutMilliseconds !== 'number') provider.idleTimeoutMilliseconds = 5000;
+      if (typeof provider.acknowledgmentMode !== 'string') provider.acknowledgmentMode = 'AfterDownstreamCommit';
+      if (typeof provider.invalidMessageBehavior !== 'string') provider.invalidMessageBehavior = 'Fail';
+      if (typeof provider.sslEnabled !== 'boolean') provider.sslEnabled = false;
+      if (typeof provider.publishUpdateEvents !== 'boolean') provider.publishUpdateEvents = false;
+    }
+    if (typeof provider.providerType !== 'string' || !['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq'].includes(provider.providerType)) throw new Error('Definition contains an unsupported data provider.');
     return provider as unknown as DataProvider;
   };
   const steps = value.steps.map((raw): Step => {
@@ -68,8 +75,11 @@ function normalizeDefinition(value: unknown): Definition {
     const path = (step: Record<string, unknown>) => typeof step.path === 'string' && step.pathExpression === undefined
       ? { path: 'expression', pathExpression: { kind: 'literal', id: `${step.id}-path`, value: step.path } }
       : {};
-    if ((raw.type === 'read' || raw.type === 'write') && raw.provider !== undefined)
-      return { ...raw, provider: normalizeProvider(raw.provider) } as Step;
+    if ((raw.type === 'read' || raw.type === 'write') && raw.provider !== undefined) {
+      const step: Record<string, unknown> = { ...raw, provider: normalizeProvider(raw.provider) };
+      if (raw.type === 'read' && raw.criteria === undefined) step.criteria = { kind: 'endOfInput' };
+      return step as Step;
+    }
     if ((raw.type === 'lookup' || raw.type === 'join') && raw.provider !== undefined) {
       const step: Record<string, unknown> = { ...raw, provider: normalizeProvider(raw.provider) };
       if (Array.isArray(raw.columns)) step.columns = raw.columns.map(item => {

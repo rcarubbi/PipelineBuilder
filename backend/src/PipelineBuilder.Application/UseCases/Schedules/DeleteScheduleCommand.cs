@@ -1,5 +1,6 @@
 using ErrorOr;
 using FluentValidation;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 
 namespace PipelineBuilder.Application.UseCases.Schedules;
@@ -13,7 +14,7 @@ public sealed class DeleteScheduleCommand(IScheduleRepository repository, ISched
     {
         await pipelines.LockTriggerGraph(ct);
         if (await queries.GetSchedule(input.Id, ct) is { Pipelines.Length: > 0 })
-            return Error.Conflict("Schedule.HasTriggers", "Remove schedule trigger blocks before deleting this schedule.");
+            return Error.Conflict(ScheduleErrorCodes.HasTriggers, "Remove schedule trigger blocks before deleting this schedule.");
         var deleted = await repository.Delete(input.Id, input.ExpectedRevision, ct);
         if (deleted.IsError) return deleted.Errors;
         await triggers.Remove(input.Id, ct);

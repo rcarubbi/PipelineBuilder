@@ -148,7 +148,7 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
                 return;
             }
             var result = await admission.QueueRabbitMqStart(pipeline, settings.Environment, trigger, messageId, CancellationToken.None);
-            if (result.IsError && result.FirstError.Code != "Run.DuplicateTrigger")
+            if (result.IsError && result.FirstError.Code != RunErrorCodes.DuplicateTrigger)
                 Log.AdmissionRejected(logger, settings.PipelineId, settings.TriggerId, settings.Environment,
                     string.Join(" ", result.Errors.Select(error => error.Description)));
             await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false);

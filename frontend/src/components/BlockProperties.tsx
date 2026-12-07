@@ -381,7 +381,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         return { ...next, target: { ...next.target, ...(source ?? {}), ...changes.target, nullable: true } };
       }) });
       return <>
-        <p className="muted">Connect a CSV provider above. Its schema and file settings belong to that provider. Reference keys must be unique.</p>
+        <p className="muted">Connect a CSV, Excel, Parquet, API or PostgreSQL reference provider. Reference keys must be unique.</p>
         <label>Input key<Select value={String(configuration.key ?? '')} onChange={event => data({ key: event.target.value })}>
           <option value="">Select input key</option>{inputSchema.map(column => <option key={column.name}>{column.name}</option>)}
         </Select></label>
@@ -422,7 +422,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         data({ joinColumns: joinColumns.map((column, columnIndex) => columnIndex === index ? { source, target } : column) });
       };
       return <>
-        <p className="muted">Connect a CSV or Parquet provider above. Key columns must have matching types. Null keys do not match, duplicate reference keys fail, and the reference is limited to 50 MiB and 100,000 rows.</p>
+        <p className="muted">Connect a CSV, Excel, Parquet, API or PostgreSQL reference provider. Key types must match, null keys do not match, and duplicate reference keys fail. The reference is limited to 100,000 rows and the index to 50 MiB.</p>
         <label>Join type<Select value={String(configuration.joinType ?? 'Left')} onChange={event => {
           const joinType = event.target.value as 'Inner' | 'Left';
           data({ joinType, joinColumns: joinColumns.map(column => ({ ...column,

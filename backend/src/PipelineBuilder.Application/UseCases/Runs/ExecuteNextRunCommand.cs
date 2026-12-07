@@ -18,23 +18,30 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
             input.RegularCapacity > 0 ? input.RegularCapacity : int.MaxValue,
             input.LongRunningCapacity > 0 ? input.LongRunningCapacity : int.MaxValue);
         if (run is null) return new ExecuteNextRunOutput(false);
-        await stopSubscriptions.Open(run.Id, run.PipelineId, run.Snapshot.Environment, ct);
         try
         {
+            await stopSubscriptions.Open(run, ct);
             var result = await files.Execute(run.Id, run.Snapshot.Definition,
-                token => repository.IsCancellationRequested(run.Id, token),
+                token => repository.IsExecutionAbortRequested(run.Id, token),
                 token => repository.IsStopRequested(run.Id, token),
                 (record, token) => repository.RecordStepLog(run.Id, record, token), ct);
             await using var transaction = await unitOfWork.Begin(ct);
+            await repository.LockRun(run.Id, ct);
+            var state = await repository.GetRunState(run.Id, ct);
+            if (state is not { Status: RunStatuses.Running }) return new ExecuteNextRunOutput(true);
+            if (state.InterruptionRequested)
+            {
+                await repository.Complete(run.Id, RunStatuses.Interrupted, result, state.Error, null, ct);
+                await transaction.Commit(ct);
+                return new ExecuteNextRunOutput(true);
+            }
             // Catalog publication and run success commit together. A finalized file
             // from a rolled-back transaction stays unlisted on disk.
             foreach (var output in result.Outputs ?? (result.Output is { } single ? [single] : []))
                 await catalog.PublishOutput(run.Id, output, ct);
-            await repository.LockRun(run.Id, ct);
-            if (await repository.GetRunState(run.Id, ct) is { Status: not "Running" })
-                return new ExecuteNextRunOutput(true); // Another actor (for example a lost Stop subscription) already finalized it.
             var stopped = await repository.IsStopRequested(run.Id, ct);
-            await repository.Complete(run.Id, stopped ? "Stopped" : "Succeeded", result, null, null, ct);
+            if (!await repository.Complete(run.Id, stopped ? RunStatuses.Stopped : RunStatuses.Succeeded, result, null, null, ct))
+                return new ExecuteNextRunOutput(true);
             if (!stopped) await QueueCompletionTriggers(run, "Success", ct);
             await transaction.Commit(ct);
         }
@@ -49,7 +56,11 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         catch (OperationCanceledException)
         {
             await using var transaction = await unitOfWork.Begin(ct);
-            await repository.Complete(run.Id, "Cancelled", null, null, null, ct);
+            await repository.LockRun(run.Id, ct);
+            var state = await repository.GetRunState(run.Id, ct);
+            if (state is not { Status: RunStatuses.Running }) return new ExecuteNextRunOutput(true);
+            var status = state is { InterruptionRequested: true } ? RunStatuses.Interrupted : RunStatuses.Cancelled;
+            await repository.Complete(run.Id, status, null, status == RunStatuses.Interrupted ? state.Error : null, null, ct);
             await transaction.Commit(ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -65,7 +76,16 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
     {
         var pipelineName = await queries.GetPipelineName(run.PipelineId, ct) ?? "Pipeline";
         await using var transaction = await unitOfWork.Begin(ct);
-        await repository.Complete(run.Id, "Failed", null, error, blockId, ct);
+        await repository.LockRun(run.Id, ct);
+        var state = await repository.GetRunState(run.Id, ct);
+        if (state is not { Status: RunStatuses.Running }) return;
+        if (state.InterruptionRequested)
+        {
+            if (await repository.Complete(run.Id, RunStatuses.Interrupted, null, state.Error, null, ct))
+                await transaction.Commit(ct);
+            return;
+        }
+        if (!await repository.Complete(run.Id, RunStatuses.Failed, null, error, blockId, ct)) return;
         await failureAlerts.Queue(new(run.Id, run.PipelineId, pipelineName, run.Revision, run.Snapshot.Environment,
             run.Snapshot.Trigger, blockId, error), ct);
         await QueueCompletionTriggers(run, "Error", ct);
@@ -93,7 +113,7 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
                     foreach (var environment in trigger.Environments)
                     {
                         var queued = await admission.QueueCompletion(pipeline, environment, trigger, completed.Id, ct);
-                        if (queued is { IsError: true } rejected && rejected.FirstError.Code != "Run.DuplicateTrigger")
+                        if (queued is { IsError: true } rejected && rejected.FirstError.Code != RunErrorCodes.DuplicateTrigger)
                             Log.TriggerRejected(logger, pipeline.Id, trigger.Id, environment,
                                 string.Join(" ", rejected.Errors.Select(error => error.Description)));
                     }

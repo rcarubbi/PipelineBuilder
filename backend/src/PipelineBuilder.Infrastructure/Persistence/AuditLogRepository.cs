@@ -4,7 +4,7 @@ using PipelineBuilder.Application.Interfaces;
 
 namespace PipelineBuilder.Infrastructure.Persistence;
 
-internal sealed class AuditLogService(PipelineDbContext db) : IAuditLogService
+internal sealed class AuditLogRepository(PipelineDbContext db) : IAuditLogRepository
 {
     public async Task Record(AuditEventInput entry, CancellationToken ct)
     {

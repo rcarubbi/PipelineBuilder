@@ -26,7 +26,7 @@ public sealed class ImportPipelineCommand(IPipelineRepository repository, IDesig
         var references = await PipelineTriggerValidation.ValidateReferences(Guid.Empty, document, schedules, queries, ct);
         if (references.IsError) return references.Errors;
         var name = await UniqueName(input.Document.Name.Trim(), ct);
-        if (name is null) return Error.Conflict("Pipeline.Name", "Too many pipelines share this name. Rename the pipeline in the file and import again.");
+        if (name is null) return Error.Conflict(PipelineErrorCodes.Name, "Too many pipelines share this name. Rename the pipeline in the file and import again.");
         var result = await repository.Save(Guid.NewGuid(), 0, document with { Name = name }, ct);
         return result.IsError ? result.Errors : new ImportPipelineOutput(result.Value);
     }

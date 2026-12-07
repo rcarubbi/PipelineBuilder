@@ -4,17 +4,18 @@ using System.Net.Mail;
 using System.Net.Mime;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using PipelineBuilder.Infrastructure.Persistence;
+using PipelineBuilder.Infrastructure.Settings;
 
 namespace PipelineBuilder.Infrastructure.Persistence;
 
 internal sealed class EmailOutboxWorker(
     IServiceScopeFactory scopes,
-    IConfiguration configuration,
+    IOptions<EmailOptions> emailOptions,
     IHostEnvironment environment,
     ILogger<EmailOutboxWorker> logger) : BackgroundService
 {
@@ -55,24 +56,25 @@ internal sealed class EmailOutboxWorker(
 
         try
         {
-            using var message = new MailMessage(configuration["Email:From"] ?? "noreply@localhost", item.To)
+            var settings = emailOptions.Value;
+            using var message = new MailMessage(settings.From, item.To)
             {
                 Subject = item.Subject,
                 SubjectEncoding = Encoding.UTF8,
                 BodyEncoding = Encoding.UTF8
             };
             message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(item.Body, Encoding.UTF8, MediaTypeNames.Text.Plain));
+            // shortcut: rows queued before templates existed have no HtmlBody; drop this fallback once they have drained.
             message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(
-                AccountEmailLayout.ToHtml(item.Subject, item.Body), Encoding.UTF8, MediaTypeNames.Text.Html));
-            using var client = new SmtpClient(configuration["Email:SmtpHost"] ?? "localhost",
-                int.TryParse(configuration["Email:SmtpPort"], out var port) ? port : 2525) { EnableSsl = true };
+                item.HtmlBody ?? AccountEmailLayout.ToHtml(item.Subject, item.Body), Encoding.UTF8, MediaTypeNames.Text.Html));
+            using var client = new SmtpClient(settings.SmtpHost, settings.SmtpPort) { EnableSsl = true };
             if (environment.IsDevelopment())
             {
                 // Papercut's local development listener is plaintext.
                 client.EnableSsl = false;
             }
-            if (!string.IsNullOrWhiteSpace(configuration["Email:Username"]))
-                client.Credentials = new NetworkCredential(configuration["Email:Username"], configuration["Email:Password"]);
+            if (!string.IsNullOrWhiteSpace(settings.Username))
+                client.Credentials = new NetworkCredential(settings.Username, settings.Password);
             await client.SendMailAsync(message, ct);
             await db.EmailOutbox.Where(email => email.Id == item.Id)
                 .ExecuteUpdateAsync(setters => setters

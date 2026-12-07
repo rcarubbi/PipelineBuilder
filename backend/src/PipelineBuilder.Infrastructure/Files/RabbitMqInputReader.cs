@@ -42,7 +42,7 @@ internal static class RabbitMqConnection
             throw new PipelineDataException($"RabbitMQ host resolves to a private or local address; add it to {AllowedHostsSetting} to allow it explicitly.", blockId);
     }
 
-    public static ConnectionFactory Create(RabbitMqDataProvider provider) =>
+    public static ConnectionFactory Create(MessageDataProvider provider) =>
         Create(provider.Id, provider.Host, provider.Port, provider.Username, provider.Password, provider.VirtualHost, provider.SslEnabled);
 
     public static ConnectionFactory Create(string blockId, string host, string port, string username, string password,
@@ -85,7 +85,7 @@ internal static class RabbitMqConnection
 
 internal static class RabbitMqInputReader
 {
-    public static async Task<RabbitMqInputSession> Open(RabbitMqDataProvider provider, int batchSize, CancellationToken ct)
+    public static async Task<RabbitMqInputSession> Open(MessageDataProvider provider, int batchSize, CancellationToken ct)
     {
         await RabbitMqConnection.ValidateHost(provider.Host, provider.Id, ct);
         var connection = await RabbitMqConnection.Create(provider).CreateConnectionAsync(ct);
@@ -166,7 +166,7 @@ internal static class RabbitMqInputReader
     }
 }
 
-internal sealed class RabbitMqInputSession(RabbitMqDataProvider provider, IConnection connection, IChannel channel,
+internal sealed class RabbitMqInputSession(MessageDataProvider provider, IConnection connection, IChannel channel,
     Channel<BufferedRabbitMqDelivery> deliveries, string consumerTag) : IAsyncDisposable
 {
     private bool _consumerCancelled;

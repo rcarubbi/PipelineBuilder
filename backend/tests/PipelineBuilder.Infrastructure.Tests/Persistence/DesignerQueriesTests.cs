@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -10,7 +9,9 @@ using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Files;
+using PipelineBuilder.Infrastructure.Email;
 using PipelineBuilder.Infrastructure.Persistence;
+using PipelineBuilder.Infrastructure.Settings;
 using Shouldly;
 using Testcontainers.PostgreSql;
 using Polly;
@@ -211,7 +212,7 @@ public sealed class DesignerQueriesTests
 
     private sealed class NoStopSubscriptions : IRunStopSubscriptions
     {
-        public Task Open(Guid runId, Guid pipelineId, string environment, CancellationToken ct) => Task.CompletedTask;
+        public Task Open(ClaimedRunRecord run, CancellationToken ct) => Task.CompletedTask;
         public Task Close(Guid runId) => Task.CompletedTask;
     }
 
@@ -221,7 +222,7 @@ public sealed class DesignerQueriesTests
         var files = new PipelineFiles(paths, ResiliencePipeline.Empty, new PipelineApiClient(apiHttpClient, Options.Create(new PipelineApiOptions())));
         var repository = new PipelineRepository(_db);
         await new ExecuteNextRunCommand(repository, new RunAdmission(repository), _sut, files, catalog, new UnitOfWork(_db),
-            new RunFailureAlertService(_db, Options.Create(new PipelineAlertOptions()), new ConfigurationBuilder().Build()),
+             new RunFailureAlertPublisher(_db, Options.Create(new PipelineAlertOptions()), Options.Create(new EmailOptions()), new FluidEmailRenderer()),
             new NoStopSubscriptions(), NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
     }
 }

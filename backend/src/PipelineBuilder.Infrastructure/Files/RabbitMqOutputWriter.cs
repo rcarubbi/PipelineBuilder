@@ -7,7 +7,7 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 internal static class RabbitMqOutputWriter
 {
-    public static async Task<long> Write(RabbitMqDataProvider provider, Column[] schema,
+    public static async Task<long> Write(MessageDataProvider provider, Column[] schema,
         IAsyncEnumerable<PipelineFiles.PipelineRow> rows, Guid runId, Func<CancellationToken, Task<bool>> isCancelled,
         CancellationToken ct)
     {

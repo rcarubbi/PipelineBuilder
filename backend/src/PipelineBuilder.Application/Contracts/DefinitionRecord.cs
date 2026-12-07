@@ -26,77 +26,66 @@ public sealed record TextEnvironmentRecord(string Id, string Name) : TextExpress
 public sealed record TextUtcRecord(string Id, string Format, TextExpressionRecord? FormatExpression = null) : TextExpressionRecord(Id);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
-[JsonDerivedType(typeof(ReadRecord), "read")]
-[JsonDerivedType(typeof(WriteRecord), "write")]
-[JsonDerivedType(typeof(CsvRecord), "csv")]
-[JsonDerivedType(typeof(MapRecord), "map")]
-[JsonDerivedType(typeof(FilterRecord), "filter")]
-[JsonDerivedType(typeof(ValidateRowsRecord), "validateRows")]
-[JsonDerivedType(typeof(GroupAggregateRecord), "groupAggregate")]
-[JsonDerivedType(typeof(LookupRecord), "lookup")]
-[JsonDerivedType(typeof(JoinRecord), "join")]
-[JsonDerivedType(typeof(ParquetRecord), "parquet")]
-[JsonDerivedType(typeof(CsvOutputRecord), "csvOutput")]
-[JsonDerivedType(typeof(ParquetInputRecord), "parquetInput")]
-[JsonDerivedType(typeof(ExcelInputRecord), "excelInput")]
-[JsonDerivedType(typeof(ExcelOutputRecord), "excelOutput")]
-[JsonDerivedType(typeof(ApiInputRecord), "apiInput")]
-[JsonDerivedType(typeof(PostgresInputRecord), "postgresInput")]
-public abstract record StepRecord(string Id);
+[JsonDerivedType(typeof(ReadRecord), StepTypes.Read)]
+[JsonDerivedType(typeof(WriteRecord), StepTypes.Write)]
+[JsonDerivedType(typeof(CsvRecord), StepTypes.Csv)]
+[JsonDerivedType(typeof(MapRecord), StepTypes.Map)]
+[JsonDerivedType(typeof(FilterRecord), StepTypes.Filter)]
+[JsonDerivedType(typeof(ValidateRowsRecord), StepTypes.ValidateRows)]
+[JsonDerivedType(typeof(GroupAggregateRecord), StepTypes.GroupAggregate)]
+[JsonDerivedType(typeof(LookupRecord), StepTypes.Lookup)]
+[JsonDerivedType(typeof(JoinRecord), StepTypes.Join)]
+[JsonDerivedType(typeof(ParquetRecord), StepTypes.Parquet)]
+[JsonDerivedType(typeof(CsvOutputRecord), StepTypes.CsvOutput)]
+[JsonDerivedType(typeof(ParquetInputRecord), StepTypes.ParquetInput)]
+[JsonDerivedType(typeof(ExcelInputRecord), StepTypes.ExcelInput)]
+[JsonDerivedType(typeof(ExcelOutputRecord), StepTypes.ExcelOutput)]
+[JsonDerivedType(typeof(ApiInputRecord), StepTypes.HttpInput)]
+[JsonDerivedType(typeof(PostgresInputRecord), StepTypes.SqlInput)]
+public abstract record StepRecord(string Id)
+{
+    public virtual DataProviderRecord? ConnectedProvider => null;
+}
 public sealed record ReadRecord(string Id, DataProviderRecord Provider, ReadCriteriaRecord? Criteria = null,
     long? MaxRecords = null, int BatchSize = 0, int MaxBatchIntervalMilliseconds = 1000) : StepRecord(Id)
 {
-    /// <summary>Derived for pool claiming: a read that only a manual stop can end is long-running.</summary>
-    public bool Continuous => Criteria?.IsContinuous ?? false;
+    public override DataProviderRecord? ConnectedProvider => Provider;
+
+    // Keep the previous snapshot classifier when legacy queued runs are retried.
+    [JsonPropertyName("continuous"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LegacyContinuous { get; init; }
 }
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
-[JsonDerivedType(typeof(RowReadCriteriaRecord), "row")]
-[JsonDerivedType(typeof(EndOfInputReadCriteriaRecord), "endOfInput")]
-[JsonDerivedType(typeof(ManualStopReadCriteriaRecord), "manualStop")]
-[JsonDerivedType(typeof(LogicalReadCriteriaRecord), "logical")]
-public abstract record ReadCriteriaRecord
+[JsonDerivedType(typeof(RowReadCriteriaRecord), ReadCriteriaKinds.Row)]
+[JsonDerivedType(typeof(EndOfInputReadCriteriaRecord), ReadCriteriaKinds.EndOfInput)]
+[JsonDerivedType(typeof(ManualStopReadCriteriaRecord), ReadCriteriaKinds.ManualStop)]
+[JsonDerivedType(typeof(LogicalReadCriteriaRecord), ReadCriteriaKinds.Logical)]
+public abstract record ReadCriteriaRecord;
+public sealed record RowReadCriteriaRecord(PredicateRecord Predicate) : ReadCriteriaRecord;
+public sealed record EndOfInputReadCriteriaRecord : ReadCriteriaRecord;
+public sealed record ManualStopReadCriteriaRecord : ReadCriteriaRecord;
+public sealed record LogicalReadCriteriaRecord(string Operator, ReadCriteriaRecord[] Children) : ReadCriteriaRecord;
+public sealed record WriteRecord(string Id, DataProviderRecord Provider) : StepRecord(Id)
 {
-    [JsonIgnore] public bool IsContinuous => ContainsManualStop && !ContainsEndOfInput;
-    [JsonIgnore] public abstract bool ContainsManualStop { get; }
-    [JsonIgnore] public abstract bool ContainsEndOfInput { get; }
+    public override DataProviderRecord? ConnectedProvider => Provider;
 }
-public sealed record RowReadCriteriaRecord(PredicateRecord Predicate) : ReadCriteriaRecord
-{
-    public override bool ContainsManualStop => false;
-    public override bool ContainsEndOfInput => false;
-}
-public sealed record EndOfInputReadCriteriaRecord : ReadCriteriaRecord
-{
-    public override bool ContainsManualStop => false;
-    public override bool ContainsEndOfInput => true;
-}
-public sealed record ManualStopReadCriteriaRecord : ReadCriteriaRecord
-{
-    public override bool ContainsManualStop => true;
-    public override bool ContainsEndOfInput => false;
-}
-public sealed record LogicalReadCriteriaRecord(string Operator, ReadCriteriaRecord[] Children) : ReadCriteriaRecord
-{
-    public override bool ContainsManualStop => Children.Any(child => child.ContainsManualStop);
-    public override bool ContainsEndOfInput => Children.Any(child => child.ContainsEndOfInput);
-}
-public sealed record WriteRecord(string Id, DataProviderRecord Provider) : StepRecord(Id);
 public sealed record CsvRecord(string Id, string Path, ColumnRecord[] Schema, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
 public sealed record MapRecord(string Id, MappingRecord[] Mappings) : StepRecord(Id);
 public sealed record FilterRecord(string Id, PredicateRecord Criteria) : StepRecord(Id);
 public sealed record ValidationRuleRecord(string Name, PredicateRecord Criteria);
-public sealed record ValidateRowsRecord(string Id, ValidationRuleRecord[] Rules, string OnInvalid = "Fail") : StepRecord(Id);
+public sealed record ValidateRowsRecord(string Id, ValidationRuleRecord[] Rules, string OnInvalid = PipelineValues.InvalidRowFail) : StepRecord(Id);
 public sealed record AggregationRecord(string Operation, string? Source, ColumnRecord Target);
 public sealed record GroupAggregateRecord(string Id, string[] GroupBy, AggregationRecord[] Aggregations, int MaxGroups = 10000,
-    string Mode = "wholeRun") : StepRecord(Id);
+    string Mode = PipelineValues.AggregateWholeRun) : StepRecord(Id);
 public sealed record LookupRecord(string Id,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Path = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ColumnRecord[]? Schema = null,
-    string Key = "", string LookupKey = "", MappingRecord[]? Columns = null, string OnMissing = "Fail",
+    string Key = "", string LookupKey = "", MappingRecord[]? Columns = null, string OnMissing = PipelineValues.LookupFail,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Delimiter = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TextExpressionRecord? PathExpression = null) : StepRecord(Id)
 {
+    public override DataProviderRecord? ConnectedProvider => Provider;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DataProviderRecord? Provider { get; init; }
 }
@@ -106,11 +95,12 @@ public sealed record JoinRecord(string Id,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Path = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Format = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ColumnRecord[]? RightSchema = null,
-    JoinKeyRecord[]? Keys = null, JoinColumnRecord[]? Columns = null, string JoinType = "Left",
+    JoinKeyRecord[]? Keys = null, JoinColumnRecord[]? Columns = null, string JoinType = PipelineValues.JoinLeft,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Delimiter = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasHeader = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TextExpressionRecord? PathExpression = null) : StepRecord(Id)
 {
+    public override DataProviderRecord? ConnectedProvider => Provider;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DataProviderRecord? Provider { get; init; }
 }
@@ -119,8 +109,8 @@ public sealed record CsvOutputRecord(string Id, string Path, string Delimiter = 
 public sealed record ParquetInputRecord(string Id, string Path, ColumnRecord[] Schema, TextExpressionRecord? PathExpression = null) : StepRecord(Id);
 public sealed record ExcelInputRecord(string Id, string Path, ColumnRecord[] Schema, string Sheet, bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
 public sealed record ExcelOutputRecord(string Id, string Path, string Sheet, bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepRecord(Id);
-public sealed record ApiInputRecord(string Id, string Url, ColumnRecord[] Schema, string DataPath = "", string Method = "GET",
-    string Format = "auto", string Authentication = "none", string? Username = null, string? Password = null,
+public sealed record ApiInputRecord(string Id, string Url, ColumnRecord[] Schema, string DataPath = "", string Method = ProviderSettings.HttpGet,
+    string Format = ProviderSettings.HttpFormatAuto, string Authentication = ProviderSettings.AuthenticationNone, string? Username = null, string? Password = null,
     string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
     string? ClientId = null, string? ClientSecret = null, string? Scope = null,
     string? NextPath = null, bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
@@ -129,37 +119,73 @@ public sealed record PostgresInputRecord(string Id, string Host, string Port, st
     string SslMode, string Query, ColumnRecord[] Schema) : StepRecord(Id);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "providerType")]
-[JsonDerivedType(typeof(CsvProviderRecord), "csv")]
-[JsonDerivedType(typeof(ExcelProviderRecord), "excel")]
-[JsonDerivedType(typeof(ParquetProviderRecord), "parquet")]
-[JsonDerivedType(typeof(ApiProviderRecord), "api")]
-[JsonDerivedType(typeof(PostgresProviderRecord), "postgres")]
-[JsonDerivedType(typeof(RabbitMqProviderRecord), "rabbitmq")]
-public abstract record DataProviderRecord(string Id);
+[JsonDerivedType(typeof(CsvProviderRecord), ProviderTypes.Csv)]
+[JsonDerivedType(typeof(ExcelProviderRecord), ProviderTypes.Excel)]
+[JsonDerivedType(typeof(ParquetProviderRecord), ProviderTypes.Parquet)]
+[JsonDerivedType(typeof(ApiProviderRecord), ProviderTypes.Http)]
+[JsonDerivedType(typeof(PostgresProviderRecord), ProviderTypes.Sql)]
+[JsonDerivedType(typeof(RabbitMqProviderRecord), ProviderTypes.Message)]
+public abstract record DataProviderRecord(string Id)
+{
+    [JsonIgnore]
+    public abstract string Kind { get; }
+    public abstract DataProvider MapToDomain();
+}
 public sealed record CsvProviderRecord(string Id, string Path, ColumnRecord[] Schema, string Delimiter = ",", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id);
+    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Csv;
+    public override DataProvider MapToDomain() => new CsvDataProvider(Id, Path, Schema.Select(column => column.MapTo()).ToArray(), Delimiter, HasHeader, HasHeaderVariable);
+}
 public sealed record ExcelProviderRecord(string Id, string Path, ColumnRecord[]? Schema = null, string Sheet = "Sheet1", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id);
+    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Excel;
+    public override DataProvider MapToDomain() => new ExcelDataProvider(Id, Path, Schema?.Select(column => column.MapTo()).ToArray(), Sheet, HasHeader, HasHeaderVariable);
+}
 public sealed record ParquetProviderRecord(string Id, string Path, ColumnRecord[]? Schema = null,
-    TextExpressionRecord? PathExpression = null) : DataProviderRecord(Id);
-public sealed record ApiProviderRecord(string Id, string Url, ColumnRecord[] Schema, string DataPath = "", string Method = "GET",
-    string Format = "auto", string Authentication = "none", string? Username = null, string? Password = null,
+    TextExpressionRecord? PathExpression = null) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Parquet;
+    public override DataProvider MapToDomain() => new ParquetDataProvider(Id, Path, Schema?.Select(column => column.MapTo()).ToArray());
+}
+public sealed record ApiProviderRecord(string Id, string Url, ColumnRecord[] Schema, string DataPath = "", string Method = ProviderSettings.HttpGet,
+    string Format = ProviderSettings.HttpFormatAuto, string Authentication = ProviderSettings.AuthenticationNone, string? Username = null, string? Password = null,
     string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
     string? ClientId = null, string? ClientSecret = null, string? Scope = null, string? NextPath = null,
     bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
-    string? UseLinkHeaderVariable = null, int BatchSize = 0) : DataProviderRecord(Id);
+    string? UseLinkHeaderVariable = null, int BatchSize = 0) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Http;
+    public override DataProvider MapToDomain() => new HttpDataProvider(Id, Url, Schema.Select(column => column.MapTo()).ToArray(), DataPath, Method,
+        Format, Authentication, Username, Password, Token, ApiKeyName, ApiKey, OAuthTokenUrl, ClientId, ClientSecret, Scope, NextPath,
+        UseLinkHeader, Body, Headers, UseLinkHeaderVariable, BatchSize);
+}
 public sealed record PostgresProviderRecord(string Id, string Host, string Port, string Database, string Username, string Password,
-    string SslMode, string Query, ColumnRecord[] Schema, string WriteMode = "Insert", string Destination = "Direct",
-    string? TargetSchema = null, string? TargetTable = null, string[]? ConflictColumns = null) : DataProviderRecord(Id);
+    string SslMode, string Query, ColumnRecord[] Schema, string WriteMode = ProviderSettings.SqlWriteInsert,
+    string Destination = ProviderSettings.SqlDestinationDirect,
+    string? TargetSchema = null, string? TargetTable = null, string[]? ConflictColumns = null) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Sql;
+    public override DataProvider MapToDomain() => new SqlDataProvider(Id, Host, Port, Database, Username, Password, SslMode, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), WriteMode, Destination, TargetSchema ?? ProviderSettings.SqlDefaultSchema,
+        TargetTable ?? "", ConflictColumns ?? []);
+}
 public sealed record RabbitMqProviderRecord(string Id, string Host, string Port, string Username, string Password,
     string VirtualHost, string Queue, string Exchange, string RoutingKey, ColumnRecord[] Schema,
-    int IdleTimeoutMilliseconds = 5000, string AcknowledgmentMode = "AfterDownstreamCommit",
-    string InvalidMessageBehavior = "Fail", bool SslEnabled = false, bool PublishUpdateEvents = false) : DataProviderRecord(Id);
+    int IdleTimeoutMilliseconds = 5000, string AcknowledgmentMode = ProviderSettings.MessageAcknowledgmentAfterDownstreamCommit,
+    string InvalidMessageBehavior = ProviderSettings.MessageInvalidFail, bool SslEnabled = false, bool PublishUpdateEvents = false) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Message;
+    public override DataProvider MapToDomain() => new MessageDataProvider(Id, Host, Port, Username, Password, VirtualHost, Queue, Exchange,
+        RoutingKey, Schema.Select(column => column.MapTo()).ToArray(), IdleTimeoutMilliseconds, AcknowledgmentMode,
+        InvalidMessageBehavior, SslEnabled, PublishUpdateEvents);
+}
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
-[JsonDerivedType(typeof(ComparisonRecord), "compare")]
-[JsonDerivedType(typeof(NullRecord), "null")]
-[JsonDerivedType(typeof(LogicalRecord), "logical")]
+[JsonDerivedType(typeof(ComparisonRecord), PredicateKinds.Comparison)]
+[JsonDerivedType(typeof(NullRecord), PredicateKinds.Null)]
+[JsonDerivedType(typeof(LogicalRecord), PredicateKinds.Logical)]
 public abstract record PredicateRecord;
 public sealed record ComparisonRecord(string Column, string Operator, string Value, TextExpressionRecord? ColumnExpression = null,
     TextExpressionRecord? ValueExpression = null, string? OperatorVariable = null) : PredicateRecord;
@@ -172,11 +198,11 @@ public sealed record DocumentRecord(string Name, DefinitionRecord Definition, Js
     PipelineTriggerRecord[]? Triggers = null);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
-[JsonDerivedType(typeof(ScheduleTriggerRecord), "schedule")]
-[JsonDerivedType(typeof(FileTriggerRecord), "file")]
-[JsonDerivedType(typeof(PipelineCompletionTriggerRecord), "pipeline")]
-[JsonDerivedType(typeof(RabbitMqStartTriggerRecord), "rabbitmqStart")]
-[JsonDerivedType(typeof(RabbitMqStopTriggerRecord), "rabbitmqStop")]
+[JsonDerivedType(typeof(ScheduleTriggerRecord), PipelineTriggerTypes.Schedule)]
+[JsonDerivedType(typeof(FileTriggerRecord), PipelineTriggerTypes.File)]
+[JsonDerivedType(typeof(PipelineCompletionTriggerRecord), PipelineTriggerTypes.Pipeline)]
+[JsonDerivedType(typeof(RabbitMqStartTriggerRecord), PipelineTriggerTypes.MessageStart)]
+[JsonDerivedType(typeof(RabbitMqStopTriggerRecord), PipelineTriggerTypes.MessageStop)]
 public abstract record PipelineTriggerRecord(string Id);
 public sealed record ScheduleTriggerRecord(string Id, string Schedule, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record FileTriggerRecord(string Id, string Path, string Change, string[] Environments) : PipelineTriggerRecord(Id);
@@ -186,12 +212,31 @@ public sealed record RabbitMqStartTriggerRecord(string Id, DataProviderRecord Pr
 public sealed record RabbitMqStopTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record SavedPipelineRecord(Guid Id, int Revision, DocumentRecord Document);
 public sealed record PipelineSummaryRecord(Guid Id, string Name, int Revision, string[] Environments);
+public static class RunStatuses
+{
+    public const string Queued = "Queued";
+    public const string Running = "Running";
+    public const string Succeeded = "Succeeded";
+    public const string Failed = "Failed";
+    public const string Cancelled = "Cancelled";
+    public const string Stopped = "Stopped";
+    public const string Interrupted = "Interrupted";
+}
+
+public static class RunStopStates
+{
+    public const string None = "None";
+    public const string Requested = "Requested";
+    public const string Completed = "Completed";
+}
+
 public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string Environment, string Status, DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, long RowsRead, long RowsWritten, string? Error, string? BlockId,
     string Trigger = RunTriggers.Manual, string? PipelineName = null, string? TriggeredBy = null, long RowsRejected = 0,
-    Guid? ParentRunId = null, string StopState = "None");
+    Guid? ParentRunId = null, string StopState = RunStopStates.None);
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables,
-    string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null);
+    string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null,
+    RabbitMqStopTriggerRecord[]? StopTriggers = null, bool? IsContinuous = null);
 public sealed record FinalizedRunOutput(string Name, long Size);
 public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten, long RowsRejected = 0)
 {
@@ -227,100 +272,3 @@ public static class RunTriggers
 }
 
 public enum RunTriggerKind { Other, Schedule, Completion, FileChange, MessageBroker }
-
-public static class DefinitionMapping
-{
-    public static Column MapTo(this ColumnRecord column) => new(column.Name, (ColumnType)column.Type, column.Nullable, column.Precision, column.Scale);
-    public static ColumnRecord MapTo(this Column column) => new(column.Name, (ColumnTypeRecord)column.Type, column.Nullable, column.Precision, column.Scale);
-    public static PipelineDefinition MapTo(this DefinitionRecord definition) => new(1, definition.Steps.Select(MapTo).ToArray());
-    public static PipelineStep MapTo(this StepRecord step) => step switch
-    {
-        ReadRecord read => new ReadStep(read.Id, MapProvider(read.Provider),
-            read.Criteria is null ? null : read.Criteria.MapTo(), read.MaxRecords,
-            read.BatchSize, read.MaxBatchIntervalMilliseconds),
-        WriteRecord write => new WriteStep(write.Id, MapProvider(write.Provider)),
-        CsvRecord csv => new CsvStep(csv.Id, csv.Path, csv.Schema.Select(MapTo).ToArray(), csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-        MapRecord map => new MapStep(map.Id, map.Mappings.Select(m => new ColumnMapping(m.Source, m.Target.MapTo(), m.Format)).ToArray()),
-        FilterRecord filter => new FilterStep(filter.Id, filter.Criteria.MapTo()),
-        ValidateRowsRecord validate => new ValidateRowsStep(validate.Id, validate.Rules.Select(r => new ValidationRule(r.Name, r.Criteria.MapTo())).ToArray(),
-            Enum.Parse<InvalidRowAction>(validate.OnInvalid, true)),
-        GroupAggregateRecord aggregate => new GroupAggregateStep(aggregate.Id, aggregate.GroupBy,
-            aggregate.Aggregations.Select(a => new AggregateColumn(a.Source, a.Target.MapTo(), Enum.Parse<AggregateOperation>(a.Operation, true))).ToArray(),
-            aggregate.MaxGroups, Enum.TryParse<AggregateMode>(aggregate.Mode, true, out var aggregateMode) ? aggregateMode : AggregateMode.WholeRun),
-        LookupRecord lookup => new LookupStep(lookup.Id, lookup.Provider is not null ? "" : lookup.Path ?? "",
-            (lookup.Provider is not null ? [] : lookup.Schema ?? []).Select(MapTo).ToArray(),
-            lookup.Key, lookup.LookupKey, (lookup.Columns ?? []).Select(m => new LookupMapping(m.Source, m.Target.MapTo())).ToArray(),
-            Enum.Parse<LookupMissingAction>(lookup.OnMissing, true), lookup.Provider is not null ? "," : lookup.Delimiter ?? ",",
-            lookup.Provider is null ? null : MapProvider(lookup.Provider)),
-        JoinRecord join => new JoinStep(join.Id, join.Provider is not null ? "" : join.Path ?? "",
-            join.Provider is not null ? "" : join.Format ?? "csv",
-            (join.Provider is not null ? [] : join.RightSchema ?? []).Select(MapTo).ToArray(),
-            (join.Keys ?? []).Select(key => new JoinKeyPair(key.LeftColumn, key.RightColumn)).ToArray(),
-            (join.Columns ?? []).Select(column => new JoinColumnMapping(column.Source, column.Target.MapTo())).ToArray(),
-            Enum.Parse<JoinType>(join.JoinType, true), join.Provider is not null ? "," : join.Delimiter ?? ",",
-            (join.Provider is not null) || (join.HasHeader ?? true),
-            join.Provider is null ? null : MapProvider(join.Provider)),
-        ParquetRecord parquet => new ParquetStep(parquet.Id, parquet.Path),
-        CsvOutputRecord csv => new CsvOutputStep(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-        ParquetInputRecord parquet => new ParquetInputStep(parquet.Id, parquet.Path, parquet.Schema.Select(MapTo).ToArray()),
-        ExcelInputRecord excel => new ExcelInputStep(excel.Id, excel.Path, excel.Schema.Select(MapTo).ToArray(), excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ExcelOutputRecord excel => new ExcelOutputStep(excel.Id, excel.Path, excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ApiInputRecord api => MapApi(api.Id, api),
-        PostgresInputRecord postgres => new PostgresInputStep(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username,
-            postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema.Select(MapTo).ToArray()),
-        _ => throw new ArgumentException("Unsupported step.")
-    };
-
-    public static IRowPredicate MapTo(this PredicateRecord predicate) => predicate switch
-    {
-        ComparisonRecord compare when compare.ColumnExpression is not null || compare.ValueExpression is not null => new DeferredComparisonPredicate(),
-        ComparisonRecord compare => new ComparisonPredicate(compare.Column, Enum.Parse<ComparisonOperator>(compare.Operator, true), compare.Value),
-        NullRecord check => new NullPredicate(check.Column, check.IsNull),
-        LogicalRecord logical => new LogicalPredicate(Enum.Parse<LogicalOperator>(logical.Operator, true), logical.Children.Select(MapTo).ToArray()),
-        _ => throw new ArgumentException("Unsupported expression.")
-    };
-    public static AnalysisRecord MapTo(this PipelineAnalysis analysis) => new(
-        analysis.Issues.Select(i => new IssueRecord(i.BlockId, i.Message)).ToArray(),
-        analysis.Schemas.Select(s => new SchemaRecord(s.BlockId, s.Input.Select(MapTo).ToArray(), s.Output.Select(MapTo).ToArray())).ToArray());
-
-    private static DataProvider MapProvider(DataProviderRecord provider) => provider switch
-    {
-        CsvProviderRecord csv => new CsvDataProvider(csv.Id, csv.Path, csv.Schema.Select(MapTo).ToArray(), csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-        ExcelProviderRecord excel => new ExcelDataProvider(excel.Id, excel.Path, excel.Schema?.Select(MapTo).ToArray(), excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ParquetProviderRecord parquet => new ParquetDataProvider(parquet.Id, parquet.Path, parquet.Schema?.Select(MapTo).ToArray()),
-        ApiProviderRecord api => new ApiDataProvider(api.Id, api.Url, api.Schema.Select(MapTo).ToArray(), api.DataPath, api.Method,
-            api.Format, api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey,
-            api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers,
-            api.UseLinkHeaderVariable, api.BatchSize),
-        PostgresProviderRecord postgres => new PostgresDataProvider(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username,
-            postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema.Select(MapTo).ToArray(), postgres.WriteMode ?? "Insert", postgres.Destination ?? "Direct",
-            postgres.TargetSchema ?? "public", postgres.TargetTable ?? "", postgres.ConflictColumns ?? []),
-        RabbitMqProviderRecord rabbit => new RabbitMqDataProvider(rabbit.Id, rabbit.Host, rabbit.Port, rabbit.Username, rabbit.Password,
-            rabbit.VirtualHost, rabbit.Queue, rabbit.Exchange, rabbit.RoutingKey, rabbit.Schema.Select(MapTo).ToArray(),
-            rabbit.IdleTimeoutMilliseconds, rabbit.AcknowledgmentMode, rabbit.InvalidMessageBehavior, rabbit.SslEnabled,
-            rabbit.PublishUpdateEvents),
-        _ => throw new ArgumentException("Unsupported data provider.")
-    };
-
-    public static ReadCriteria MapTo(this ReadCriteriaRecord criteria) => criteria switch
-    {
-        RowReadCriteriaRecord row => ReadCriteria.Match(row.Predicate.MapTo()),
-        EndOfInputReadCriteriaRecord => ReadCriteria.EndOfInput,
-        ManualStopReadCriteriaRecord => ReadCriteria.ManualStop,
-        LogicalReadCriteriaRecord logical => new(
-            Enum.Parse<ReadCriteriaKind>(logical.Operator, true), Children: logical.Children.Select(MapTo).ToArray()),
-        _ => throw new ArgumentException("Unsupported Read criterion.")
-    };
-
-    private static ApiInputStep MapApi(string id, ApiInputRecord api) => new(id, api.Url, api.Schema.Select(MapTo).ToArray(), api.DataPath, api.Method,
-        api.Format, api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey,
-        api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable);
-
-}
-
-internal sealed class DeferredComparisonPredicate : IRowPredicate
-{
-    public bool Evaluate(IReadOnlyDictionary<string, object?> row, Column[] schema) =>
-        throw new InvalidOperationException("Resolve comparison expressions before execution.");
-    public void Validate(Column[] schema, List<PipelineIssue> issues, string blockId, int depth) { }
-}

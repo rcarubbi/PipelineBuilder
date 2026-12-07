@@ -56,7 +56,8 @@ public sealed class DesignerQueries(PipelineDbContext db) : IDesignerQueries
         .CountAsync(r => !pipelineId.HasValue || r.PipelineId == pipelineId.Value, ct);
 
     public Task<bool> HasActiveRun(Guid pipelineId, string environment, CancellationToken ct) =>
-        db.Runs.AsNoTracking().AnyAsync(r => r.PipelineId == pipelineId && r.Environment == environment && (r.Status == "Queued" || r.Status == "Running"), ct);
+        db.Runs.AsNoTracking().AnyAsync(run => run.PipelineId == pipelineId && run.Environment == environment &&
+            (run.Status == RunStatuses.Queued || run.Status == RunStatuses.Running), ct);
 
     public Task<bool> PipelineNameExists(string name, CancellationToken ct) => db.Database.SqlQuery<bool>($"""
         SELECT EXISTS (SELECT 1 FROM "Pipelines" WHERE NOT "IsDeleted" AND lower("Document" ->> 'name') = lower({name})) AS "Value"

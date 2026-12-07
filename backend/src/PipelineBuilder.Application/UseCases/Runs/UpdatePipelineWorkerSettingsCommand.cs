@@ -1,4 +1,5 @@
 using ErrorOr;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 
 namespace PipelineBuilder.Application.UseCases.Runs;
@@ -31,7 +32,7 @@ public sealed class UpdatePipelineWorkerSettingsCommand(IPipelineWorkerSettings 
     public async Task<ErrorOr<PipelineWorkerSettingsOutput>> Handle(UpdatePipelineWorkerSettingsInput input, CancellationToken ct)
     {
         if (input.RegularCapacity is < 1 or > 64 || input.LongRunningCapacity is < 1 or > 64)
-            return Error.Validation("Runner.Capacity", "Runner capacities must be between 1 and 64.");
+            return Error.Validation(ConfigurationErrorCodes.RunnerCapacity, "Runner capacities must be between 1 and 64.");
         await persistence.Save(input.RegularCapacity, input.LongRunningCapacity, ct);
         settings.Update(input.RegularCapacity, input.LongRunningCapacity);
         return new PipelineWorkerSettingsOutput(input.RegularCapacity, input.LongRunningCapacity);

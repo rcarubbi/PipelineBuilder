@@ -160,6 +160,7 @@ export function compileDataProvider(block: Block, action: ProviderRole, workspac
       conflictColumns: writeMode === 'Upsert' ? conflictColumns : [] };
   }
   if (block.type === 'provider_rabbitmq') {
+    if (action === 'reference') throw new Error('Lookup and Join need a bounded reference dataset. Use a materialized snapshot instead of a live queue.');
     const settings = data.rabbitmq ?? {};
     const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
     const control = ['trigger_rabbitmqStart', 'trigger_rabbitmqStop'].includes(block.getParent()?.type ?? '');

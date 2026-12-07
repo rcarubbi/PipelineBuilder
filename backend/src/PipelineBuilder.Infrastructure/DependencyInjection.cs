@@ -13,6 +13,7 @@ using Polly;
 using Polly.Registry;
 using Polly.Retry;
 using PipelineBuilder.Infrastructure.Dashboard;
+using PipelineBuilder.Infrastructure.Email;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Files;
@@ -20,6 +21,7 @@ using PipelineBuilder.Infrastructure.Health;
 using PipelineBuilder.Infrastructure.JobHandlers;
 using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Infrastructure.Scheduling;
+using PipelineBuilder.Infrastructure.Settings;
 using TickerQ.DependencyInjection;
 
 namespace PipelineBuilder.Infrastructure;
@@ -28,11 +30,9 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
-        services.AddSingleton(configuration);
         // TickerQ 2.x's generated module initializers overwrite registrations from other assemblies.
         TickerQInstanceFactory.Initialize();
         services.AddDataProtection();
-        services.AddSingleton(environment);
         services.AddResiliencePipeline("postgres-input", builder => builder.AddRetry(new RetryStrategyOptions
         {
             MaxRetryAttempts = 2,
@@ -45,12 +45,16 @@ public static class DependencyInjection
                 .Handle<SocketException>()
                 .Handle<TimeoutException>()
         }));
-        services.AddOptions<PipelineFileOptions>().BindConfiguration("Files").ValidateDataAnnotations().ValidateOnStart();
-        services.AddOptions<PipelineAlertOptions>().BindConfiguration("PipelineAlerts")
+        services.AddOptions<PipelineFileOptions>().Bind(configuration.GetSection(PipelineFileOptions.SectionName))
+            .ValidateDataAnnotations().ValidateOnStart();
+        services.AddOptions<PipelineAlertOptions>().Bind(configuration.GetSection(PipelineAlertOptions.SectionName))
             .Validate(options => string.IsNullOrWhiteSpace(options.Recipients) ||
                 options.Recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .All(recipient => new EmailAddressAttribute().IsValid(recipient)),
                 "PipelineAlerts:Recipients must contain comma-separated email addresses.")
+            .ValidateOnStart();
+        services.AddOptions<EmailOptions>().Bind(configuration.GetSection(EmailOptions.SectionName))
+            .Validate(options => options.SmtpPort is > 0 and <= 65535, "Email:SmtpPort must be between 1 and 65535.")
             .ValidateOnStart();
         services.AddPipelineApiClient();
         services.AddSingleton<ServerPaths>();
@@ -58,7 +62,7 @@ public static class DependencyInjection
             provider.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline("postgres-input"),
             provider.GetRequiredService<PipelineApiClient>(), provider.GetRequiredService<IManagedFileCatalog>()));
         services.AddScoped<IManagedFileCatalog, ManagedFileCatalog>();
-        services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString("Pipelines")
+        services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString(PipelineDbContext.ConnectionStringName)
             ?? throw new InvalidOperationException("Configure ConnectionStrings:Pipelines using user-secrets or environment variables.")));
         services.AddSingleton<PipelineWorkerSettings>();
         services.AddSingleton<IPipelineWorkerSettings>(provider => provider.GetRequiredService<PipelineWorkerSettings>());
@@ -74,9 +78,10 @@ public static class DependencyInjection
             options.Lockout.MaxFailedAccessAttempts = 5;
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         }).AddRoles<IdentityRole<Guid>>().AddEntityFrameworkStores<PipelineDbContext>().AddSignInManager().AddDefaultTokenProviders();
-        services.AddScoped<IAccountService, LocalAccountService>();
-        services.AddScoped<IRunFailureAlerts, RunFailureAlertService>();
-        services.AddScoped<IAuditLogService, AuditLogService>();
+        services.AddScoped<IAccountGateway, AccountGateway>();
+        services.AddSingleton<IEmailRenderer, FluidEmailRenderer>();
+        services.AddScoped<IRunFailureAlerts, RunFailureAlertPublisher>();
+        services.AddScoped<IAuditLogRepository, AuditLogRepository>();
         services.AddScoped<IPipelineRepository, PipelineRepository>();
         services.AddScoped<IWorkerSettingsPersistence, WorkerSettingsPersistence>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
@@ -121,7 +126,7 @@ public static class DependencyInjection
             (environment.IsDevelopment() ? new[] { "http://localhost:5173" } : Array.Empty<string>());
         if (origins.Length == 0)
             throw new InvalidOperationException("Configure Cors:AllowedOrigins with the trusted frontend origins before starting outside Development.");
-        services.AddCors(options => options.AddPolicy("Designer", policy => policy.WithOrigins(origins)
+        services.AddCors(options => options.AddPolicy(CorsPolicyNames.Designer, policy => policy.WithOrigins(origins)
             .WithMethods("GET", "POST", "PUT", "DELETE").WithHeaders("Authorization", "Content-Type", "X-CSRF-TOKEN")));
         services.AddHealthChecks().AddCheck<WorkerHealthCheck>("worker", tags: ["ready"]).AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
         return services;

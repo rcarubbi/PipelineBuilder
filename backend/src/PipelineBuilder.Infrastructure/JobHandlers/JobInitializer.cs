@@ -28,12 +28,12 @@ public sealed partial class JobInitializer(IServiceScopeFactory scopeFactory, IL
         foreach (var role in PipelineRoles.All)
             if (!await roles.RoleExistsAsync(role) && !(await roles.CreateAsync(new IdentityRole<Guid>(role))).Succeeded)
                 throw new InvalidOperationException($"Could not initialize required role '{role}'.");
-        await db.Runs.Where(r => r.Status == "Running").ExecuteUpdateAsync(set => set
-            .SetProperty(r => r.Status, "Interrupted").SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)
+        await db.Runs.Where(r => r.Status == RunStatuses.Running).ExecuteUpdateAsync(set => set
+            .SetProperty(r => r.Status, RunStatuses.Interrupted).SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)
             .SetProperty(r => r.Error, "The process stopped during execution; check output before starting another run."), ct);
-        await db.RunSteps.Where(step => step.Status == "Running" &&
-                db.Runs.Any(run => run.Id == step.RunId && run.Status == "Interrupted"))
-            .ExecuteUpdateAsync(set => set.SetProperty(step => step.Status, "Interrupted")
+        await db.RunSteps.Where(step => step.Status == RunStatuses.Running &&
+                db.Runs.Any(run => run.Id == step.RunId && run.Status == RunStatuses.Interrupted))
+            .ExecuteUpdateAsync(set => set.SetProperty(step => step.Status, RunStatuses.Interrupted)
                 .SetProperty(step => step.FinishedAt, DateTimeOffset.UtcNow)
                 .SetProperty(step => step.Error, "The process stopped before this step completed."), ct);
         TickerQInstanceFactory.Initialize();

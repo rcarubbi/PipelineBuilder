@@ -279,7 +279,10 @@ describe('pipeline workspace', () => {
     expect(() => compileWorkspace(workspace)).toThrow('Running aggregation requires Read batching.');
   });
 
-  it('compiles and restores a typed composite-key join', () => {
+  it.each([
+    ['provider_csv', 'csv', 'accounts.csv'],
+    ['provider_excel', 'excel', 'accounts.xlsx'],
+  ] as const)('compiles and restores a typed composite-key join using %s', (blockType, providerType, path) => {
     workspace.clear();
     const input = workspace.newBlock('pipeline_read');
     const source = fileProvider(workspace, 'provider_csv', 'trade-source', 'trades.csv', { schema: [
@@ -293,7 +296,7 @@ describe('pipeline workspace', () => {
       joinColumns: [{ source: 'region', target: { name: 'region', type: 'string', nullable: true } }],
       joinType: 'Left',
     });
-    const right = fileProvider(workspace, 'provider_csv', 'account-reference', 'accounts.csv', { schema: [
+    const right = fileProvider(workspace, blockType, 'account-reference', path, { schema: [
         { name: 'account_id', type: 'int64', nullable: false }, { name: 'ticker', type: 'string', nullable: false },
         { name: 'region', type: 'string', nullable: false },
       ] });
@@ -305,7 +308,7 @@ describe('pipeline workspace', () => {
 
     const compiled = compileWorkspace(workspace);
     expect(compiled.steps[1]).toMatchObject({
-      type: 'join', provider: { providerType: 'csv' }, joinType: 'Left',
+      type: 'join', provider: { providerType }, joinType: 'Left',
       keys: [{ leftColumn: 'account', rightColumn: 'account_id' }, { leftColumn: 'symbol', rightColumn: 'ticker' }],
     });
     expect(inferSchemas(compiled)[1].output.map(column => column.name)).toEqual(['account', 'symbol', 'region']);

@@ -10,6 +10,8 @@ namespace PipelineBuilder.Infrastructure.Persistence;
 public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> options)
     : IdentityDbContext<PipelineUser, IdentityRole<Guid>, Guid>(options)
 {
+    public const string ConnectionStringName = "Pipelines";
+
     public DbSet<PipelineEntity> Pipelines => Set<PipelineEntity>();
     public DbSet<RunEntity> Runs => Set<RunEntity>();
     internal DbSet<RunStepEntity> RunSteps => Set<RunStepEntity>();
@@ -34,7 +36,8 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         run.HasKey(r => r.Id);
         run.Property(r => r.Snapshot).HasColumnType("jsonb");
         run.Property(r => r.RowsRejected).HasDefaultValue(0L);
-        run.Property(r => r.StopState).HasDefaultValue("None");
+        run.Property(r => r.InterruptionRequested).HasDefaultValue(false);
+        run.Property(r => r.StopState).HasDefaultValue(RunStopStates.None);
         run.HasIndex(r => new { r.Status, r.StopState });
         run.HasIndex(r => new { r.Status, r.CreatedAt });
         run.HasOne<PipelineEntity>().WithMany().HasForeignKey(r => r.PipelineId).OnDelete(DeleteBehavior.Restrict);
@@ -117,6 +120,7 @@ internal sealed class EmailOutboxEntity
     public string To { get; set; } = "";
     public string Subject { get; set; } = "";
     public string Body { get; set; } = "";
+    public string? HtmlBody { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset NextAttemptAt { get; set; }
     public DateTimeOffset? SentAt { get; set; }
@@ -154,12 +158,13 @@ public sealed class RunEntity
     public int Revision { get; set; }
     public string Environment { get; set; } = "";
     public string Snapshot { get; set; } = "";
-    public string Status { get; set; } = "Queued";
+    public string Status { get; set; } = RunStatuses.Queued;
     public string Trigger { get; set; } = RunTriggers.Manual;
     public string? TriggeredBy { get; set; }
     public Guid? ParentRunId { get; set; }
     public bool CancellationRequested { get; set; }
-    public string StopState { get; set; } = "None";
+    public bool InterruptionRequested { get; set; }
+    public string StopState { get; set; } = RunStopStates.None;
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }

@@ -28,7 +28,7 @@ public sealed class RabbitMqProviderTests
     private string _secretName = "";
     private string? _previousSecret;
     private string? _previousAllowedHosts;
-    private RabbitMqDataProvider _connection = null!;
+    private MessageDataProvider _connection = null!;
     private PipelineFiles _files = null!;
     private HttpClient _http = null!;
 
@@ -42,7 +42,7 @@ public sealed class RabbitMqProviderTests
         _previousAllowedHosts = Environment.GetEnvironmentVariable("PipelineRabbitMq__AllowedHosts");
         Environment.SetEnvironmentVariable(_secretName, Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[1]));
         Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", uri.Host);
-        _connection = new RabbitMqDataProvider("rabbit", uri.Host, uri.Port.ToString(), Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[0]),
+        _connection = new MessageDataProvider("rabbit", uri.Host, uri.Port.ToString(), Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[0]),
             $"${{secret.{_secretName}}}", Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/')) is { Length: 0 } ? "/" :
                 Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/')), "", "", "", []);
 
@@ -400,7 +400,7 @@ public sealed class RabbitMqProviderTests
             new ReadRecord("read", MapProvider(source), BatchSize: 1),
             new WriteRecord("write", MapProvider(sink))
         ]);
-        ((RabbitMqDataProvider)((ReadStep)definition.MapTo().Steps[0]).Provider).AcknowledgmentMode.ShouldBe(acknowledgmentMode);
+        ((MessageDataProvider)((ReadStep)definition.MapTo().Steps[0]).Provider).AcknowledgmentMode.ShouldBe(acknowledgmentMode);
 
         var error = await Should.ThrowAsync<PipelineDataException>(() =>
             _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct));
@@ -461,7 +461,33 @@ public sealed class RabbitMqProviderTests
         limit.IsCancellationRequested.ShouldBeFalse();
     }
 
-    private static RabbitMqProviderRecord MapProvider(RabbitMqDataProvider provider) => new(provider.Id, provider.Host, provider.Port,
+    [TestMethod]
+    public async Task Read_WhenRunIsInterruptedWhileWaiting_ThenCancelsThePendingRead()
+    {
+        var queue = $"interrupted-{Guid.NewGuid():N}";
+        await using (var setup = await Connect())
+            await setup.Channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
+                arguments: null, cancellationToken: _ct);
+        var read = _connection with
+        {
+            Queue = queue, Schema = [new Column("id", ColumnType.Int64)],
+            AcknowledgmentMode = "OnReceipt", IdleTimeoutMilliseconds = 60_000
+        };
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", MapProvider(read), new ManualStopReadCriteriaRecord(), BatchSize: 10),
+            new WriteRecord("write", new CsvProviderRecord("output", "interrupted.csv", []))
+        ]);
+        var checks = 0;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await Should.ThrowAsync<OperationCanceledException>(() => _files.Execute(Guid.NewGuid(), definition,
+            _ => Task.FromResult(Interlocked.Increment(ref checks) > 0), _ => Task.FromResult(false), null, limit.Token));
+
+        limit.IsCancellationRequested.ShouldBeFalse();
+        checks.ShouldBeGreaterThan(0);
+    }
+
+    private static RabbitMqProviderRecord MapProvider(MessageDataProvider provider) => new(provider.Id, provider.Host, provider.Port,
         provider.Username, provider.Password, provider.VirtualHost, provider.Queue, provider.Exchange, provider.RoutingKey,
         provider.Schema.Select(column => column.MapTo()).ToArray(), provider.IdleTimeoutMilliseconds,
         provider.AcknowledgmentMode, provider.InvalidMessageBehavior, provider.SslEnabled, provider.PublishUpdateEvents);

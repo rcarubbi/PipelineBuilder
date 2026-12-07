@@ -1,4 +1,3 @@
-using Asp.Versioning;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -6,9 +5,8 @@ using Microsoft.AspNetCore.Mvc;
 namespace PipelineBuilder.Presentation.Controllers;
 
 [ApiController]
-[ApiVersion(1.0)]
-[Route("api/v{version:apiVersion}/auth/csrf")]
-public sealed class CsrfController(IAntiforgery antiforgery) : ControllerBase
+[Route(ApiRoutes.Csrf)]
+public sealed class CsrfController(IAntiforgery antiforgery) : ApiController
 {
     [AllowAnonymous]
     [HttpGet]

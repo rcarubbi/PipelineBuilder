@@ -279,9 +279,8 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
       case 'pipeline_lookup': {
         const data = getBlockData(block);
         const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock) throw new Error('Connect a CSV provider to Lookup.');
+        if (!providerBlock) throw new Error('Connect a reference provider to Lookup.');
         const provider = compileProvider(providerBlock, 'reference');
-        if (provider.providerType !== 'csv') throw new Error('Lookup currently supports CSV providers.');
         const schema = provider.schema;
         const columns = data.columns;
         if (!schema?.length || !schema.every(validColumn) || !columns?.length ||
@@ -294,9 +293,8 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
       case 'pipeline_join': {
         const data = getBlockData(block);
         const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock) throw new Error('Connect a CSV or Parquet provider to Join.');
+        if (!providerBlock) throw new Error('Connect a reference provider to Join.');
         const provider = compileProvider(providerBlock, 'reference');
-        if (provider.providerType !== 'csv' && provider.providerType !== 'parquet') throw new Error('Join supports CSV or Parquet providers.');
         const rightSchema = provider.schema ?? [];
         const keys = data.keys ?? [];
         const columns = data.joinColumns ?? [];

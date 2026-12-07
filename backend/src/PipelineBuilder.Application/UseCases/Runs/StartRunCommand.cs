@@ -12,8 +12,8 @@ public sealed class StartRunCommand(IDesignerQueries queries, RunAdmission admis
     public async Task<ErrorOr<StartRunOutput>> Handle(StartRunInput input, CancellationToken ct)
     {
         var pipeline = await queries.GetPipeline(input.PipelineId, ct);
-        if (pipeline is null) return Error.NotFound("Pipeline.NotFound", "Pipeline not found.");
-        if (pipeline.Revision != input.Revision) return Error.Conflict("Pipeline.Revision", "The saved pipeline has changed. Reload before running.");
+        if (pipeline is null) return Error.NotFound(PipelineErrorCodes.NotFound, "Pipeline not found.");
+        if (pipeline.Revision != input.Revision) return Error.Conflict(PipelineErrorCodes.Revision, "The saved pipeline has changed. Reload before running.");
         var result = await admission.QueueManual(pipeline, input.Environment, input.TriggeredBy, ct);
         return result.IsError ? result.Errors : new StartRunOutput(result.Value);
     }

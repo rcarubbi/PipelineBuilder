@@ -24,7 +24,7 @@ using Testcontainers.PostgreSql;
 namespace PipelineBuilder.Infrastructure.Tests.Files;
 
 [TestClass]
-public sealed class PipelineFilesTests
+public sealed partial class PipelineFilesTests
 {
     private PipelineFiles _sut = null!;
     private string _root = "";
@@ -62,7 +62,7 @@ public sealed class PipelineFilesTests
     }
 
     [TestMethod]
-    public void DefinitionRecord_When_ReadCriteriaSerialize_Then_UsesDesignerShapeAndDerivesContinuous()
+    public void DefinitionRecord_When_ReadCriteriaSerialize_Then_UsesDesignerShapeAndDomainOwnsContinuity()
     {
         var definition = new DefinitionRecord(2, [
             new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "broker", "5672", "pipeline",
@@ -77,9 +77,13 @@ public sealed class PipelineFilesTests
 
         json.ShouldContain("\"kind\":\"logical\"");
         json.ShouldContain("\"kind\":\"manualStop\"");
-        restored.Steps[0].ShouldBeOfType<ReadRecord>().Continuous.ShouldBeFalse();
+        restored.Steps[0].ShouldBeOfType<ReadRecord>().MapTo().ShouldBeOfType<ReadStep>()
+            .EffectiveCriteria.IsContinuous.ShouldBeFalse();
         var manualOnly = definition with { Steps = [(ReadRecord)definition.Steps[0] with { Criteria = new ManualStopReadCriteriaRecord() }, definition.Steps[1]] };
-        JsonSerializer.Serialize(manualOnly, options).ShouldContain("\"continuous\":true");
+        JsonSerializer.Serialize(manualOnly, options).ShouldNotContain("\"continuous\"");
+        manualOnly.MapTo().Steps[0].ShouldBeOfType<ReadStep>().EffectiveCriteria.IsContinuous.ShouldBeTrue();
+        var oldSnapshot = JsonSerializer.Serialize((ReadRecord)manualOnly.Steps[0] with { LegacyContinuous = true }, options);
+        JsonSerializer.Deserialize<ReadRecord>(oldSnapshot, options)!.LegacyContinuous.ShouldBe(true);
     }
 
     [TestMethod]
@@ -705,7 +709,7 @@ public sealed class PipelineFilesTests
                 await using var insert = new NpgsqlCommand("INSERT INTO public.customers VALUES (7, 'Ana')", db);
                 await insert.ExecuteNonQueryAsync(_ct);
             }
-            var input = new PostgresInputStep("postgres", host, connection.Port.ToString(), database,
+            var input = new SqlInputStep("postgres", host, connection.Port.ToString(), database,
                 username, "${secret.PG_TEST_PASSWORD}", "Disable", "SELECT id, name FROM public.customers", []);
 
             var discovered = await _sut.DiscoverPostgres(input, _ct);
@@ -722,6 +726,9 @@ public sealed class PipelineFilesTests
             result.RowsRead.ShouldBe(1);
             result.RowsWritten.ShouldBe(1);
             (await File.ReadAllTextAsync(Path.Combine(_root, "output/postgres.csv"), _ct)).Replace("\r\n", "\n").ShouldBe("id,name\n7,Ana\n");
+
+            await AssertReferenceEnrichment(new PostgresProviderRecord("reference", input.Host, input.Port, input.Database,
+                input.Username, input.Password, input.SslMode, input.Query, discovered), join: true, _ct);
         }
         finally
         {
@@ -1432,7 +1439,7 @@ public sealed class PipelineFilesTests
         }, _ct);
         try
         {
-            var api = new ApiInputStep("api", $"http://127.0.0.1:{port}/items", [], dataPath, Format: format);
+            var api = new HttpInputStep("api", $"http://127.0.0.1:{port}/items", [], dataPath, Format: format);
             var discovery = await _sut.DiscoverApi(api, _ct);
             discovery.Schema.Select(column => column.Name).ShouldBe(["id"]);
             discovery.DataPaths.ShouldContain(format == "json" ? "payload.items" : "items");
@@ -1526,7 +1533,7 @@ public sealed class PipelineFilesTests
         try
         {
             var url = $"http://127.0.0.1:{port}/items";
-            var api = new ApiInputStep("api", url, [], "data.rows");
+            var api = new HttpInputStep("api", url, [], "data.rows");
             var discovery = await _sut.DiscoverApi(api, _ct);
             discovery.Schema.Select(column => column.Name).ShouldBe(["customer.id"]);
             discovery.DataPaths.ShouldContain("data.rows");
@@ -1608,6 +1615,25 @@ public sealed class PipelineFilesTests
 
         await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Definition(), _ => Task.FromResult(true), _ct));
 
+        Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public async Task Execute_WhenRunIsInterruptedDuringUnbatchedRead_ThenPublishesNothing()
+    {
+        var rows = string.Join('\n', Enumerable.Range(1, 1500).Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), $"id\n{rows}\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "data.csv", [new("id", ColumnTypeRecord.Int64)]),
+                new EndOfInputReadCriteriaRecord()),
+            new WriteRecord("write", new CsvProviderRecord("output", "interrupted.csv", []))
+        ]);
+        var checks = 0;
+
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Guid.NewGuid(), definition,
+            _ => Task.FromResult(Interlocked.Increment(ref checks) > 0), _ => Task.FromResult(false), null, _ct));
+
+        checks.ShouldBe(1);
         Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
     }
 

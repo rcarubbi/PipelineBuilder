@@ -2,12 +2,13 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Routing;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.UseCases.Audit;
 
 namespace PipelineBuilder.Presentation.Middleware;
 
 public sealed class AuditLogMiddleware(RequestDelegate next, ILogger<AuditLogMiddleware> logger)
 {
-    public async Task InvokeAsync(HttpContext context)
+    public async Task InvokeAsync(HttpContext context, IUseCase<RecordAuditEventInput, RecordAuditEventOutput> recordAudit)
     {
         try
         {
@@ -30,12 +31,12 @@ public sealed class AuditLogMiddleware(RequestDelegate next, ILogger<AuditLogMid
 
                 try
                 {
-                    await context.RequestServices.GetRequiredService<IAuditLogService>().Record(
-                        new AuditEventInput(DateTimeOffset.UtcNow, actorId, actor,
+                    var result = await recordAudit.Handle(new(new AuditEventInput(DateTimeOffset.UtcNow, actorId, actor,
                             $"{context.Request.Method} {route}", target,
                             $"{context.Request.PathBase}{context.Request.Path}{context.Request.QueryString}",
-                            context.Response.StatusCode),
-                        CancellationToken.None);
+                            context.Response.StatusCode)), CancellationToken.None);
+                    if (result.IsError) logger.LogError("Could not persist audit event for {Method} {Route}: {Errors}.",
+                        context.Request.Method, route, string.Join("; ", result.Errors.Select(error => error.Description)));
                 }
                 catch (Exception exception)
                 {

@@ -16,7 +16,7 @@ public sealed class SaveScheduleCommand(IScheduleRepository repository, ISchedul
         var current = await queries.GetSchedule(input.Id, ct);
         if (current is { Pipelines.Length: > 0 } &&
             !string.Equals(current.Alias, input.Alias.Trim(), StringComparison.OrdinalIgnoreCase))
-            return Error.Conflict("Schedule.HasTriggers", "Remove schedule trigger blocks before changing this alias.");
+            return Error.Conflict(ScheduleErrorCodes.HasTriggers, "Remove schedule trigger blocks before changing this alias.");
         var saved = await repository.Save(input.Id, input.ExpectedRevision, input.Alias.Trim(), input.CronExpression.Trim(), input.IsEnabled, ct);
         if (saved.IsError) return saved.Errors;
         var schedule = (await queries.GetSchedule(input.Id, ct))!;

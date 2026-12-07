@@ -1,61 +1,40 @@
+using System.CommandLine;
+using Microsoft.Extensions.Options;
 using PipelineBuilder.Application;
 using PipelineBuilder.Infrastructure;
 using PipelineBuilder.Presentation;
+using PipelineBuilder.Presentation.Commands;
 using PipelineBuilder.Presentation.Middleware;
 using Serilog;
 using TickerQ.DependencyInjection;
 using TickerQ.Utilities.Enums;
-using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
-using PipelineBuilder.Infrastructure.Persistence;
-using PipelineBuilder.Application.Interfaces;
-using System.Text;
 
-var createAdmin = args.Length > 0 && args[0] == "--create-admin";
-var resetPassword = args.Length > 0 && args[0] == "--reset-password";
-var builder = WebApplication.CreateBuilder(createAdmin || resetPassword ? args.Skip(1).ToArray() : args);
-builder.Host.UseSerilog((context, configuration) => configuration.ReadFrom.Configuration(context.Configuration).WriteTo.Console());
-builder.Services.AddPresentation(builder.Configuration, builder.Environment).AddApplication().AddInfrastructure(builder.Configuration, builder.Environment);
+var commandLine = new MaintenanceCommandLine();
+IServiceScopeFactory? scopes = null;
+commandLine.Root.SetAction(async (parseResult, ct) =>
+{
+    var createAdmin = parseResult.GetValue(commandLine.CreateAdminOption);
+    var resetPassword = parseResult.GetValue(commandLine.ResetPasswordOption);
+    if (createAdmin && resetPassword)
+    {
+        await Console.Error.WriteLineAsync("Choose either --create-admin or --reset-password.");
+        return 2;
+    }
+    if (createAdmin) return await CreateAdminCommand.ExecuteAsync(scopes!, ct);
+    if (resetPassword) return await ResetPasswordCommand.ExecuteAsync(scopes!, ct);
+    return 0;
+});
+
+var parsedArgs = commandLine.Root.Parse(args);
+var isMaintenanceCommand = parsedArgs.GetValue(commandLine.CreateAdminOption) || parsedArgs.GetValue(commandLine.ResetPasswordOption);
+var builder = CreateWebApplicationBuilder(isMaintenanceCommand ? parsedArgs.UnmatchedTokens.ToArray() : args);
 var app = builder.Build();
-if (createAdmin)
+if (isMaintenanceCommand)
 {
-    await using var scope = app.Services.CreateAsyncScope();
-    var services = scope.ServiceProvider;
-    var db = services.GetRequiredService<PipelineDbContext>();
-    await db.Initialize(CancellationToken.None);
-    Console.Write("Administrator email: ");
-    var email = Console.ReadLine()?.Trim();
-    if (string.IsNullOrWhiteSpace(email)) throw new InvalidOperationException("Administrator email is required.");
-    Console.Write("Administrator password: ");
-    var password = ReadPassword();
-    Console.WriteLine();
-    var result = await services.GetRequiredService<IAccountService>().CreateInitialAdmin(email, password, CancellationToken.None);
-    if (result.IsError)
-        throw new InvalidOperationException(string.Join(Environment.NewLine, result.Errors.Select(error => error.Description)));
-    Console.WriteLine("Initial administrator created.");
-    return;
+    scopes = app.Services.GetRequiredService<IServiceScopeFactory>();
+    return await parsedArgs.InvokeAsync();
 }
-if (resetPassword)
-{
-    await using var scope = app.Services.CreateAsyncScope();
-    var services = scope.ServiceProvider;
-    await services.GetRequiredService<PipelineDbContext>().Initialize(CancellationToken.None);
-    Console.Write("Account email: ");
-    var email = Console.ReadLine()?.Trim();
-    if (string.IsNullOrWhiteSpace(email)) throw new InvalidOperationException("Account email is required.");
-    var users = services.GetRequiredService<UserManager<PipelineUser>>();
-    var user = await users.FindByEmailAsync(email);
-    if (user is null) throw new InvalidOperationException("No account exists with that email.");
-    Console.Write("New password: ");
-    var password = ReadPassword();
-    Console.WriteLine();
-    var token = await users.GeneratePasswordResetTokenAsync(user);
-    var result = await users.ResetPasswordAsync(user, token, password);
-    if (!result.Succeeded)
-        throw new InvalidOperationException(string.Join(Environment.NewLine, result.Errors.Select(error => error.Description)));
-    Console.WriteLine("Password reset. Sign in with the new password.");
-    return;
-}
+
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 if (app.Environment.IsDevelopment())
@@ -65,29 +44,27 @@ if (app.Environment.IsDevelopment())
 }
 app.UseRouting();
 app.UseRateLimiter();
-app.UseCors("Designer");
+app.UseCors(CorsPolicyNames.Designer);
 app.UseAuthentication();
-if (!app.Services.GetRequiredService<PipelineBuilder.Presentation.DependencyInjection.AuthenticationMode>().UsesJwt)
+if (!app.Services.GetRequiredService<IOptions<AuthenticationOptions>>().Value.UsesJwt)
     app.UseCsrfValidation(app.Environment);
 app.UseAuthorization();
-app.UseMiddleware<PipelineBuilder.Presentation.Middleware.AuditLogMiddleware>();
+app.UseMiddleware<AuditLogMiddleware>();
 app.MapControllers();
 app.MapHealthChecks("/health/live", new() { Predicate = _ => false });
 app.MapHealthChecks("/health/ready", new() { Predicate = check => check.Tags.Contains("ready") });
 app.UseTickerQ(TickerQStartMode.Manual);
 await app.RunAsync();
+return 0;
 
-static string ReadPassword()
+static WebApplicationBuilder CreateWebApplicationBuilder(string[] args)
 {
-    var password = new StringBuilder();
-    while (true)
-    {
-        var key = Console.ReadKey(intercept: true);
-        if (key.Key == ConsoleKey.Enter) break;
-        if (key.Key == ConsoleKey.Backspace && password.Length > 0) password.Length--;
-        else if (!char.IsControl(key.KeyChar)) password.Append(key.KeyChar);
-    }
-    return password.ToString();
+    var builder = WebApplication.CreateBuilder(args);
+    builder.Host.UseSerilog((context, configuration) => configuration.ReadFrom.Configuration(context.Configuration).WriteTo.Console());
+    builder.Services.AddPresentation(builder.Configuration, builder.Environment)
+        .AddApplication()
+        .AddInfrastructure(builder.Configuration, builder.Environment);
+    return builder;
 }
 
 public partial class Program

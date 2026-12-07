@@ -23,6 +23,7 @@ using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Presentation.Controllers;
 using PipelineBuilder.Presentation;
 using PipelineBuilder.Presentation.Middleware;
+using PipelineBuilder.Presentation.Commands;
 using Shouldly;
 
 namespace PipelineBuilder.Architecture.Tests;
@@ -47,6 +48,39 @@ public sealed class ArchitectureTests
 
         handlers.ShouldNotBeEmpty();
         handlers.ShouldAllBe(t => t.Name.EndsWith("Command", StringComparison.Ordinal) || t.Name.EndsWith("Query", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void Presentation_When_InspectingControllers_Then_UsesSharedBaseAndMethodUseCases()
+    {
+        var controllers = typeof(PipelinesController).Assembly.GetTypes()
+            .Where(type => type.IsClass && !type.IsAbstract && type.Namespace == typeof(PipelinesController).Namespace &&
+                typeof(ControllerBase).IsAssignableFrom(type) && type != typeof(ApiController)).ToArray();
+
+        controllers.ShouldNotBeEmpty();
+        controllers.ShouldAllBe(type => typeof(ApiController).IsAssignableFrom(type));
+        controllers.SelectMany(type => type.GetConstructors()).SelectMany(constructor => constructor.GetParameters())
+            .ShouldNotContain(parameter => parameter.ParameterType.IsGenericType &&
+                parameter.ParameterType.GetGenericTypeDefinition() == typeof(IUseCase<,>));
+    }
+
+    [TestMethod]
+    public void Application_When_InspectingPorts_Then_HasNoServiceInterfaces()
+    {
+        typeof(IInput).Assembly.GetTypes().Where(type => type.IsInterface)
+            .ShouldNotContain(type => type.Name.EndsWith("Service", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void MaintenanceCommandLine_WhenParsingMaintenanceFlags_ThenLeavesHostArgumentsForWebApplication()
+    {
+        var commands = new MaintenanceCommandLine();
+        var parsed = commands.Root.Parse(["--create-admin", "--environment", "Development"]);
+
+        parsed.Errors.ShouldBeEmpty();
+        parsed.GetValue(commands.CreateAdminOption).ShouldBeTrue();
+        parsed.GetValue(commands.ResetPasswordOption).ShouldBeFalse();
+        parsed.UnmatchedTokens.ShouldBe(["--environment", "Development"]);
     }
 
     [TestMethod]

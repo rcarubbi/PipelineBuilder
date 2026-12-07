@@ -10,7 +10,7 @@ public sealed class PipelineValidationTests
     [TestMethod]
     public void Analyze_WhenRabbitAckAfterCommitHasNoBatch_ThenRejectsDefinition()
     {
-        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+        var rabbit = new MessageDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
             "/", "orders", "", "", [new("id", ColumnType.Int64)]);
         var definition = new PipelineDefinition(1, [
             new ReadStep("read", rabbit),
@@ -19,13 +19,13 @@ public sealed class PipelineValidationTests
 
         var issues = PipelineValidation.Analyze(definition).Issues;
 
-        issues.ShouldContain(issue => issue.Message == "RabbitMQ After downstream commit requires a nonzero Read batch size.");
+        issues.ShouldContain(issue => issue.Message == "Message acknowledgment after downstream commit requires nonzero Read batching.");
     }
 
     [TestMethod]
     public void Analyze_WhenRabbitUntilStoppedIsBoundedByRecordLimit_ThenAcceptsRead()
     {
-        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+        var rabbit = new MessageDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
             "/", "orders", "", "", [new("id", ColumnType.Int64)]);
         var definition = new PipelineDefinition(1, [
             new ReadStep("read", rabbit, ReadCriteria.ManualStop, MaxRecords: 100, BatchSize: 10),
@@ -33,6 +33,36 @@ public sealed class PipelineValidationTests
         ]);
 
         PipelineValidation.Analyze(definition).Issues.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void Analyze_WhenReadCriterionAndCombinesRowAndEndOfInput_ThenRejectsDefinition()
+    {
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("id", ColumnType.Int64)]),
+                 ReadCriteria.And(
+                    ReadCriteria.Match(new ComparisonPredicate("id", ComparisonOperator.Equal, "1")),
+                    ReadCriteria.EndOfInput
+                 )),
+            new WriteStep("write", new CsvDataProvider("destination", "out.csv", []))
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldContain(issue =>
+            issue.Message == "AND Read criteria must combine conditions from the same event type.");
+    }
+
+    [TestMethod]
+    public void Analyze_WhenReadCriterionNegatesManualStop_ThenRejectsDefinition()
+    {
+        var rabbit = new MessageDataProvider("source", "broker", "5672", "pipeline", "${secret.PASSWORD}",
+            "/", "orders", "", "", [new("id", ColumnType.Int64)], AcknowledgmentMode: "OnReceipt");
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit, ReadCriteria.Not(ReadCriteria.ManualStop), BatchSize: 10),
+            new WriteStep("write", new CsvDataProvider("destination", "out.csv", []))
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldContain(issue =>
+            issue.Message == "NOT Read criteria can only negate row conditions.");
     }
 
     [TestMethod]
@@ -65,7 +95,7 @@ public sealed class PipelineValidationTests
     [TestMethod]
     public void Analyze_WhenRabbitGroupingIsUnboundedOrRunningToRabbit_ThenRejectsDefinition()
     {
-        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+        var rabbit = new MessageDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
             "/", "orders", "", "", [new("id", ColumnType.Int64)]);
         var aggregate = new GroupAggregateStep("aggregate", ["id"], [
             new AggregateColumn(null, new("count", ColumnType.Int64), AggregateOperation.Count)
@@ -77,7 +107,7 @@ public sealed class PipelineValidationTests
         ]);
 
         PipelineValidation.Analyze(unbounded).Issues
-            .ShouldContain(issue => issue.Message == "RabbitMQ grouping requires a hard source record limit.");
+            .ShouldContain(issue => issue.Message == "Message-source grouping requires a hard source record limit.");
 
         var runningToRabbit = new PipelineDefinition(1, [
             new ReadStep("read", rabbit, MaxRecords: 100, BatchSize: 10),
@@ -86,7 +116,7 @@ public sealed class PipelineValidationTests
         ]);
 
         PipelineValidation.Analyze(runningToRabbit).Issues
-            .ShouldContain(issue => issue.Message == "RabbitMQ running aggregation requires Publish update events on the Write block.");
+            .ShouldContain(issue => issue.Message == "The selected output provider does not support running aggregation.");
 
         var runningWithUpdates = new PipelineDefinition(1, [
             new ReadStep("read", rabbit, MaxRecords: 100, BatchSize: 10),
@@ -100,11 +130,11 @@ public sealed class PipelineValidationTests
         var runningToApi = new PipelineDefinition(1, [
             new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("id", ColumnType.Int64)]), BatchSize: 10),
             aggregate,
-            new WriteStep("write", new ApiDataProvider("api-output", "https://example.test/items", []))
+            new WriteStep("write", new HttpDataProvider("api-output", "https://example.test/items", []))
         ]);
 
         PipelineValidation.Analyze(runningToApi).Issues
-            .ShouldContain(issue => issue.Message == "Running aggregation does not support API output.");
+            .ShouldContain(issue => issue.Message == "The selected output provider does not support running aggregation.");
     }
 
     [TestMethod]
@@ -114,7 +144,7 @@ public sealed class PipelineValidationTests
             new AggregateColumn(null, new("count", ColumnType.Int64), AggregateOperation.Count)
         ]);
         var untilStopped = new PipelineDefinition(1, [
-            new ReadStep("read", new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+            new ReadStep("read", new MessageDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
                 "/", "orders", "", "", [new("id", ColumnType.Int64)]), ReadCriteria.ManualStop),
             aggregate,
             new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
@@ -122,7 +152,7 @@ public sealed class PipelineValidationTests
         PipelineValidation.Analyze(untilStopped).Issues
             .ShouldContain(issue => issue.Message == "Whole-run aggregation cannot finish on a manual-stop-only read; choose Running aggregation.");
 
-        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+        var rabbit = new MessageDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
             "/", "orders", "", "", [new("id", ColumnType.Int64)]);
         var finiteRabbit = new PipelineDefinition(1, [
             new ReadStep("read", rabbit),
@@ -130,7 +160,7 @@ public sealed class PipelineValidationTests
             new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
         ]);
         PipelineValidation.Analyze(finiteRabbit).Issues
-            .ShouldContain(issue => issue.Message == "Whole-run aggregation on RabbitMQ requires On receipt acknowledgments.");
+            .ShouldContain(issue => issue.Message == "Whole-run aggregation on a message source requires On receipt acknowledgments.");
     }
 
     [TestMethod]
@@ -145,7 +175,7 @@ public sealed class PipelineValidationTests
 
         var issues = PipelineValidation.Analyze(definition).Issues;
 
-        issues.ShouldContain(issue => issue.Message == "Manual stop is valid only for messaging providers such as RabbitMQ.");
+        issues.ShouldContain(issue => issue.Message == "Manual stop is valid only for message providers.");
     }
 
     private PipelineDefinition _sut = null!;
@@ -261,7 +291,7 @@ public sealed class PipelineValidationTests
     {
         _sut = new(1, [
             new CsvStep("csv", "in.csv", [new("id", ColumnType.Int64)]),
-            new LookupStep("lookup", "reference.csv", [new("key", ColumnType.Int64), new("region", ColumnType.String)],
+            new LookupStep("lookup", new(new CsvDataProvider("reference", "reference.csv", [new("key", ColumnType.Int64), new("region", ColumnType.String)])),
                 "id", "key", [new("region", new("region", ColumnType.String, true))], LookupMissingAction.Keep),
             new CsvOutputStep("out", "out.csv")
         ]);
@@ -277,7 +307,7 @@ public sealed class PipelineValidationTests
     {
         _sut = new(1, [
             new CsvStep("csv", "in.csv", [new("id", ColumnType.Int64), new("region", ColumnType.String)]),
-            new LookupStep("lookup", "reference.csv", [new("key", ColumnType.String), new("area", ColumnType.String)],
+            new LookupStep("lookup", new(new CsvDataProvider("reference", "reference.csv", [new("key", ColumnType.String), new("area", ColumnType.String)])),
                 "id", "key", [new("area", new("region", ColumnType.String, true))]),
             new CsvOutputStep("out", "out.csv")
         ]);
@@ -293,8 +323,8 @@ public sealed class PipelineValidationTests
     {
         _sut = new(1, [
             new CsvStep("csv", "trades.csv", [new("account", ColumnType.Int64), new("symbol", ColumnType.String)]),
-            new JoinStep("join", "accounts.parquet", "parquet",
-                [new("account_id", ColumnType.Int64), new("ticker", ColumnType.String), new("region", ColumnType.String)],
+            new JoinStep("join", new(new ParquetDataProvider("reference", "accounts.parquet",
+                [new("account_id", ColumnType.Int64), new("ticker", ColumnType.String), new("region", ColumnType.String)])),
                 [new("account", "account_id"), new("symbol", "ticker")],
                 [new("region", new("region", ColumnType.String, true))]),
             new CsvOutputStep("out", "enriched.csv")
@@ -313,7 +343,7 @@ public sealed class PipelineValidationTests
     {
         _sut = new(1, [
             new CsvStep("csv", "trades.csv", [new("account", ColumnType.Int64)]),
-            new JoinStep("join", "accounts.csv", "csv", [new("account_id", ColumnType.String), new("region", ColumnType.String)],
+            new JoinStep("join", new(new CsvDataProvider("reference", "accounts.csv", [new("account_id", ColumnType.String), new("region", ColumnType.String)])),
                 [new("account", "account_id"), new("account", "account_id")],
                 [new("region", new("account", ColumnType.String, true))]),
             new CsvOutputStep("out", "enriched.csv")
@@ -330,7 +360,7 @@ public sealed class PipelineValidationTests
     public void Analyze_When_ApiInputUsesServerSecretReference_Then_AcceptsApiSource()
     {
         var pipeline = new PipelineDefinition(1, [
-            new ApiInputStep("api", "https://example.com/items", [new("id", ColumnType.Int64)],
+            new HttpInputStep("api", "https://example.com/items", [new("id", ColumnType.Int64)],
                 Authentication: "bearer", Token: "${secret.API_TOKEN}", DataPath: "data.items"),
             new CsvOutputStep("out", "items.csv")
         ]);
@@ -342,7 +372,7 @@ public sealed class PipelineValidationTests
     public void Analyze_When_ApiInputContainsLiteralCredential_Then_RejectsIt()
     {
         var pipeline = new PipelineDefinition(1, [
-            new ApiInputStep("api", "https://example.com/items", [new("id", ColumnType.Int64)],
+            new HttpInputStep("api", "https://example.com/items", [new("id", ColumnType.Int64)],
                 Authentication: "bearer", Token: "do-not-store"),
             new CsvOutputStep("out", "items.csv")
         ]);
@@ -354,7 +384,7 @@ public sealed class PipelineValidationTests
     public void Analyze_When_PostgresInputUsesSecretPassword_Then_AcceptsExternalSource()
     {
         var pipeline = new PipelineDefinition(1, [
-            new PostgresInputStep("postgres", "db.example", "5432", "customers", "reader", "${secret.PG_PASSWORD}", "Require",
+            new SqlInputStep("postgres", "db.example", "5432", "customers", "reader", "${secret.PG_PASSWORD}", "Require",
                 "SELECT id FROM customers", [new("id", ColumnType.Int64)]),
             new CsvOutputStep("out", "customers.csv")
         ]);
@@ -366,7 +396,7 @@ public sealed class PipelineValidationTests
     public void Analyze_When_PostgresInputContainsLiteralPassword_Then_RejectsIt()
     {
         var pipeline = new PipelineDefinition(1, [
-            new PostgresInputStep("postgres", "db.example", "5432", "customers", "reader", "plain-text", "Require",
+            new SqlInputStep("postgres", "db.example", "5432", "customers", "reader", "plain-text", "Require",
                 "SELECT id FROM customers", [new("id", ColumnType.Int64)]),
             new CsvOutputStep("out", "customers.csv")
         ]);

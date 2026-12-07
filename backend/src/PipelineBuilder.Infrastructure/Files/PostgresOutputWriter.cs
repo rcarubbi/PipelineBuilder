@@ -10,7 +10,7 @@ internal static class PostgresOutputWriter
 {
     private const int CancellationCheckInterval = 1024;
 
-    public static async Task<long> Write(PostgresDataProvider provider, Column[] schema,
+    public static async Task<long> Write(SqlDataProvider provider, Column[] schema,
         IAsyncEnumerable<PipelineFiles.PipelineRow> rows, int batchSize,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
@@ -85,7 +85,7 @@ internal static class PostgresOutputWriter
         await Task.CompletedTask;
     }
 
-    private static async Task<long> WriteDirect(NpgsqlConnection connection, NpgsqlTransaction transaction, PostgresDataProvider provider, Column[] schema,
+    private static async Task<long> WriteDirect(NpgsqlConnection connection, NpgsqlTransaction transaction, SqlDataProvider provider, Column[] schema,
         IAsyncEnumerable<Dictionary<string, object?>> rows, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(InsertSql(provider, schema), connection, transaction);
@@ -111,7 +111,7 @@ internal static class PostgresOutputWriter
         return written;
     }
 
-    private static async Task<long> WriteStaged(NpgsqlConnection connection, NpgsqlTransaction transaction, PostgresDataProvider provider, Column[] schema,
+    private static async Task<long> WriteStaged(NpgsqlConnection connection, NpgsqlTransaction transaction, SqlDataProvider provider, Column[] schema,
         IAsyncEnumerable<Dictionary<string, object?>> rows, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         var stageName = $"pipelinebuilder_{Guid.NewGuid():N}";
@@ -171,7 +171,7 @@ internal static class PostgresOutputWriter
         catch (InvalidCastException ex) { throw new PipelineDataException($"Output value for column '{column.Name}' does not match its configured type.", blockId, ex); }
     }
 
-    private static void ValidateRow(PostgresDataProvider provider, Column[] schema, Dictionary<string, object?> row)
+    private static void ValidateRow(SqlDataProvider provider, Column[] schema, Dictionary<string, object?> row)
     {
         foreach (var column in schema)
         {
@@ -184,14 +184,14 @@ internal static class PostgresOutputWriter
         }
     }
 
-    private static string InsertSql(PostgresDataProvider provider, Column[] schema)
+    private static string InsertSql(SqlDataProvider provider, Column[] schema)
     {
         var columns = string.Join(", ", schema.Select(column => Quote(column.Name)));
         var values = string.Join(", ", schema.Select((_, index) => $"@p{index}"));
         return $"INSERT INTO {Target(provider)} ({columns}) VALUES ({values}){ConflictSql(provider, schema)}";
     }
 
-    private static string ConflictSql(PostgresDataProvider provider, Column[] schema)
+    private static string ConflictSql(SqlDataProvider provider, Column[] schema)
     {
         if (provider.WriteMode != "Upsert") return "";
         var keys = provider.ConflictColumns ?? [];
@@ -203,7 +203,7 @@ internal static class PostgresOutputWriter
             : $" ON CONFLICT ({target}) DO UPDATE SET {string.Join(", ", updates)}";
     }
 
-    private static string Target(PostgresDataProvider provider) => $"{Quote(provider.TargetSchema)}.{Quote(provider.TargetTable)}";
+    private static string Target(SqlDataProvider provider) => $"{Quote(provider.TargetSchema)}.{Quote(provider.TargetTable)}";
 
     private static string SqlType(Column column) => column.Type switch
     {
@@ -232,7 +232,7 @@ internal static class PostgresOutputWriter
 
     private static string Quote(string identifier) => $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
-    private static void ValidateIdentifiers(PostgresDataProvider provider)
+    private static void ValidateIdentifiers(SqlDataProvider provider)
     {
         if (new[] { provider.TargetSchema, provider.TargetTable }.Any(identifier => string.IsNullOrWhiteSpace(identifier) ||
                 identifier.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(identifier) > 63))

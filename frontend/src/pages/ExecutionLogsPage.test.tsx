@@ -53,11 +53,13 @@ it('shows OK and its summary in green, and Failure and its reason in red', async
   expect(screen.getAllByRole('link', { name: 'Open run details' })[0]).toHaveAttribute('href', '/run/run-1');
 });
 
-it('does not present queued, running or cancelled runs as successful', async () => {
-  vi.mocked(api.history).mockResolvedValue({ page: 1, hasMore: false, totalCount: 3, runs: ['Queued', 'Running', 'Cancelled'].map(status => ({ ...run, id: `run-${status}`, status: status as Run['status'] })) });
+it('distinguishes queued, running, cancelled and gracefully stopped runs', async () => {
+  vi.mocked(api.history).mockResolvedValue({ page: 1, hasMore: false, totalCount: 4, runs: ['Queued', 'Running', 'Cancelled', 'Stopped'].map(status => ({ ...run, id: `run-${status}`, status: status as Run['status'] })) });
   render(<ExecutionLogsPage />);
 
-  for (const status of ['Queued', 'Running', 'Cancelled']) expect((await screen.findByText(status)).closest('.run-result')).toHaveClass('run-pending');
+  for (const status of ['Queued', 'Running', 'Cancelled', 'Stopped']) expect((await screen.findByText(status)).closest('.run-result')).toHaveClass('run-pending');
+  expect(screen.getByText('Execution stopped gracefully.')).toBeInTheDocument();
+  expect(screen.getByText('Execution was cancelled.')).toBeInTheDocument();
   expect(screen.queryByText('OK')).not.toBeInTheDocument();
 });
 

@@ -37,14 +37,17 @@ public sealed class ExecuteNextRunCommandTests
         _run = new ClaimedRunRecord(Guid.NewGuid(), Guid.NewGuid(), 2,
             new RunSnapshotRecord(definition, "test", new(), "1"));
         _queries.Setup(queries => queries.GetPipelineName(_run.PipelineId, _ct)).ReturnsAsync("Customers");
-        _repository.Setup(repository => repository.IsCancellationRequested(_run.Id, _ct)).ReturnsAsync(false);
+        _repository.Setup(repository => repository.IsExecutionAbortRequested(_run.Id, _ct)).ReturnsAsync(false);
         _repository.Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(false);
+        _repository.Setup(repository => repository.LockRun(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _repository.Setup(repository => repository.GetRunState(_run.Id, _ct))
+            .ReturnsAsync(new RunExecutionState("Running", "None", false, null));
         _repository.Setup(repository => repository.ClaimNext(_ct, It.IsAny<int>(), It.IsAny<int>())).ReturnsAsync(_run);
         _repository.Setup(repository => repository.RecordStepLog(_run.Id, It.IsAny<StepExecutionLogRecord>(), _ct))
             .Returns(Task.CompletedTask);
         _repository.Setup(repository => repository.LockTriggerGraph(_ct)).Returns(Task.CompletedTask);
         _repository.Setup(repository => repository.Complete(_run.Id, It.IsAny<string>(),
-            It.IsAny<ExecutionResultRecord?>(), It.IsAny<string?>(), It.IsAny<string?>(), _ct)).Returns(Task.CompletedTask);
+            It.IsAny<ExecutionResultRecord?>(), It.IsAny<string?>(), It.IsAny<string?>(), _ct)).ReturnsAsync(true);
         _files.Setup(files => files.Execute(_run.Id, definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
             It.IsAny<Func<CancellationToken, Task<bool>>?>(),
             It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
@@ -54,7 +57,7 @@ public sealed class ExecuteNextRunCommandTests
         _transaction.Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
         _transaction.Setup(transaction => transaction.DisposeAsync()).Returns(ValueTask.CompletedTask);
         _failureAlerts.Setup(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct)).Returns(Task.CompletedTask);
-        _stopSubscriptions.Setup(subscriptions => subscriptions.Open(_run.Id, _run.PipelineId, "test", _ct)).Returns(Task.CompletedTask);
+        _stopSubscriptions.Setup(subscriptions => subscriptions.Open(_run, _ct)).Returns(Task.CompletedTask);
         _stopSubscriptions.Setup(subscriptions => subscriptions.Close(_run.Id)).Returns(Task.CompletedTask);
         _sut = new(_repository.Object, new RunAdmission(_repository.Object), _queries.Object, _files.Object, _catalog.Object,
             _unitOfWork.Object, _failureAlerts.Object, _stopSubscriptions.Object, NullLogger<ExecuteNextRunCommand>.Instance);
@@ -69,9 +72,13 @@ public sealed class ExecuteNextRunCommandTests
             .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });
         var sequence = new MockSequence();
         _unitOfWork.InSequence(sequence).Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
+        _repository.InSequence(sequence).Setup(repository => repository.LockRun(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _repository.InSequence(sequence).Setup(repository => repository.GetRunState(_run.Id, _ct))
+            .ReturnsAsync(new RunExecutionState("Running", "None", false, null));
         _catalog.InSequence(sequence).Setup(catalog => catalog.PublishOutput(_run.Id, _output, _ct)).Returns(Task.CompletedTask);
+        _repository.InSequence(sequence).Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(false);
         _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Succeeded",
-            It.IsAny<ExecutionResultRecord?>(), null, null, _ct)).Returns(Task.CompletedTask);
+            It.IsAny<ExecutionResultRecord?>(), null, null, _ct)).ReturnsAsync(true);
         _transaction.InSequence(sequence).Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
 
         var result = await _sut.Handle(new(), _ct);
@@ -100,7 +107,7 @@ public sealed class ExecuteNextRunCommandTests
         var targetId = ConfigureCompletionTrigger("Success", "Any");
         RunSnapshotRecord? queuedSnapshot = null;
         _repository.Setup(repository => repository.Enqueue(targetId, 1, It.IsAny<RunSnapshotRecord>(), _ct, _run.Id))
-            .Callback<Guid, int, RunSnapshotRecord, CancellationToken, Guid?>((_, _, snapshot, _, _) => queuedSnapshot = snapshot)
+            .Callback<Guid, int, RunSnapshotRecord, CancellationToken, Guid?, RunOverlapPolicy>((_, _, snapshot, _, _, _) => queuedSnapshot = snapshot)
             .ReturnsAsync(new RunRecord(Guid.NewGuid(), targetId, 1, "test", "Queued", DateTimeOffset.UtcNow, null, null, 0, 0, null, null));
 
         await _sut.Handle(new(), _ct);
@@ -162,8 +169,11 @@ public sealed class ExecuteNextRunCommandTests
             .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
         var sequence = new MockSequence();
         _unitOfWork.InSequence(sequence).Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
+        _repository.InSequence(sequence).Setup(repository => repository.LockRun(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _repository.InSequence(sequence).Setup(repository => repository.GetRunState(_run.Id, _ct))
+            .ReturnsAsync(new RunExecutionState("Running", "None", false, null));
         _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Failed", null, "Input failed.", "input", _ct))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(true);
         _failureAlerts.InSequence(sequence).Setup(alerts => alerts.Queue(
                 new RunFailureAlertRecord(_run.Id, _run.PipelineId, "Customers", _run.Revision, "test", RunTriggers.Manual,
                     "input", "Input failed."), _ct))
@@ -180,9 +190,11 @@ public sealed class ExecuteNextRunCommandTests
     {
         var sequence = new MockSequence();
         _repository.InSequence(sequence).Setup(repository => repository.LockRun(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _repository.InSequence(sequence).Setup(repository => repository.GetRunState(_run.Id, _ct))
+            .ReturnsAsync(new RunExecutionState("Running", "None", false, null));
         _repository.InSequence(sequence).Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(true);
         _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Stopped",
-            It.IsAny<ExecutionResultRecord>(), null, null, _ct)).Returns(Task.CompletedTask);
+            It.IsAny<ExecutionResultRecord>(), null, null, _ct)).ReturnsAsync(true);
 
         await _sut.Handle(new(), _ct);
 
@@ -244,5 +256,42 @@ public sealed class ExecuteNextRunCommandTests
         _repository.Verify(repository => repository.Complete(_run.Id, "Cancelled", null, null, null, _ct), Times.Once);
         _catalog.Verify(catalog => catalog.PublishOutput(_run.Id, It.IsAny<FinalizedRunOutput>(), _ct), Times.Never);
         _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenStopSubscriptionIsLost_ThenFinalizesInterruptionAfterExecutionExits()
+    {
+        _repository.Setup(repository => repository.GetRunState(_run.Id, _ct))
+            .ReturnsAsync(new RunExecutionState("Running", "None", true, "The Stop subscription was lost."));
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ThrowsAsync(new OperationCanceledException("Run interrupted."));
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.Complete(_run.Id, "Interrupted", null,
+            "The Stop subscription was lost.", null, _ct), Times.Once);
+        _repository.Verify(repository => repository.Complete(_run.Id, "Cancelled", null,
+            It.IsAny<string?>(), It.IsAny<string?>(), _ct), Times.Never);
+        _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenInterruptionWinsBeforeOutputPublication_ThenDoesNotPublishOrTriggerSuccess()
+    {
+        _repository.Setup(repository => repository.GetRunState(_run.Id, _ct))
+            .ReturnsAsync(new RunExecutionState("Running", "None", true, "The Stop subscription was lost."));
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.Complete(_run.Id, "Interrupted", It.Is<ExecutionResultRecord>(result => result.RowsRead == 4),
+            "The Stop subscription was lost.", null, _ct), Times.Once);
+        _catalog.Verify(catalog => catalog.PublishOutput(_run.Id, _output, _ct), Times.Never);
+        _repository.Verify(repository => repository.LockTriggerGraph(_ct), Times.Never);
     }
 }

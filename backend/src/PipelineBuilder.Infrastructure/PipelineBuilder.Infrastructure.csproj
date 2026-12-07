@@ -2,6 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="../PipelineBuilder.Application/PipelineBuilder.Application.csproj" />
     <PackageReference Include="CsvHelper" />
+    <PackageReference Include="Fluid.Core" />
     <PackageReference Include="Parquet.Net" />
     <PackageReference Include="ExcelReader.NET" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
@@ -21,4 +22,5 @@
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" />
   </ItemGroup>
   <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Email\Templates\*.liquid" LogicalName="%(Filename)%(Extension)" /></ItemGroup>
 </Project>

@@ -1,6 +1,7 @@
 using ErrorOr;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 
 namespace PipelineBuilder.Infrastructure.Persistence;
@@ -13,7 +14,7 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
     {
         await Lock(id, ct);
         var entity = await db.Schedules.SingleOrDefaultAsync(s => s.Id == id, ct);
-        if ((entity?.Revision ?? 0) != expectedRevision) return Error.Conflict("Schedule.Revision", "Schedule changed. Reload before saving.");
+        if ((entity?.Revision ?? 0) != expectedRevision) return Error.Conflict(ScheduleErrorCodes.Revision, "Schedule changed. Reload before saving.");
         var normalized = ScheduleEntity.Normalize(alias);
         if (await db.Schedules.AnyAsync(s => s.NormalizedAlias == normalized && s.Id != id, ct)) return AliasTaken(alias);
         if (entity is null)
@@ -37,8 +38,8 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
     {
         await Lock(id, ct);
         var entity = await db.Schedules.SingleOrDefaultAsync(s => s.Id == id, ct);
-        if (entity is null) return Error.NotFound("Schedule.NotFound", "Schedule not found.");
-        if (entity.Revision != expectedRevision) return Error.Conflict("Schedule.Revision", "Schedule changed. Reload before deleting.");
+        if (entity is null) return Error.NotFound(ScheduleErrorCodes.NotFound, "Schedule not found.");
+        if (entity.Revision != expectedRevision) return Error.Conflict(ScheduleErrorCodes.Revision, "Schedule changed. Reload before deleting.");
         db.Schedules.Remove(entity);
         await db.SaveChangesAsync(ct);
         return true;
@@ -57,5 +58,5 @@ public sealed class ScheduleRepository(PipelineDbContext db) : IScheduleReposito
     private Task Lock(Guid scheduleId, CancellationToken ct) =>
         db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"schedule:" + scheduleId}))", ct);
 
-    private static Error AliasTaken(string alias) => Error.Conflict("Schedule.Alias", $"A schedule named '{alias}' already exists.");
+    private static Error AliasTaken(string alias) => Error.Conflict(ScheduleErrorCodes.Alias, $"A schedule named '{alias}' already exists.");
 }

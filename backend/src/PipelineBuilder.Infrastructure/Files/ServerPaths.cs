@@ -20,6 +20,7 @@ public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvi
         }
         return Resolve(options.Value.InputRoot, path, true);
     }
+    internal string InputRoot => Root(options.Value.InputRoot);
     public string WatchInput(string path) => Resolve(options.Value.InputRoot, path, true, requireExists: false);
 
     public string Output(string path) => Resolve(options.Value.OutputRoot, path, false);

@@ -15,7 +15,7 @@ public sealed class DeletePipelineCommand(IPipelineRepository repository, IDesig
         foreach (var pipeline in await queries.GetAllPipelines(ct))
             if (pipeline.Id != input.Id && pipeline.Document.Triggers?.OfType<PipelineCompletionTriggerRecord>()
                 .Any(trigger => Guid.TryParse(trigger.SourcePipelineId, out var sourceId) && sourceId == input.Id) == true)
-                return Error.Conflict("Pipeline.HasTriggers", $"Remove completion trigger blocks in '{pipeline.Document.Name}' before deleting this pipeline.");
+                return Error.Conflict(PipelineErrorCodes.HasTriggers, $"Remove completion trigger blocks in '{pipeline.Document.Name}' before deleting this pipeline.");
         var result = await repository.Delete(input.Id, input.ExpectedRevision, ct);
         return result.IsError ? result.Errors : new DeletePipelineOutput(result.Value);
     }

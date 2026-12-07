@@ -13,7 +13,8 @@ public static partial class RunSnapshotFactory
 
     public static ErrorOr<RunSnapshotRecord> Create(SavedPipelineRecord pipeline, string environment, string trigger)
     {
-        if (!pipeline.Document.Environments.TryGetValue(environment, out var variables)) return Error.Validation("Environment", "Select an existing environment.");
+        if (!pipeline.Document.Environments.TryGetValue(environment, out var variables))
+            return Error.Validation(ConfigurationErrorCodes.Environment, "Select an existing environment.");
         try
         {
             var now = DateTimeOffset.UtcNow;
@@ -270,9 +271,14 @@ public static partial class RunSnapshotFactory
                     _ => step
                 }).ToArray()
             };
-            var analysis = PipelineValidation.Analyze(definition.MapTo());
+            var mappedDefinition = definition.MapTo();
+            var analysis = PipelineValidation.Analyze(mappedDefinition);
             if (analysis.Issues.Length > 0) return analysis.Issues.Select(i => Error.Validation(i.BlockId, i.Message)).ToList();
-            return new RunSnapshotRecord(definition, environment, new(variables), EngineVersion, trigger);
+            var stopTriggers = (pipeline.Document.Triggers ?? []).OfType<RabbitMqStopTriggerRecord>()
+                .Where(item => item.Environments.Contains(environment, StringComparer.Ordinal)).ToArray();
+            var isContinuous = mappedDefinition.Steps[0] is ReadStep read && read.EffectiveCriteria.IsContinuous;
+            return new RunSnapshotRecord(definition, environment, new(variables), EngineVersion, trigger,
+                StopTriggers: stopTriggers, IsContinuous: isContinuous);
         }
         catch (PipelineDataException ex) { return Error.Validation(ex.BlockId ?? "Run.Configuration", ex.Message); }
     }

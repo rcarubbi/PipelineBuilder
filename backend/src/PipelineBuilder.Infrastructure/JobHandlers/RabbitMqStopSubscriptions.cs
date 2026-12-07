@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Files;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -20,35 +21,39 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
     private readonly Dictionary<Guid, Subscription[]> _active = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public async Task Open(Guid runId, Guid pipelineId, string environment, CancellationToken ct)
+    public async Task Open(ClaimedRunRecord run, CancellationToken ct)
     {
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var queries = scope.ServiceProvider.GetRequiredService<IDesignerQueries>();
-        var pipeline = await queries.GetPipeline(pipelineId, ct);
-        if (pipeline is null || !pipeline.Document.Environments.TryGetValue(environment, out var variables)) return;
-        var triggers = (pipeline.Document.Triggers ?? []).OfType<RabbitMqStopTriggerRecord>()
-            .Where(trigger => trigger.Environments.Contains(environment)).ToArray();
+        var triggers = run.Snapshot.StopTriggers;
+        if (triggers is null)
+        {
+            // shortcut: legacy snapshots lack Stop wiring; remove this fallback after pre-upgrade queued runs have drained.
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var pipeline = await scope.ServiceProvider.GetRequiredService<IDesignerQueries>()
+                .GetPipeline(run.PipelineId, ct);
+            triggers = pipeline?.Document.Triggers?.OfType<RabbitMqStopTriggerRecord>()
+                .Where(trigger => trigger.Environments.Contains(run.Snapshot.Environment, StringComparer.Ordinal)).ToArray() ?? [];
+        }
         if (triggers.Length == 0) return;
 
         var subscriptions = new List<Subscription>();
         foreach (var trigger in triggers)
         {
-            try { subscriptions.Add(await Subscribe(runId, trigger, variables, ct)); }
+            try { subscriptions.Add(await Subscribe(run.Id, trigger, run.Snapshot.Variables, ct)); }
             catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                Log.SubscribeFailed(logger, runId, trigger.Id, exception);
+                Log.SubscribeFailed(logger, run.Id, trigger.Id, exception);
             }
         }
         if (subscriptions.Count == 0) return;
         await _gate.WaitAsync(ct);
-        try { _active[runId] = subscriptions.ToArray(); }
+        try { _active[run.Id] = subscriptions.ToArray(); }
         finally { _gate.Release(); }
     }
 
     private async Task<Subscription> Subscribe(Guid runId, RabbitMqStopTriggerRecord trigger,
         Dictionary<string, string> variables, CancellationToken ct)
     {
-        if (trigger.Provider is not RabbitMqProviderRecord provider)
+        if (trigger.Provider.MapToDomain() is not MessageDataProvider provider)
             throw new PipelineDataException("Connect a RabbitMQ provider to the Stop trigger.", trigger.Id);
         var host = RabbitMqTriggerSettings.ResolveEnvironment(provider.Host, variables);
         var port = RabbitMqTriggerSettings.ResolveEnvironment(provider.Port, variables);
@@ -108,8 +113,8 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
     private async Task Interrupt(Guid runId, string reason)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<IPipelineRepository>().Complete(runId, "Interrupted", null,
-            $"The RabbitMQ Stop subscription was lost: {reason}", null, CancellationToken.None);
+        await scope.ServiceProvider.GetRequiredService<IPipelineRepository>()
+            .RequestInterruption(runId, $"The RabbitMQ Stop subscription was lost: {reason}", CancellationToken.None);
     }
 
     public async Task Close(Guid runId)
