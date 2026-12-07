@@ -222,7 +222,8 @@ public sealed class DesignerQueriesTests
         var files = new PipelineFiles(paths, ResiliencePipeline.Empty, new PipelineApiClient(apiHttpClient, Options.Create(new PipelineApiOptions())));
         var repository = new PipelineRepository(_db);
         await new ExecuteNextRunCommand(repository, new RunAdmission(repository), _sut, files, catalog, new UnitOfWork(_db),
-             new RunFailureAlertPublisher(_db, Options.Create(new PipelineAlertOptions()), Options.Create(new EmailOptions()), new FluidEmailRenderer()),
+             new RunFailureAlertPublisher(_db, Options.Create(new PipelineAlertOptions()),
+                 Options.Create(new EmailOptions { FrontendUrl = "https://designer.example.test" }), new FluidEmailRenderer()),
             new NoStopSubscriptions(), NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
     }
 }
