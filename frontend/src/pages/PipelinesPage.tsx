@@ -77,7 +77,8 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
     }
   };
   const triggerLabel = (trigger: PipelineTrigger) =>
-    trigger.type === 'schedule' ? 'Schedule' : trigger.type === 'file' ? 'File' : 'Pipeline';
+    trigger.type === 'schedule' ? 'Schedule' : trigger.type === 'file' ? 'File'
+      : trigger.type === 'rabbitmqStart' ? 'RabbitMQ Start' : trigger.type === 'rabbitmqStop' ? 'RabbitMQ Stop' : 'Pipeline';
   const triggerDescription = (trigger: PipelineTrigger) => {
     switch (trigger.type) {
       case 'schedule': {
@@ -88,10 +89,14 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
         return `File ${trigger.change}: ${trigger.path}; environments: ${trigger.environments.join(', ')}`;
       case 'pipeline':
         return `Pipeline ${list?.pipelines.find(item => item.id === trigger.sourcePipelineId)?.name ?? trigger.sourcePipelineId} completes in ${trigger.sourceEnvironment} with ${trigger.result}; target environments: ${trigger.environments.join(', ')}`;
+      case 'rabbitmqStart':
+        return `RabbitMQ Start on ${trigger.provider.providerType === 'rabbitmq' ? `${trigger.provider.host}/${trigger.provider.queue}` : trigger.provider.id}; environments: ${trigger.environments.join(', ')}`;
+      case 'rabbitmqStop':
+        return `RabbitMQ Stop on ${trigger.provider.providerType === 'rabbitmq' ? `${trigger.provider.exchange}/${trigger.provider.routingKey}` : trigger.provider.id}; environments: ${trigger.environments.join(', ')}`;
     }
   };
   const triggerGroups = (triggers: PipelineTrigger[]) =>
-    (['schedule', 'file', 'pipeline'] as const)
+    (['schedule', 'file', 'pipeline', 'rabbitmqStart', 'rabbitmqStop'] as const)
       .map(type => ({ type, triggers: triggers.filter(trigger => trigger.type === type) }))
       .filter(group => group.triggers.length > 0);
 
@@ -226,10 +231,16 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
               <span className="template-choice-icon" aria-hidden="true"><Icon name="add" /></span>
               <span><strong>Blank canvas</strong><small>Build a pipeline from scratch.</small></span>
             </button>
-            {pipelineTemplates.map(template => <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
-              <span className="template-choice-icon" aria-hidden="true"><Icon name={template.source.includes('PostgreSQL') ? 'database' : template.source === 'Excel' ? 'table' : 'globe'} /></span>
-              <span><strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em></span>
-            </button>)}
+            {(['Files', 'Databases', 'APIs', 'Messaging'] as const).map(category =>
+              pipelineTemplates.some(template => template.category === category) && <section className="template-category" key={category}>
+                <h3>{category}</h3>
+                {pipelineTemplates.filter(template => template.category === category).map(template =>
+                  <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
+                    <span className="template-choice-icon" aria-hidden="true"><Icon name={category === 'Databases' ? 'database'
+                      : category === 'Files' ? 'table' : category === 'Messaging' ? 'blocks' : 'globe'} /></span>
+                    <span><strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em></span>
+                  </button>)}
+              </section>)}
           </div>
         </DialogContent>
       </Dialog>

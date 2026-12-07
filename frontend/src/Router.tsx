@@ -19,11 +19,14 @@ import { AuditLogPage } from './pages/AuditLogPage';
 import { ActivateAccountPage } from './pages/ActivateAccountPage';
 import type { PipelineTemplate } from './pipeline/templates';
 import { FilesPage } from './pages/FilesPage';
+import { RunnerSettingsPage } from './pages/RunnerSettingsPage';
+import { useDesignerHistory } from './pipeline/useDesignerHistory';
+import type { DesignerProps } from './App';
 
 const Designer = lazy(() => import('./App').then(module => ({ default: module.App })));
 
 export function Router() {
-  const [opened, setOpened] = useState<{ component: ComponentType<{ pipelineId?: string; initialPipeline?: SavedPipeline; initialDraft?: PipelineTemplate | null }>; pipeline?: SavedPipeline; pipelineId?: string; draft?: PipelineTemplate | null } | null>(null);
+  const [opened, setOpened] = useState<{ component: ComponentType<DesignerProps>; pipeline?: SavedPipeline; pipelineId?: string; draft?: PipelineTemplate | null } | null>(null);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState('');
   const [session, setSession] = useState<Session | null>(null);
@@ -36,7 +39,7 @@ export function Router() {
   const pageRoutes: Record<string, string> = {
     '/': 'home', '/pipelines': 'pipelines', '/designer': 'designer', '/schedules': 'schedules',
     '/logs': 'logs', '/files': 'files', '/password': 'password', '/users': 'users',
-    '/audit': 'audit', '/recovery': 'recovery', '/reset': 'reset', '/activate': 'activate',
+    '/audit': 'audit', '/runner-settings': 'runner-settings', '/recovery': 'recovery', '/reset': 'reset', '/activate': 'activate',
   };
   const runPath = route.match(/^\/run\/([^/]+)$/);
   const currentPage = runPath || route === '/run'
@@ -52,15 +55,11 @@ export function Router() {
       .catch(error => { if (active) setSessionError(error instanceof Error ? error.message : 'Could not check sign-in status.'); });
     return () => { active = false; };
   }, []);
-  useEffect(() => {
-    const onPopState = () => {
-      setPath(location.pathname);
-      setQueryString(location.search);
-      setOpened(null);
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  const { leaveGuard, pushDesigner } = useDesignerHistory(() => {
+    setPath(location.pathname);
+    setQueryString(location.search);
+    setOpened(null);
+  });
   async function openDesigner(pipelineId?: string, draft?: PipelineTemplate | null) {
     if (openingRef.current) return;
     openingRef.current = true;
@@ -68,7 +67,7 @@ export function Router() {
     try {
       const [module, pipeline] = await Promise.all([import('./App'), pipelineId ? api.load(pipelineId) : Promise.resolve(undefined)]);
       const url = pipelineId ? `/designer?pipeline=${encodeURIComponent(pipelineId)}` : '/designer';
-      history.pushState(null, '', url);
+      pushDesigner(url);
       setPath('/designer');
       setQueryString(pipelineId ? `?pipeline=${encodeURIComponent(pipelineId)}` : '');
       setOpened({ component: module.App, pipeline, pipelineId, draft });
@@ -101,7 +100,7 @@ export function Router() {
     </>;
   } else if (opened) {
     const OpenedDesigner = opened.component;
-    page = <OpenedDesigner pipelineId={opened.pipelineId} initialPipeline={opened.pipeline} initialDraft={opened.draft} />;
+    page = <OpenedDesigner pipelineId={opened.pipelineId} initialPipeline={opened.pipeline} initialDraft={opened.draft} leaveGuard={leaveGuard} />;
   } else {
     if (currentPage === 'run') page = <RunDetailsPage runId={runId!} />;
     else if (currentPage === 'logs') page = <ExecutionLogsPage />;
@@ -118,8 +117,13 @@ export function Router() {
         <PageHeader page="Audit log" />
         <main role="alert">Administrator privileges are required to view the audit log.</main>
       </>;
+    else if (currentPage === 'runner-settings')
+      page = session.roles.includes('pipeline.admin') ? <RunnerSettingsPage /> : <>
+        <PageHeader page="Runner settings" />
+        <main role="alert">Administrator privileges are required to change runner settings.</main>
+      </>;
     else if (currentPage === 'designer')
-      page = <Suspense fallback={<Loading label="Loading designer…" />}><Designer pipelineId={parameters.get('pipeline') ?? undefined} /></Suspense>;
+      page = <Suspense fallback={<Loading label="Loading designer…" />}><Designer key={queryString} pipelineId={parameters.get('pipeline') ?? undefined} leaveGuard={leaveGuard} /></Suspense>;
     else if (currentPage === 'pipelines') page = <>
       <PipelinesPage onOpenDesigner={openDesigner} />
       {openError && <Toaster><Toast key={`error:${openError}`} variant="destructive">{openError}</Toast></Toaster>}

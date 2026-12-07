@@ -7,6 +7,147 @@ namespace PipelineBuilder.Domain.Tests.Pipelines;
 [TestClass]
 public sealed class PipelineValidationTests
 {
+    [TestMethod]
+    public void Analyze_WhenRabbitAckAfterCommitHasNoBatch_ThenRejectsDefinition()
+    {
+        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+            "/", "orders", "", "", [new("id", ColumnType.Int64)]);
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit),
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+
+        var issues = PipelineValidation.Analyze(definition).Issues;
+
+        issues.ShouldContain(issue => issue.Message == "RabbitMQ After downstream commit requires a nonzero Read batch size.");
+    }
+
+    [TestMethod]
+    public void Analyze_WhenRabbitUntilStoppedIsBoundedByRecordLimit_ThenAcceptsRead()
+    {
+        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+            "/", "orders", "", "", [new("id", ColumnType.Int64)]);
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit, ReadCriteria.ManualStop, MaxRecords: 100, BatchSize: 10),
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void Analyze_WhenRunningAggregateLacksReadBatchingOrDirectWrite_ThenRejectsDefinition()
+    {
+        var aggregate = new GroupAggregateStep("aggregate", ["id"], [
+            new AggregateColumn(null, new("count", ColumnType.Int64), AggregateOperation.Count)
+        ], Mode: AggregateMode.Running);
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("id", ColumnType.Int64)])),
+            aggregate,
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+
+        var issues = PipelineValidation.Analyze(definition).Issues;
+
+        issues.ShouldContain(issue => issue.Message == "Running aggregation requires inherited Read batching.");
+
+        var withBatchingButTransform = new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("id", ColumnType.Int64)]), BatchSize: 10),
+            aggregate,
+            new MapStep("map", [new("id", new("id", ColumnType.Int64))]),
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+
+        PipelineValidation.Analyze(withBatchingButTransform).Issues
+            .ShouldContain(issue => issue.Message == "Running aggregation must feed Write directly.");
+    }
+
+    [TestMethod]
+    public void Analyze_WhenRabbitGroupingIsUnboundedOrRunningToRabbit_ThenRejectsDefinition()
+    {
+        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+            "/", "orders", "", "", [new("id", ColumnType.Int64)]);
+        var aggregate = new GroupAggregateStep("aggregate", ["id"], [
+            new AggregateColumn(null, new("count", ColumnType.Int64), AggregateOperation.Count)
+        ], Mode: AggregateMode.Running);
+        var unbounded = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit, BatchSize: 10),
+            aggregate,
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+
+        PipelineValidation.Analyze(unbounded).Issues
+            .ShouldContain(issue => issue.Message == "RabbitMQ grouping requires a hard source record limit.");
+
+        var runningToRabbit = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit, MaxRecords: 100, BatchSize: 10),
+            aggregate,
+            new WriteStep("write", rabbit with { Id = "rabbit-output", Exchange = "events", RoutingKey = "updates" })
+        ]);
+
+        PipelineValidation.Analyze(runningToRabbit).Issues
+            .ShouldContain(issue => issue.Message == "RabbitMQ running aggregation requires Publish update events on the Write block.");
+
+        var runningWithUpdates = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit, MaxRecords: 100, BatchSize: 10),
+            aggregate,
+            new WriteStep("write", rabbit with { Id = "rabbit-output", Exchange = "events", RoutingKey = "updates",
+                PublishUpdateEvents = true })
+        ]);
+
+        PipelineValidation.Analyze(runningWithUpdates).Issues.ShouldBeEmpty();
+
+        var runningToApi = new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("id", ColumnType.Int64)]), BatchSize: 10),
+            aggregate,
+            new WriteStep("write", new ApiDataProvider("api-output", "https://example.test/items", []))
+        ]);
+
+        PipelineValidation.Analyze(runningToApi).Issues
+            .ShouldContain(issue => issue.Message == "Running aggregation does not support API output.");
+    }
+
+    [TestMethod]
+    public void Analyze_WhenWholeRunAggregateReadsUntilStoppedOrUncommittedRabbit_ThenRejectsDefinition()
+    {
+        var aggregate = new GroupAggregateStep("aggregate", ["id"], [
+            new AggregateColumn(null, new("count", ColumnType.Int64), AggregateOperation.Count)
+        ]);
+        var untilStopped = new PipelineDefinition(1, [
+            new ReadStep("read", new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+                "/", "orders", "", "", [new("id", ColumnType.Int64)]), ReadCriteria.ManualStop),
+            aggregate,
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+        PipelineValidation.Analyze(untilStopped).Issues
+            .ShouldContain(issue => issue.Message == "Whole-run aggregation cannot finish on a manual-stop-only read; choose Running aggregation.");
+
+        var rabbit = new RabbitMqDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",
+            "/", "orders", "", "", [new("id", ColumnType.Int64)]);
+        var finiteRabbit = new PipelineDefinition(1, [
+            new ReadStep("read", rabbit),
+            aggregate,
+            new WriteStep("write", new CsvDataProvider("output", "out.csv", []))
+        ]);
+        PipelineValidation.Analyze(finiteRabbit).Issues
+            .ShouldContain(issue => issue.Message == "Whole-run aggregation on RabbitMQ requires On receipt acknowledgments.");
+    }
+
+    [TestMethod]
+    public void Validate_When_ReadModeRequiresUnavailableContinuousSource_Then_RejectsDefinition()
+    {
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read",
+                new CsvDataProvider("source", "input.csv", [new Column("id", ColumnType.Int64)]),
+                ReadCriteria.ManualStop),
+            new WriteStep("write", new CsvDataProvider("destination", "output.csv", []))
+        ]);
+
+        var issues = PipelineValidation.Analyze(definition).Issues;
+
+        issues.ShouldContain(issue => issue.Message == "Manual stop is valid only for messaging providers such as RabbitMQ.");
+    }
+
     private PipelineDefinition _sut = null!;
     public PipelineValidationTests() => CreateSut();
     private void CreateSut() => _sut = new(1, [
@@ -231,5 +372,30 @@ public sealed class PipelineValidationTests
         ]);
 
         PipelineValidation.Analyze(pipeline).Issues.ShouldContain(issue => issue.BlockId == "postgres" && issue.Message.Contains("server-side"));
+    }
+
+    [TestMethod]
+    public void Analyze_When_ReadConditionAndBatchAreValid_Then_AcceptsReadOptions()
+    {
+        var pipeline = new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("age", ColumnType.Int64)]),
+                ReadCriteria.Match(new ComparisonPredicate("age", ComparisonOperator.Less, "18")), MaxRecords: 100),
+            new ParquetStep("out", "out.parquet")
+        ]);
+
+        PipelineValidation.Analyze(pipeline).Issues.ShouldBeEmpty();
+    }
+
+    [TestMethod]
+    public void Analyze_When_ReadOptionsAreInvalid_Then_RejectsDefinition()
+    {
+        var pipeline = new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("age", ColumnType.Int64)]),
+                ReadCriteria.Match(new ComparisonPredicate("age", ComparisonOperator.Less, "18")), MaxRecords: 0),
+            new ParquetStep("out", "out.parquet")
+        ]);
+
+        var issues = PipelineValidation.Analyze(pipeline).Issues;
+        issues.ShouldContain(issue => issue.BlockId == "read" && issue.Message.Contains("record limit"));
     }
 }

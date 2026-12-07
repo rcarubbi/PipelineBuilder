@@ -36,6 +36,23 @@ public static class PipelineTriggerValidation
                     if (!ValidEnvironments(pipeline.Environments, document))
                         return Error.Validation(pipeline.Id, "Choose one or more environments defined by this pipeline.");
                     break;
+                case RabbitMqStartTriggerRecord start:
+                    if (start.Provider is not RabbitMqProviderRecord startProvider || string.IsNullOrWhiteSpace(startProvider.Queue))
+                        return Error.Validation(start.Id, "Connect a RabbitMQ provider with a control queue to every Start trigger.");
+                    if (!ValidRabbitMqSettings(startProvider))
+                        return Error.Validation(start.Id, "RabbitMQ needs a host, port, username, virtual host and ${secret.NAME} password.");
+                    if (!ValidEnvironments(start.Environments, document))
+                        return Error.Validation(start.Id, "Choose one or more environments defined by this pipeline.");
+                    break;
+                case RabbitMqStopTriggerRecord stop:
+                    if (stop.Provider is not RabbitMqProviderRecord stopProvider ||
+                        string.IsNullOrWhiteSpace(stopProvider.Exchange) || string.IsNullOrWhiteSpace(stopProvider.RoutingKey))
+                        return Error.Validation(stop.Id, "Connect a RabbitMQ provider with an exchange and routing key to every Stop trigger.");
+                    if (!ValidRabbitMqSettings(stopProvider))
+                        return Error.Validation(stop.Id, "RabbitMQ needs a host, port, username, virtual host and ${secret.NAME} password.");
+                    if (!ValidEnvironments(stop.Environments, document))
+                        return Error.Validation(stop.Id, "Choose one or more environments defined by this pipeline.");
+                    break;
                 default:
                     return Error.Validation(trigger.Id, "Trigger configuration is incomplete or unsupported.");
             }
@@ -98,4 +115,11 @@ public static class PipelineTriggerValidation
         environments is { Length: > 0 } &&
         environments.Distinct(StringComparer.Ordinal).Count() == environments.Length &&
         environments.All(environment => document.Environments.ContainsKey(environment));
+
+    private static bool ValidRabbitMqSettings(RabbitMqProviderRecord provider) =>
+        !string.IsNullOrWhiteSpace(provider.Host) &&
+        (provider.Port.Contains("${", StringComparison.Ordinal) || int.TryParse(provider.Port, out var parsedPort) && parsedPort is >= 1 and <= 65535) &&
+        !string.IsNullOrWhiteSpace(provider.Username) && !string.IsNullOrWhiteSpace(provider.VirtualHost) &&
+        (string.IsNullOrEmpty(provider.Password) ||
+         provider.Password.StartsWith("${secret.", StringComparison.Ordinal) && provider.Password.EndsWith('}'));
 }

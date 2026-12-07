@@ -18,6 +18,7 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
     internal DbSet<EmailOutboxEntity> EmailOutbox => Set<EmailOutboxEntity>();
     internal DbSet<FileTriggerObservationEntity> FileTriggerObservations => Set<FileTriggerObservationEntity>();
     public DbSet<ManagedInputEntity> ManagedInputs => Set<ManagedInputEntity>();
+    internal DbSet<RunnerSettingsEntity> RunnerSettings => Set<RunnerSettingsEntity>();
 
     public Task Initialize(CancellationToken ct) => Database.MigrateAsync(ct);
 
@@ -33,6 +34,8 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         run.HasKey(r => r.Id);
         run.Property(r => r.Snapshot).HasColumnType("jsonb");
         run.Property(r => r.RowsRejected).HasDefaultValue(0L);
+        run.Property(r => r.StopState).HasDefaultValue("None");
+        run.HasIndex(r => new { r.Status, r.StopState });
         run.HasIndex(r => new { r.Status, r.CreatedAt });
         run.HasOne<PipelineEntity>().WithMany().HasForeignKey(r => r.PipelineId).OnDelete(DeleteBehavior.Restrict);
         run.HasOne<RunEntity>().WithMany().HasForeignKey(r => r.ParentRunId).OnDelete(DeleteBehavior.Restrict);
@@ -70,6 +73,11 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         managedInput.HasKey(entry => entry.Id);
         managedInput.HasIndex(entry => new { entry.PipelineId, entry.CreatedAt });
         managedInput.Property(entry => entry.Name).HasMaxLength(255);
+        var runnerSettings = modelBuilder.Entity<RunnerSettingsEntity>();
+        runnerSettings.ToTable("RunnerSettings");
+        runnerSettings.HasKey(settings => settings.Id);
+        runnerSettings.Property(settings => settings.RegularCapacity).HasDefaultValue(2);
+        runnerSettings.Property(settings => settings.LongRunningCapacity).HasDefaultValue(3);
     }
 }
 
@@ -81,6 +89,13 @@ public sealed class ManagedInputEntity
     public long Size { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public Guid? RunId { get; set; }
+}
+
+internal sealed class RunnerSettingsEntity
+{
+    public int Id { get; set; }
+    public int RegularCapacity { get; set; } = 2;
+    public int LongRunningCapacity { get; set; } = 3;
 }
 
 internal sealed class AuditEventEntity
@@ -144,6 +159,7 @@ public sealed class RunEntity
     public string? TriggeredBy { get; set; }
     public Guid? ParentRunId { get; set; }
     public bool CancellationRequested { get; set; }
+    public string StopState { get; set; } = "None";
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }
@@ -153,7 +169,8 @@ public sealed class RunEntity
     public string? Error { get; set; }
     public string? BlockId { get; set; }
     public RunRecord MapTo() => new(Id, PipelineId, Revision, Environment, Status, CreatedAt, StartedAt, FinishedAt,
-        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy, RowsRejected: RowsRejected, ParentRunId: ParentRunId);
+        RowsRead, RowsWritten, Error, BlockId, Trigger, TriggeredBy: TriggeredBy, RowsRejected: RowsRejected,
+        ParentRunId: ParentRunId, StopState: StopState);
 }
 
 internal sealed class FileTriggerObservationEntity
@@ -285,9 +302,12 @@ internal static class StoredJson
             type.ValueKind != JsonValueKind.String)
             return false;
         if (type.GetString() is "read" or "write")
-            return step.TryGetProperty("provider", out var provider) && IsSupportedProvider(provider);
-        if ((type.GetString() is "lookup" or "join") && step.TryGetProperty("provider", out var referenceProvider))
-            return IsSupportedProvider(referenceProvider);
+            return step.TryGetProperty("provider", out var provider) && IsSupportedProvider(provider) &&
+                   (!step.TryGetProperty("criteria", out var criteria) || criteria.ValueKind == JsonValueKind.Null ||
+                    IsSupportedCriteria(criteria, 0));
+        if (type.GetString() is "lookup" or "join")
+            return !step.TryGetProperty("provider", out var referenceProvider) ||
+                   referenceProvider.ValueKind == JsonValueKind.Null || IsSupportedProvider(referenceProvider);
         return type.GetString() is "csv" or "map" or "filter" or "validateRows" or "groupAggregate" or
             "lookup" or "join" or "parquet" or "csvOutput" or "parquetInput" or "excelInput" or "excelOutput" or
             "apiInput" or "postgresInput";
@@ -295,7 +315,7 @@ internal static class StoredJson
 
     private static bool IsSupportedProvider(JsonElement provider) => provider.ValueKind == JsonValueKind.Object &&
         provider.TryGetProperty("providerType", out var type) && type.ValueKind == JsonValueKind.String &&
-        type.GetString() is "csv" or "excel" or "parquet" or "api" or "postgres";
+        type.GetString() is "csv" or "excel" or "parquet" or "api" or "postgres" or "rabbitmq";
 
     private static bool IsSupportedTrigger(JsonElement trigger)
     {
@@ -311,9 +331,23 @@ internal static class StoredJson
             "pipeline" => HasString(trigger, "id") && HasString(trigger, "sourcePipelineId") &&
                           HasString(trigger, "sourceEnvironment") && HasString(trigger, "result") &&
                           HasStringArray(trigger, "environments"),
+            "rabbitmqStart" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
+                               trigger.TryGetProperty("provider", out var startProvider) &&
+                               HasRabbitMqProvider(startProvider, requireQueue: true),
+            "rabbitmqStop" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
+                              trigger.TryGetProperty("provider", out var stopProvider) &&
+                              HasRabbitMqProvider(stopProvider, requireQueue: false),
             _ => false,
         };
     }
+
+    private static bool HasRabbitMqProvider(JsonElement provider, bool requireQueue) =>
+        provider.ValueKind == JsonValueKind.Object && IsSupportedProvider(provider) &&
+        HasString(provider, "host") && HasString(provider, "port") && HasString(provider, "username") &&
+        HasString(provider, "virtualHost") &&
+        (requireQueue
+            ? HasString(provider, "queue")
+            : HasString(provider, "exchange") && HasString(provider, "routingKey"));
 
     private static bool HasString(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String;
@@ -321,4 +355,35 @@ internal static class StoredJson
     private static bool HasStringArray(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array &&
         value.EnumerateArray().All(element => element.ValueKind == JsonValueKind.String);
+
+    private static bool IsSupportedCriteria(JsonElement criteria, int depth)
+    {
+        if (depth >= 12 || criteria.ValueKind != JsonValueKind.Object ||
+            !criteria.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String)
+            return false;
+        return kind.GetString() switch
+        {
+            "row" => criteria.TryGetProperty("predicate", out var predicate) && IsSupportedPredicate(predicate),
+            "endOfInput" or "manualStop" => true,
+            "logical" => criteria.TryGetProperty("operator", out var op) && op.ValueKind == JsonValueKind.String &&
+                         criteria.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array &&
+                         children.EnumerateArray().All(child => IsSupportedCriteria(child, depth + 1)),
+            _ => false
+        };
+    }
+
+    private static bool IsSupportedPredicate(JsonElement predicate)
+    {
+        if (predicate.ValueKind != JsonValueKind.Object || !predicate.TryGetProperty("kind", out var kind) ||
+            kind.ValueKind != JsonValueKind.String) return false;
+        return kind.GetString() switch
+        {
+            "compare" => HasString(predicate, "column") && HasString(predicate, "operator") && HasString(predicate, "value"),
+            "null" => HasString(predicate, "column") &&
+                      predicate.TryGetProperty("isNull", out var isNull) && isNull.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "logical" => HasString(predicate, "operator") && predicate.TryGetProperty("children", out var children) &&
+                         children.ValueKind == JsonValueKind.Array && children.EnumerateArray().All(IsSupportedPredicate),
+            _ => false
+        };
+    }
 }

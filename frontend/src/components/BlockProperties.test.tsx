@@ -191,6 +191,31 @@ it('shows PostgreSQL destination properties when the Write action itself is sele
   } finally { workspace.dispose(); }
 });
 
+it('authors RabbitMQ connection, queue, ack policy, timeout, and message schema', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_rabbitmq');
+    read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    provider.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], rabbitmq: {
+      host: '', hostVariable: '${env.RABBIT_HOST}', port: '5672', username: 'pipeline',
+      password: '', passwordVariable: '${secret.RABBIT_PASSWORD}', virtualHost: '/', queue: 'orders', idleTimeoutMilliseconds: 5000,
+      acknowledgmentMode: 'AfterDownstreamCommit', invalidMessageBehavior: 'Fail',
+    } });
+
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('Host variable')).toHaveValue('${env.RABBIT_HOST}');
+    expect(screen.getByLabelText('Password secret reference variable')).toHaveValue('${secret.RABBIT_PASSWORD}');
+    expect(screen.getByLabelText('Virtual host')).toHaveValue('/');
+    expect(screen.getByLabelText('Existing queue')).toHaveValue('orders');
+    expect(screen.getByLabelText('RabbitMQ idle timeout')).toHaveValue(5000);
+    expect(screen.getByLabelText('RabbitMQ acknowledgment mode')).toHaveValue('AfterDownstreamCommit');
+    expect(screen.getByLabelText('RabbitMQ invalid message behavior')).toHaveValue('Fail');
+    expect(screen.getByLabelText('Use TLS')).not.toBeChecked();
+  } finally { workspace.dispose(); }
+});
+
 it('updates right-side output nullability when switching join types', async () => {
   const workspace = new Blockly.Workspace();
   try {

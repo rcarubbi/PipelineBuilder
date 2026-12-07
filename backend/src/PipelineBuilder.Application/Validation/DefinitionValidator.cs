@@ -42,12 +42,12 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
             switch (step)
             {
                 case ReadRecord read:
-                    if (!ValidProvider(read.Provider, "csv", "excel", "parquet", "api", "postgres") ||
-                        !ValidProviderSchema(read.Provider))
-                        context.AddFailure("Read needs a supported provider with a valid schema.");
+                    if (!ValidProvider(read.Provider, "csv", "excel", "parquet", "api", "postgres", "rabbitmq") ||
+                        !ValidProviderSchema(read.Provider) || read.Criteria is not null && !ValidReadCriteria(read.Criteria, 0))
+                        context.AddFailure("Read needs a supported provider with a valid schema and criteria.");
                     break;
                 case WriteRecord write:
-                    if (!ValidProvider(write.Provider, "csv", "excel", "parquet", "api", "postgres") || !ValidProviderSettings(write.Provider))
+                    if (!ValidProvider(write.Provider, "csv", "excel", "parquet", "api", "postgres", "rabbitmq") || !ValidProviderSettings(write.Provider))
                         context.AddFailure("Write needs a supported destination provider and valid settings.");
                     break;
                 case CsvRecord csv:
@@ -75,8 +75,9 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
                             a.Operation == "Count" && a.Source is not null ||
                             a.Operation != "Count" && string.IsNullOrWhiteSpace(a.Source)) ||
                         aggregate.MaxGroups is < 1 or > 50000 ||
+                        aggregate.Mode is not ("wholeRun" or "running") ||
                         !ValidColumns(aggregate.Aggregations?.Select(a => a?.Target!).ToArray()))
-                        context.AddFailure("Choose valid group columns and aggregations, with a maximum of 1 to 50000 groups.");
+                        context.AddFailure("Choose valid group columns and aggregations, with a maximum of 1 to 50000 groups and a Whole run or Running mode.");
                     break;
                 case LookupRecord lookup:
                     if (lookup.Provider is not null
@@ -139,6 +140,16 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
         });
     }
 
+    private static bool ValidReadCriteria(ReadCriteriaRecord criteria, int depth) => depth < 12 && criteria switch
+    {
+        RowReadCriteriaRecord row => ValidPredicate(row.Predicate, depth),
+        EndOfInputReadCriteriaRecord or ManualStopReadCriteriaRecord => true,
+        LogicalReadCriteriaRecord logical => logical.Children is { Length: 1 or 2 } &&
+            (logical.Operator is "and" or "or" && logical.Children.Length == 2 || logical.Operator == "not" && logical.Children.Length == 1) &&
+            logical.Children.All(child => ValidReadCriteria(child, depth + 1)),
+        _ => false
+    };
+
     private static bool ValidColumns(ColumnRecord[]? columns) => columns is { Length: >= 1 and <= 200 } && columns.All(c => c is not null && c.Name is not null && Enum.IsDefined(c.Type));
 
     private static bool ValidProvider(DataProviderRecord? provider, params string[] allowed) => provider is not null &&
@@ -149,6 +160,7 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
             ParquetProviderRecord => "parquet",
             ApiProviderRecord => "api",
             PostgresProviderRecord => "postgres",
+            RabbitMqProviderRecord => "rabbitmq",
             _ => ""
         }, StringComparer.Ordinal);
 
@@ -159,6 +171,8 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
         ParquetProviderRecord parquet => !string.IsNullOrWhiteSpace(parquet.Path) && ValidColumns(parquet.Schema),
         ApiProviderRecord api => !string.IsNullOrWhiteSpace(api.Url) && ValidColumns(api.Schema),
         PostgresProviderRecord postgres => !string.IsNullOrWhiteSpace(postgres.Host) && !string.IsNullOrWhiteSpace(postgres.Query) && ValidColumns(postgres.Schema),
+        RabbitMqProviderRecord rabbit => !string.IsNullOrWhiteSpace(rabbit.Host) && !string.IsNullOrWhiteSpace(rabbit.Queue) &&
+            ValidColumns(rabbit.Schema),
         _ => false
     };
 
@@ -174,6 +188,8 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
             !string.IsNullOrWhiteSpace(postgres.TargetSchema ?? "public") && !string.IsNullOrWhiteSpace(postgres.TargetTable) &&
             ((postgres.WriteMode ?? "Insert") is "Insert" or "Upsert") && ((postgres.Destination ?? "Direct") is "Direct" or "Staging") &&
             ((postgres.WriteMode ?? "Insert") != "Upsert" || postgres.ConflictColumns is { Length: > 0 }),
+        RabbitMqProviderRecord rabbit => !string.IsNullOrWhiteSpace(rabbit.Host) && !string.IsNullOrWhiteSpace(rabbit.Exchange) &&
+            !string.IsNullOrWhiteSpace(rabbit.RoutingKey) && int.TryParse(rabbit.Port, out var port) && port is >= 1 and <= 65535,
         _ => false
     };
 

@@ -21,8 +21,9 @@ export function PageHeader({ page }: { page: string }) {
   }
   const activePage = page === 'Designer' ? 'Pipelines' : page;
   const linksForUser = session.roles.includes('pipeline.admin')
-     ? [...links, { label: 'Accounts', href: '/users', page: 'Accounts', icon: UsersRound },
-        { label: 'Audit log', href: '/audit', page: 'Audit log', icon: ClipboardList }]
+      ? [...links, { label: 'Accounts', href: '/users', page: 'Accounts', icon: UsersRound },
+         { label: 'Audit log', href: '/audit', page: 'Audit log', icon: ClipboardList },
+         { label: 'Runner settings', href: '/runner-settings', page: 'Runner settings', icon: ClipboardList }]
     : links;
   const crumbs = page === 'Home' ? ['Home']
     : page === 'Pipelines' ? ['Home', page]
@@ -33,7 +34,7 @@ export function PageHeader({ page }: { page: string }) {
   const crumbLinks: Record<string, string> = {
     Home: '/', Pipelines: '/pipelines', Schedules: '/schedules',
     'Run history': '/logs', Accounts: '/users',
-    'Audit log': '/audit',
+    'Audit log': '/audit', 'Runner settings': '/runner-settings',
   };
   return <>
   <header className="app-topbar">

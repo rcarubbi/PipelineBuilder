@@ -18,6 +18,8 @@ public sealed class ExecuteNextRunCommandTests
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
     private readonly Mock<ICommandTransaction> _transaction = new();
     private readonly Mock<IRunFailureAlerts> _failureAlerts = new();
+    private readonly Mock<IRunStopSubscriptions> _stopSubscriptions = new();
+    private readonly FinalizedRunOutput _output = new("customers.csv", 42);
     private ExecuteNextRunCommand _sut = null!;
     private ClaimedRunRecord _run = null!;
     private readonly CancellationToken _ct = new CancellationTokenSource().Token;
@@ -26,7 +28,8 @@ public sealed class ExecuteNextRunCommandTests
 
     private void CreateSut()
     {
-        _repository.Reset(); _queries.Reset(); _files.Reset(); _catalog.Reset(); _unitOfWork.Reset(); _transaction.Reset(); _failureAlerts.Reset();
+        _repository.Reset(); _queries.Reset(); _files.Reset(); _catalog.Reset(); _unitOfWork.Reset(); _transaction.Reset();
+        _failureAlerts.Reset(); _stopSubscriptions.Reset();
         var definition = new DefinitionRecord(1, [
             new CsvRecord("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
             new CsvOutputRecord("output", "output.csv")
@@ -34,30 +37,39 @@ public sealed class ExecuteNextRunCommandTests
         _run = new ClaimedRunRecord(Guid.NewGuid(), Guid.NewGuid(), 2,
             new RunSnapshotRecord(definition, "test", new(), "1"));
         _queries.Setup(queries => queries.GetPipelineName(_run.PipelineId, _ct)).ReturnsAsync("Customers");
-        _repository.Setup(repository => repository.ClaimNext(_ct)).ReturnsAsync(_run);
         _repository.Setup(repository => repository.IsCancellationRequested(_run.Id, _ct)).ReturnsAsync(false);
+        _repository.Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(false);
+        _repository.Setup(repository => repository.ClaimNext(_ct, It.IsAny<int>(), It.IsAny<int>())).ReturnsAsync(_run);
         _repository.Setup(repository => repository.RecordStepLog(_run.Id, It.IsAny<StepExecutionLogRecord>(), _ct))
             .Returns(Task.CompletedTask);
+        _repository.Setup(repository => repository.LockTriggerGraph(_ct)).Returns(Task.CompletedTask);
         _repository.Setup(repository => repository.Complete(_run.Id, It.IsAny<string>(),
             It.IsAny<ExecutionResultRecord?>(), It.IsAny<string?>(), It.IsAny<string?>(), _ct)).Returns(Task.CompletedTask);
         _files.Setup(files => files.Execute(_run.Id, definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+            It.IsAny<Func<CancellationToken, Task<bool>>?>(),
             It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ReturnsAsync(new ExecutionResultRecord(4, 4));
-        _catalog.Setup(catalog => catalog.PublishOutputs(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _catalog.Setup(catalog => catalog.PublishOutput(_run.Id, _output, _ct)).Returns(Task.CompletedTask);
         _unitOfWork.Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
         _transaction.Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
         _transaction.Setup(transaction => transaction.DisposeAsync()).Returns(ValueTask.CompletedTask);
         _failureAlerts.Setup(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct)).Returns(Task.CompletedTask);
-        _sut = new(_repository.Object, _queries.Object, _files.Object, _catalog.Object, _unitOfWork.Object, _failureAlerts.Object,
-            NullLogger<ExecuteNextRunCommand>.Instance);
+        _stopSubscriptions.Setup(subscriptions => subscriptions.Open(_run.Id, _run.PipelineId, "test", _ct)).Returns(Task.CompletedTask);
+        _stopSubscriptions.Setup(subscriptions => subscriptions.Close(_run.Id)).Returns(Task.CompletedTask);
+        _sut = new(_repository.Object, new RunAdmission(_repository.Object), _queries.Object, _files.Object, _catalog.Object,
+            _unitOfWork.Object, _failureAlerts.Object, _stopSubscriptions.Object, NullLogger<ExecuteNextRunCommand>.Instance);
     }
 
     [TestMethod]
     public async Task Handle_WhenRunSucceeds_ThenPublishesOutputsAndCompletesWithoutAlert()
     {
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+            It.IsAny<Func<CancellationToken, Task<bool>>?>(),
+            It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });
         var sequence = new MockSequence();
         _unitOfWork.InSequence(sequence).Setup(unit => unit.Begin(_ct)).ReturnsAsync(_transaction.Object);
-        _catalog.InSequence(sequence).Setup(catalog => catalog.PublishOutputs(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _catalog.InSequence(sequence).Setup(catalog => catalog.PublishOutput(_run.Id, _output, _ct)).Returns(Task.CompletedTask);
         _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Succeeded",
             It.IsAny<ExecutionResultRecord?>(), null, null, _ct)).Returns(Task.CompletedTask);
         _transaction.InSequence(sequence).Setup(transaction => transaction.Commit(_ct)).Returns(Task.CompletedTask);
@@ -65,11 +77,21 @@ public sealed class ExecuteNextRunCommandTests
         var result = await _sut.Handle(new(), _ct);
 
         result.Value.Executed.ShouldBeTrue();
-        _catalog.Verify(catalog => catalog.PublishOutputs(_run.Id, _ct), Times.Once);
+        _catalog.Verify(catalog => catalog.PublishOutput(_run.Id, _output, _ct), Times.Once);
         _repository.Verify(repository => repository.Complete(_run.Id, "Succeeded", It.IsAny<ExecutionResultRecord>(),
             null, null, _ct), Times.Once);
         _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
         _transaction.Verify(transaction => transaction.Commit(_ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenExecutionReturnsNoFile_ThenCompletesWithoutCatalogPublication()
+    {
+        var result = await _sut.Handle(new(), _ct);
+
+        result.Value.Executed.ShouldBeTrue();
+        _repository.Verify(repository => repository.Complete(_run.Id, "Succeeded", It.IsAny<ExecutionResultRecord>(), null, null, _ct), Times.Once);
+        _catalog.Verify(catalog => catalog.PublishOutput(_run.Id, It.IsAny<FinalizedRunOutput>(), _ct), Times.Never);
     }
 
     [TestMethod]
@@ -92,6 +114,7 @@ public sealed class ExecuteNextRunCommandTests
     {
         var targetId = ConfigureCompletionTrigger("Error", "test");
         _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
         _repository.Setup(repository => repository.Enqueue(targetId, 1, It.IsAny<RunSnapshotRecord>(), _ct, _run.Id))
@@ -134,6 +157,7 @@ public sealed class ExecuteNextRunCommandTests
     public async Task Handle_WhenPipelineFails_ThenCommitsFailureAndAlertTogether()
     {
         _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
         var sequence = new MockSequence();
@@ -152,15 +176,73 @@ public sealed class ExecuteNextRunCommandTests
     }
 
     [TestMethod]
+    public async Task Handle_WhenFinishingRun_ThenLocksBeforeReadingStopStateAndCompleting()
+    {
+        var sequence = new MockSequence();
+        _repository.InSequence(sequence).Setup(repository => repository.LockRun(_run.Id, _ct)).Returns(Task.CompletedTask);
+        _repository.InSequence(sequence).Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(true);
+        _repository.InSequence(sequence).Setup(repository => repository.Complete(_run.Id, "Stopped",
+            It.IsAny<ExecutionResultRecord>(), null, null, _ct)).Returns(Task.CompletedTask);
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.LockRun(_run.Id, _ct), Times.Once);
+        _repository.Verify(repository => repository.Complete(_run.Id, "Stopped",
+            It.IsAny<ExecutionResultRecord>(), null, null, _ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenStopDrainFails_ThenFailsAndQueuesErrorTrigger()
+    {
+        var targetId = ConfigureCompletionTrigger("Error", "test");
+        _repository.Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(true);
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition,
+                It.IsAny<Func<CancellationToken, Task<bool>>>(), It.IsAny<Func<CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ThrowsAsync(new PipelineDataException("Flush failed.", "output"));
+        _repository.Setup(repository => repository.Enqueue(targetId, 1, It.IsAny<RunSnapshotRecord>(), _ct, _run.Id))
+            .ReturnsAsync(new RunRecord(Guid.NewGuid(), targetId, 1, "test", "Queued", DateTimeOffset.UtcNow, null, null, 0, 0, null, null));
+
+        await _sut.Handle(new(), _ct);
+
+        _repository.Verify(repository => repository.Complete(_run.Id, "Failed", null, "Flush failed.", "output", _ct), Times.Once);
+        _repository.Verify(repository => repository.Complete(_run.Id, "Stopped", It.IsAny<ExecutionResultRecord?>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), _ct), Times.Never);
+        _repository.Verify(repository => repository.Enqueue(targetId, 1,
+            It.Is<RunSnapshotRecord>(snapshot => snapshot.Trigger == RunTriggers.PipelineCompleted("completion", _run.Id, "Error")),
+            _ct, _run.Id), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_WhenStopDrainsSuccessfully_ThenPublishesWithoutCompletionTrigger()
+    {
+        _repository.Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(true);
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition,
+                It.IsAny<Func<CancellationToken, Task<bool>>>(), It.IsAny<Func<CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
+            .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });
+
+        await _sut.Handle(new(), _ct);
+
+        _catalog.Verify(catalog => catalog.PublishOutput(_run.Id, _output, _ct), Times.Once);
+        _repository.Verify(repository => repository.Complete(_run.Id, "Stopped", It.IsAny<ExecutionResultRecord>(),
+            null, null, _ct), Times.Once);
+        _repository.Verify(repository => repository.LockTriggerGraph(_ct), Times.Never);
+        _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
+    }
+
+    [TestMethod]
     public async Task Handle_WhenRunIsCancelled_ThenDoesNotQueueFailureAlert()
     {
         _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<Func<CancellationToken, Task<bool>>>(),
+                It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new OperationCanceledException("Run cancelled."));
 
         await _sut.Handle(new(), _ct);
 
         _repository.Verify(repository => repository.Complete(_run.Id, "Cancelled", null, null, null, _ct), Times.Once);
+        _catalog.Verify(catalog => catalog.PublishOutput(_run.Id, It.IsAny<FinalizedRunOutput>(), _ct), Times.Never);
         _failureAlerts.Verify(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct), Times.Never);
     }
 }

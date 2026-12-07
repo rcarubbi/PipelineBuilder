@@ -10,44 +10,29 @@ import { Textarea } from './ui/textarea';
 import { SwitchField } from './ui/switch-field';
 import { useEffect, useState } from 'react';
 import { api } from '../pipeline/api';
-
-function getBlockData(block: Blockly.Block): {
-  schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
-  hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
-  groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; columns?: Mapping[];
-  key?: string; lookupKey?: string; onMissing?: 'Fail' | 'Keep' | 'Skip'; delimiter?: string;
-  rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
-  joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
-  managedInputPath?: string; managedInputName?: string; managedInputId?: string;
-} {
-  const data = block.data ? JSON.parse(block.data) : {};
-  if (!data || typeof data !== 'object') throw new Error('Invalid block configuration.');
-  return data;
-}
+import { getBlockData, updateBlockData, type BlockData } from '../blockly/blockData';
+import {
+  apiReadDefaults, clearManagedInput, fileProviderFormat, providerRole, readProviderSettings,
+  selectManagedInput, updateProviderSetting,
+} from '../blockly/providerAuthoring';
 
 interface Props { block: Blockly.Block; inputSchema: Column[]; pipelineId?: string; onChange: () => void; onDiscover: () => void }
-type BlockDataChanges = {
-  schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
-  hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
-  groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; key?: string; lookupKey?: string;
-  columns?: Mapping[]; onMissing?: string; delimiter?: string;
-  rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
-  joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
-  managedInputPath?: string; managedInputName?: string; managedInputId?: string;
-};
 
 export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Props) {
   const [inputFiles, setInputFiles] = useState<{ id: string; name: string; pipelineId: string | null; runId: string | null }[]>([]);
   useEffect(() => { void api.inputFiles().then(setInputFiles).catch(() => setInputFiles([])); }, [block.id]);
   function field(name: string, value: string) { block.setFieldValue(value, name); onChange(); }
-  function data(changes: BlockDataChanges) { block.data = JSON.stringify({ ...getBlockData(block), ...changes }); onChange(); }
+  function data(changes: BlockData) { updateBlockData(block, changes); onChange(); }
   const configuration = getBlockData(block);
   const mappings = configuration.mappings ?? [];
   const title = ({ provider_csv: 'CSV provider', provider_excel: 'Excel provider', provider_parquet: 'Parquet provider',
-    provider_api: 'API provider', provider_postgres: 'PostgreSQL provider', pipeline_read: 'Read action', pipeline_write: 'Write action' } as Record<string, string>)[block.type] ??
+    provider_api: 'API provider', provider_postgres: 'PostgreSQL provider', provider_rabbitmq: 'RabbitMQ provider',
+    pipeline_read: 'Read action', pipeline_write: 'Write action' } as Record<string, string>)[block.type] ??
     block.type.replace('pipeline_', '').replace('predicate_', '');
-  const providerInput = ['pipeline_read', 'pipeline_join', 'pipeline_lookup'].includes(block.getParent()?.type ?? '');
-  const providerOutput = block.type === 'pipeline_write' || block.getParent()?.type === 'pipeline_write';
+  const role = providerRole(block);
+  const providerInput = role === 'read' || role === 'reference';
+  const providerOutput = role === 'write';
+  const fileFormat = fileProviderFormat(block);
   const watchedPath = block.type === 'trigger_file' ? String(block.getFieldValue('PATH') ?? '').trim() : '';
   const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
   const headerOption = () => <VariableModeField label="Header row" variable={!!configuration.hasHeaderVariable}
@@ -58,24 +43,11 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       onCheckedChange={checked => field('HEADER', checked ? 'TRUE' : 'FALSE')} />
   </VariableModeField>;
   function mapping(index: number, changes: Partial<Mapping>) { data({ mappings: mappings.map((m, i) => i === index ? { ...m, ...changes } : m) }); }
-  function selectInput(id: string, inputName = 'PATH') {
-    if (!id) return;
+  function selectInput(id: string) {
     const selected = inputFiles.find(file => file.id === id);
     if (!selected) return;
-    const extension = selected.name.slice(selected.name.lastIndexOf('.'));
-    const value = `managed:${selected.pipelineId ?? 'shared'}:${selected.id}${extension}`;
-    const input = block.getInput(inputName);
-    if (!input) return;
-    const current = block.getInputTargetBlock(inputName);
-    if (current?.type === 'value_literal') current.setFieldValue(selected.name, 'VALUE');
-    else {
-      current?.dispose();
-      const literal = block.workspace.newBlock('value_literal');
-      literal.setFieldValue(selected.name, 'VALUE');
-      if (input.connection && literal.outputConnection) input.connection.connect(literal.outputConnection);
-    }
-    data({ managedInputPath: value, managedInputName: selected.name, managedInputId: selected.id,
-      ...(block.type === 'provider_csv' || block.type === 'provider_excel' || block.type === 'provider_parquet' ? { schema: [] } : {}) });
+    selectManagedInput(block, selected);
+    onChange();
   }
 
   return <section aria-label="Block properties">
@@ -86,20 +58,22 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       <p className="muted">Monitors <code>{watchedPath || 'path under input root'}</code> on the server, relative to its configured input folder. With Docker Compose, that folder is the project’s <code>data/input</code>. Uploaded files are available under <code>managed/shared/</code> or <code>managed/&lt;pipeline-id&gt;/</code>; use that relative path here to watch an uploaded file.</p>
       <p className="muted">The file trigger polls every 2 seconds. “Added” fires when the watched path appears; “updated” fires when its contents or timestamp changes.</p>
     </>}
+    {(block.type === 'trigger_rabbitmqStart' || block.type === 'trigger_rabbitmqStop') &&
+      <p className="muted">Connect a RabbitMQ provider to configure the broker. Each environment has its own control queue.
+        Start requires a publisher message ID; redelivery is deduplicated per pipeline, trigger and environment.</p>}
     {['provider_csv', 'provider_parquet', 'provider_excel', 'pipeline_csv', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) &&
       <p>Connect a text expression to set the server file path.</p>}
-    {(['provider_csv', 'provider_parquet', 'provider_excel'].includes(block.type) && providerInput ||
-      ['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput'].includes(block.type)) && <>
+    {fileFormat && (providerInput || !block.type.startsWith('provider_')) && <>
       <label>Uploaded input<Select aria-label="Uploaded input file" value={String(configuration.managedInputId ?? '')} onChange={event => selectInput(event.target.value)}>
         <option value="">Choose an uploaded file</option>
-        {inputFiles.filter(file => block.type === 'provider_csv' || block.type === 'pipeline_csv' ? /\.csv$/i.test(file.name)
-            : block.type === 'provider_parquet' || block.type === 'pipeline_parquetInput' ? /\.parquet$/i.test(file.name) : /\.(xlsx|xls)$/i.test(file.name))
+        {inputFiles.filter(file => fileFormat === 'csv' ? /\.csv$/i.test(file.name)
+            : fileFormat === 'parquet' ? /\.parquet$/i.test(file.name) : /\.(xlsx|xls)$/i.test(file.name))
           .map(file => <option key={file.id} value={file.id}>{file.name}{file.pipelineId ? ` · ${file.runId ? 'Pipeline output' : 'Pipeline file'}` : ' · Shared'}</option>)}
       </Select></label>
     </>}
     {providerOutput && configuration.managedInputPath && <div className="field-hint">
       <p>This uploaded file is an input source. Clear it to choose an output path.</p>
-      <button type="button" className="text-action" onClick={() => data({ managedInputPath: '', managedInputName: '', managedInputId: '' })}>Clear uploaded file</button>
+      <button type="button" className="text-action" onClick={() => { clearManagedInput(block); onChange(); }}>Clear uploaded file</button>
     </div>}
     {['provider_excel', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) && <>
       <label>Sheet name<Input value={block.getFieldValue('SHEET')} onChange={e => field('SHEET', e.target.value)} /></label>
@@ -114,11 +88,10 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_api') && (() => {
       const apiBlock = block.type === 'pipeline_write' ? block.getInputTargetBlock('PROVIDER')! : block;
       const apiConfiguration = getBlockData(apiBlock);
-      const api = apiConfiguration.api ?? {};
+      const api = readProviderSettings(apiBlock, 'api');
       const dataPaths = Array.isArray(api.dataPaths) ? api.dataPaths as string[] : [];
       const setApi = (name: string, value: unknown) => {
-        const current = getBlockData(apiBlock);
-        apiBlock.data = JSON.stringify({ ...current, api: { ...(current.api ?? {}), [name]: value } });
+        updateProviderSetting(apiBlock, 'api', name, value);
         onChange();
       };
       const text = (name: string, label: string, placeholder = '') => <label>{label}<Input value={String(api[name] ?? '')} placeholder={placeholder} onChange={e => setApi(name, e.target.value)} /></label>;
@@ -135,12 +108,12 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
           <VariableModeField label="Method" variable={!!api.methodVariable} variableValue={String(api.methodVariable ?? '')} placeholder="${var.METHOD}"
             onModeChange={mode => { if (mode && !api.methodVariable) setApi('methodVariable', '${var.METHOD}'); else if (!mode) setApi('methodVariable', ''); }}
             onVariableChange={value => setApi('methodVariable', value)}>
-            <label className="field-control"><span className="visually-hidden">Method</span><Select value={String(api.method ?? 'GET')} onChange={e => setApi('method', e.target.value)}><option>GET</option><option>POST</option></Select></label>
+            <label className="field-control"><span className="visually-hidden">Method</span><Select value={String(api.method ?? apiReadDefaults.method)} onChange={e => setApi('method', e.target.value)}><option>GET</option><option>POST</option></Select></label>
           </VariableModeField>
           <VariableModeField label="Response format" variable={!!api.formatVariable} variableValue={String(api.formatVariable ?? '')} placeholder="${var.FORMAT}"
             onModeChange={mode => { if (mode && !api.formatVariable) setApi('formatVariable', '${var.FORMAT}'); else if (!mode) setApi('formatVariable', ''); }}
             onVariableChange={value => setApi('formatVariable', value)}>
-            <label className="field-control"><span className="visually-hidden">Response format</span><Select value={String(api.format ?? 'auto')} onChange={e => setApi('format', e.target.value)}><option value="auto">Auto (Content-Type)</option><option value="json">JSON</option><option value="xml">XML</option></Select></label>
+            <label className="field-control"><span className="visually-hidden">Response format</span><Select value={String(api.format ?? apiReadDefaults.format)} onChange={e => setApi('format', e.target.value)}><option value="auto">Auto (Content-Type)</option><option value="json">JSON</option><option value="xml">XML</option></Select></label>
           </VariableModeField>
           <label>Rows path<Select aria-label="Discovered response paths" value={String(api.dataPath ?? '')} onChange={e => {
             setApi('dataPath', e.target.value);
@@ -160,7 +133,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         <VariableModeField label="Authentication" variable={!!api.authenticationVariable} variableValue={String(api.authenticationVariable ?? '')} placeholder="${var.AUTH_MODE}"
           onModeChange={mode => { if (mode && !api.authenticationVariable) setApi('authenticationVariable', '${var.AUTH_MODE}'); else if (!mode) setApi('authenticationVariable', ''); }}
           onVariableChange={value => setApi('authenticationVariable', value)}>
-          <label className="field-control"><span className="visually-hidden">Authentication</span><Select value={String(api.authentication ?? 'none')} onChange={e => setApi('authentication', e.target.value)}><option value="none">None</option><option value="basic">Basic</option><option value="bearer">Bearer</option><option value="apiKey">API key header</option><option value="oauth2">OAuth 2.0 Client Credentials</option></Select></label>
+          <label className="field-control"><span className="visually-hidden">Authentication</span><Select value={String(api.authentication ?? apiReadDefaults.authentication)} onChange={e => setApi('authentication', e.target.value)}><option value="none">None</option><option value="basic">Basic</option><option value="bearer">Bearer</option><option value="apiKey">API key header</option><option value="oauth2">OAuth 2.0 Client Credentials</option></Select></label>
         </VariableModeField>
         {(api.authentication === 'basic' || api.authenticationVariable) && <>{text('username', 'Username')}{text('password', 'Password', '${secret.NAME}')}</>}
         {(api.authentication === 'bearer' || api.authenticationVariable) && text('token', 'Bearer token', '${secret.NAME}')}
@@ -175,7 +148,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
           </VariableModeField>
           <IconButton icon="search" label="Fetch sample and discover schema" onClick={onDiscover} />
           <ColumnEditor columns={apiConfiguration.schema ?? []} onChange={schema => {
-            apiBlock.data = JSON.stringify({ ...getBlockData(apiBlock), schema });
+            updateBlockData(apiBlock, { schema });
             onChange();
           }} />
         </>}
@@ -185,10 +158,9 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_postgres') && (() => {
       const postgresBlock = block.type === 'pipeline_write' ? block.getInputTargetBlock('PROVIDER')! : block;
       const postgresConfiguration = getBlockData(postgresBlock);
-      const postgres = postgresConfiguration.postgres ?? {};
+      const postgres = readProviderSettings(postgresBlock, 'postgres');
       const setPostgres = (name: string, value: unknown) => {
-        const current = getBlockData(postgresBlock);
-        postgresBlock.data = JSON.stringify({ ...current, postgres: { ...(current.postgres ?? {}), [name]: value } });
+        updateProviderSetting(postgresBlock, 'postgres', name, value);
         onChange();
       };
       const conflictColumns = Array.isArray(postgres.conflictColumns) ? postgres.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
@@ -253,9 +225,70 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
           <p className="muted">The server connects to the configured database. Queries run in a read-only transaction. Use <code>{'${secret.NAME}'}</code> references for passwords.</p>
           <IconButton icon="search" label="Run query and discover PostgreSQL schema" onClick={onDiscover} />
           <ColumnEditor columns={postgresConfiguration.schema ?? []} onChange={schema => {
-            postgresBlock.data = JSON.stringify({ ...getBlockData(postgresBlock), schema });
+            updateBlockData(postgresBlock, { schema });
             onChange();
           }} />
+        </>}
+      </>;
+    })()}
+    {(block.type === 'provider_rabbitmq' ||
+      block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_rabbitmq') && (() => {
+      const rabbitBlock = block.type === 'pipeline_write' ? block.getInputTargetBlock('PROVIDER')! : block;
+      const triggerParent = rabbitBlock.getParent()?.type.startsWith('trigger_rabbitmq') ?? false;
+      const rabbit = readProviderSettings(rabbitBlock, 'rabbitmq');
+      const setRabbit = (name: string, value: unknown) => {
+        updateProviderSetting(rabbitBlock, 'rabbitmq', name, value);
+        onChange();
+      };
+      const text = (name: string, label: string, placeholder: string, fallback = '') => {
+        const variableName = `${name}Variable`;
+        return <VariableModeField key={name} label={label} variable={Boolean(rabbit[variableName])}
+          variableValue={String(rabbit[variableName] ?? '')} placeholder={placeholder}
+          onModeChange={mode => setRabbit(variableName, mode ? rabbit[variableName] || placeholder : '')}
+          onVariableChange={value => setRabbit(variableName, value)}>
+          <label className="field-control"><span className="visually-hidden">{label}</span>
+            <Input value={String(rabbit[name] ?? fallback)} placeholder={placeholder}
+              onChange={event => setRabbit(name, event.target.value)} /></label>
+        </VariableModeField>;
+      };
+      return <>
+        {text('host', 'Host', '${env.RABBITMQ_HOST}')}
+        {text('port', 'Port', '${env.RABBITMQ_PORT}', '5672')}
+        {text('username', 'Username', '${env.RABBITMQ_USERNAME}')}
+        {text('password', 'Password secret reference', '${secret.RABBITMQ_PASSWORD}')}
+        {text('virtualHost', 'Virtual host', '${env.RABBITMQ_VHOST}', '/')}
+        <SwitchField label="Use TLS" checked={Boolean(rabbit.sslEnabled)}
+          onCheckedChange={checked => setRabbit('sslEnabled', checked)} />
+        {providerOutput ? <>
+          {text('exchange', 'Existing exchange', '${env.RABBITMQ_EXCHANGE}')}
+          {text('routingKey', 'Routing key', '${env.RABBITMQ_ROUTING_KEY}')}
+          {!triggerParent && <SwitchField label="Publish update events" checked={Boolean(rabbit.publishUpdateEvents)}
+            onCheckedChange={checked => setRabbit('publishUpdateEvents', checked)} />}
+          <p className="muted">Publishes persistent JSON messages with publisher confirms.{!triggerParent &&
+            ' Publish update events wraps running-aggregate rows in a versioned update envelope.'}</p>
+        </> : <>
+          {text('queue', triggerParent ? 'Control queue' : 'Existing queue', '${env.RABBITMQ_QUEUE}')}
+          {!triggerParent && <>
+            <label>Idle timeout (milliseconds)<Input aria-label="RabbitMQ idle timeout" type="number" min={1} max={3600000}
+              value={Number(rabbit.idleTimeoutMilliseconds ?? 5000)}
+              onChange={event => setRabbit('idleTimeoutMilliseconds', Number(event.target.value))} /></label>
+            <label>Acknowledgment<Select aria-label="RabbitMQ acknowledgment mode"
+              value={String(rabbit.acknowledgmentMode ?? 'AfterDownstreamCommit')}
+              onChange={event => setRabbit('acknowledgmentMode', event.target.value)}>
+              <option value="AfterDownstreamCommit">After downstream commit</option>
+              <option value="OnReceipt">On receipt</option>
+            </Select></label>
+            <label>Invalid message<Select aria-label="RabbitMQ invalid message behavior"
+              value={String(rabbit.invalidMessageBehavior ?? 'Fail')}
+              onChange={event => setRabbit('invalidMessageBehavior', event.target.value)}>
+              <option value="Fail">Fail execution</option>
+              <option value="WarnAndSkip">Warn and skip</option>
+            </Select></label>
+            <p className="muted">Consumes messages from an existing queue. Invalid messages are rejected without requeue.</p>
+            <ColumnEditor columns={getBlockData(rabbitBlock).schema ?? []} onChange={schema => {
+              updateBlockData(rabbitBlock, { schema }); onChange();
+            }} />
+          </>}
         </>}
       </>;
     })()}
@@ -311,6 +344,12 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
             onChange={event => data({ groupBy: event.target.checked ? [...groupBy, column.name] : groupBy.filter(name => name !== column.name) })} /><span>{column.name}</span></label>)}
           {!inputSchema.length && <p className="muted">Connect an input to choose group columns.</p>}
         </fieldset>
+        <label>Aggregation mode<Select aria-label="Aggregation mode" value={String(configuration.aggregateMode ?? 'wholeRun')}
+          onChange={event => data({ aggregateMode: event.target.value as 'wholeRun' | 'running' })}>
+          <option value="wholeRun">Whole run</option><option value="running">Running (per Read batch)</option>
+        </Select></label>
+        {configuration.aggregateMode === 'running' &&
+          <p className="muted">Requires Read batching and a hard record limit for RabbitMQ. This step must feed Write directly.</p>}
         <label>Maximum groups<Input type="number" min={1} max={50000} value={Number(configuration.maxGroups ?? 10000)}
           onChange={event => data({ maxGroups: Number(event.target.value) })} /></label>
         {aggregations.map((item, index) => <fieldset key={index}>
@@ -361,7 +400,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
           const source = schema[0];
           data({ columns: [...columns, { source: source?.name ?? '', target: { name: source?.name ? `lookup_${source.name}` : `lookup${columns.length + 1}`, type: source?.type ?? 'string', nullable: true } }] });
         }} />
-        <label>When no match<Select value={String(configuration.onMissing ?? 'Fail')} onChange={event => data({ onMissing: event.target.value })}>
+        <label>When no match<Select value={String(configuration.onMissing ?? 'Fail')} onChange={event => data({ onMissing: event.target.value as BlockData['onMissing'] })}>
           <option value="Fail">Fail run</option><option value="Keep">Keep row with empty values</option><option value="Skip">Skip unmatched row</option>
         </Select></label>
       </>;
@@ -453,6 +492,20 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
         <option value="Fail">Fail run (default)</option><option value="Skip">Skip invalid row</option>
       </Select></label>
       <p className="muted">Attach criteria blocks. A false result fails or rejects the row; schema remains unchanged.</p>
+    </>}
+    {block.type === 'pipeline_read' && <>
+      <p className="muted">Connect a criterion to “until”. End of input reads to the natural end (RabbitMQ: queue empty after its idle timeout);
+        manual stop keeps a messaging read waiting and is valid only for RabbitMQ. A row condition stops before the first matching record.</p>
+      <label>Maximum input records<Input aria-label="Maximum input records" type="number" min={0} step={1}
+        value={Number(configuration.maxRecords ?? 0)} onChange={event => data({ maxRecords: Number(event.target.value) })} /></label>
+      <p className="muted">Finite sources read to end of input. RabbitMQ reads until its idle timeout unless set to Until stopped.</p>
+      <label>Batch size<Input aria-label="Read batch size" type="number" min={0} max={100000} step={1}
+        value={Number(configuration.batchSize ?? 0)} onChange={event => data({ batchSize: Number(event.target.value) })} /></label>
+      <label>Maximum flush interval (milliseconds)<Input aria-label="Maximum batch flush interval" type="number" min={1} max={3600000} step={1}
+        value={Number(configuration.maxBatchIntervalMilliseconds ?? 1000)}
+        disabled={Number(configuration.batchSize ?? 0) === 0}
+        onChange={event => data({ maxBatchIntervalMilliseconds: Number(event.target.value) })} /></label>
+      <p className="muted">0 batch size keeps the whole run as one batch. Downstream transforms inherit Read batch boundaries.</p>
     </>}
   </section>;
 }

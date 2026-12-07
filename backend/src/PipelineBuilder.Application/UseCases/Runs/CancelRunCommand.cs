@@ -10,3 +10,13 @@ public sealed class CancelRunCommand(IPipelineRepository repository) : IUseCase<
     public async Task<ErrorOr<CancelRunOutput>> Handle(CancelRunInput input, CancellationToken ct) =>
         await repository.Cancel(input.Id, ct) ? new CancelRunOutput(true) : Error.Conflict("Run.Cancel", "Run is absent or already finished.");
 }
+
+public sealed record StopRunInput(Guid Id) : ITransactionalInput;
+public sealed record StopRunOutput(bool StopRequested);
+public sealed class StopRunCommand(IPipelineRepository repository) : IUseCase<StopRunInput, StopRunOutput>
+{
+    public async Task<ErrorOr<StopRunOutput>> Handle(StopRunInput input, CancellationToken ct) =>
+        await repository.Stop(input.Id, ct)
+            ? new StopRunOutput(true)
+            : Error.Conflict("Run.Stop", "Run is absent, queued, or already stopping or finished.");
+}

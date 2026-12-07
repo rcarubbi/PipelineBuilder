@@ -19,7 +19,8 @@ namespace PipelineBuilder.Infrastructure.Files;
 internal static class PipelineInputReader
 {
     public static IAsyncEnumerable<Dictionary<string, object?>> Read(DataProvider provider, string path,
-        PipelineApiClient apiClient, ResiliencePipeline postgresResilience, CancellationToken ct)
+        PipelineApiClient apiClient, ResiliencePipeline postgresResilience, CancellationToken ct,
+        Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         PipelineStep input = provider switch
         {
@@ -33,20 +34,21 @@ internal static class PipelineInputReader
                 postgres.Username, postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema),
             _ => throw new PipelineDataException("Unsupported read provider.", provider.Id)
         };
-        return Read(input, path, apiClient, postgresResilience, ct);
+        return Read(input, path, apiClient, postgresResilience, ct, stopRequested);
     }
 
     public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PipelineStep input, string path, PipelineApiClient apiClient,
-        ResiliencePipeline postgresResilience, [EnumeratorCancellation] CancellationToken ct)
+        ResiliencePipeline postgresResilience, [EnumeratorCancellation] CancellationToken ct,
+        Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         if (input is ApiInputStep api)
         {
-            await foreach (var row in apiClient.Read(api, ct)) yield return row;
+            await foreach (var row in apiClient.Read(api, ct, stopRequested)) yield return row;
             yield break;
         }
         if (input is PostgresInputStep postgres)
         {
-            await foreach (var row in PostgresInputReader.Read(postgres, postgresResilience, ct)) yield return row;
+            await foreach (var row in PostgresInputReader.Read(postgres, postgresResilience, ct, stopRequested)) yield return row;
             yield break;
         }
         if (input is CsvStep csvInput)
@@ -67,6 +69,7 @@ internal static class PipelineInputReader
             while (await csv.ReadAsync())
             {
                 ct.ThrowIfCancellationRequested();
+                if (await StopRequested(stopRequested, ct)) yield break;
                 rowNumber++;
                 if (csv.Parser.Count != csvInput.Schema.Length) throw new PipelineDataException($"CSV record {rowNumber} has an unexpected number of fields.", input.Id);
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);
@@ -94,6 +97,7 @@ internal static class PipelineInputReader
             while (reader.Read())
             {
                 ct.ThrowIfCancellationRequested();
+                if (await StopRequested(stopRequested, ct)) yield break;
                 rowNumber++;
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);
                 for (var i = 0; i < excel.Schema.Length; i++)
@@ -129,6 +133,7 @@ internal static class PipelineInputReader
                 for (var i = 0; i < count; i++)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (await StopRequested(stopRequested, ct)) yield break;
                     var row = new Dictionary<string, object?>(StringComparer.Ordinal);
                     foreach (var column in parquetInput.Schema)
                     {
@@ -145,6 +150,9 @@ internal static class PipelineInputReader
             }
         }
     }
+
+    private static Task<bool> StopRequested(Func<CancellationToken, Task<bool>>? stopRequested, CancellationToken ct) =>
+        stopRequested?.Invoke(ct) ?? Task.FromResult(false);
 
     private static void ValidateNames(string[] names, Column[] schema, string id)
     {

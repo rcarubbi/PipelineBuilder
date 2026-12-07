@@ -1,10 +1,12 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.Text;
 using CsvHelper;
 using CsvHelper.Configuration;
 using ExcelReader.Core.Reader;
 using Parquet;
 using Parquet.Schema;
+using Microsoft.Extensions.Logging;
 using Polly;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
@@ -12,14 +14,15 @@ using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient) : IPipelineFiles
+public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
+    IManagedFileCatalog? catalog = null, ILogger<PipelineFiles>? logger = null) : IPipelineFiles
 {
-    private const int BatchSize = 1024;
+    internal const int BatchSize = 1024;
     public Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
-        Execute(Guid.Empty, definition, isCancelled, ct);
+        ExecuteCore(Guid.Empty, definition, isCancelled, null, null, ct);
     public Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
-        Execute(runId, definition, isCancelled, null, ct);
+        ExecuteCore(runId, definition, isCancelled, null, null, ct);
 
     public async Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct)
     {
@@ -111,6 +114,16 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
     public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
         Func<CancellationToken, Task<bool>> isCancelled, Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog,
         CancellationToken ct)
+        => await ExecuteCore(runId, definition, isCancelled, null, recordStepLog, ct);
+
+    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
+        Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct)
+        => await ExecuteCore(runId, definition, isCancelled, isStopRequested, recordStepLog, ct);
+
+    private async Task<ExecutionResultRecord> ExecuteCore(Guid runId, DefinitionRecord definition,
+        Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct)
     {
         var pipeline = definition.MapTo();
         var analysis = PipelineValidation.Analyze(pipeline);
@@ -127,7 +140,8 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         var outputProvider = output is WriteStep write ? write.Provider : null;
         var apiOutput = outputProvider as ApiDataProvider;
         var postgresOutput = outputProvider as PostgresDataProvider;
-        var apiOrPostgresOutput = apiOutput is not null || postgresOutput is not null;
+        var rabbitOutput = outputProvider as RabbitMqDataProvider;
+        var apiOrPostgresOutput = apiOutput is not null || postgresOutput is not null || rabbitOutput is not null;
         var outputPathExpression = "";
         if (!apiOrPostgresOutput)
             outputPathExpression = outputProvider is not null ? ProviderPath(outputProvider) : output switch
@@ -140,13 +154,15 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             ? new CsvDataProvider(csvOutputLegacy.Id, csvOutputLegacy.Path, [], csvOutputLegacy.Delimiter, csvOutputLegacy.HasHeader, csvOutputLegacy.HasHeaderVariable) : null);
         var excelOutputSettings = outputProvider as ExcelDataProvider ?? (output is ExcelOutputStep excelOutputLegacy
             ? new ExcelDataProvider(excelOutputLegacy.Id, excelOutputLegacy.Path, null, excelOutputLegacy.Sheet, excelOutputLegacy.HasHeader, excelOutputLegacy.HasHeaderVariable) : null);
-        string? temporary = null;
+        var batchSize = input is ReadStep readOptions ? readOptions.BatchSize : 0;
+        RunOutputFile? outputFile = null;
+        RabbitMqInputSession? rabbitInput = null;
         var activeBlock = input.Id;
         var activeErrorBlock = inputProviderBlockId;
         var stepLogs = new StepExecutionTracker(pipeline.Steps, definition.Steps, recordStepLog);
         try
         {
-            var inputPath = inputProvider is ApiDataProvider or PostgresDataProvider || input is ApiInputStep or PostgresInputStep
+            var inputPath = inputProvider is ApiDataProvider or PostgresDataProvider or RabbitMqDataProvider || input is ApiInputStep or PostgresInputStep
                 ? inputPathExpression : paths.Input(inputPathExpression);
             var outputPath = "";
             if (!apiOrPostgresOutput)
@@ -154,22 +170,154 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 try { outputPath = runId == Guid.Empty ? paths.Output(outputPathExpression) : paths.ManagedOutput(runId, outputPathExpression); }
                 catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, outputProvider?.Id ?? output.Id, ex); }
             }
+            if (inputProvider is RabbitMqDataProvider rabbitProvider)
+                rabbitInput = await RabbitMqInputReader.Open(rabbitProvider, input is ReadStep rabbitReadStep ? rabbitReadStep.BatchSize : 0, ct);
             var outputSchema = analysis.Schemas[^1].Input;
             long written = 0;
+            FinalizedRunOutput? finalizedOutput = null;
             var state = new RunState();
             async IAsyncEnumerable<PipelineRow> Source([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
             {
                 activeBlock = input.Id;
                 activeErrorBlock = inputProviderBlockId;
-                var source = inputProvider is null
-                    ? PipelineInputReader.Read(input, inputPath, apiClient, postgresResilience, token)
-                    : PipelineInputReader.Read(inputProvider, inputPath, apiClient, postgresResilience, token);
-                await foreach (var row in source)
+                var readStep = input as ReadStep;
+                var rowsReadByStep = 0L;
+                var batchNumber = 1L;
+                var batchCount = 0;
+                long batchStarted = 0;
+                List<Func<CancellationToken, Task>> batchSettlements = [];
+                using var sourceCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                async IAsyncEnumerable<InputRow> ReadRows([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken readToken)
                 {
-                    token.ThrowIfCancellationRequested();
-                    state.Read++;
-                    if (state.Read % BatchSize == 0 && await isCancelled(token)) throw new OperationCanceledException("Run cancelled.");
-                    yield return new(row, state.Read);
+                    if (inputProvider is RabbitMqDataProvider)
+                    {
+                        await foreach (var delivery in rabbitInput!.Read(readStep!.EffectiveCriteria.IsContinuous, readToken, logger))
+                            yield return new(delivery.Values, delivery.Settle, delivery.Rejected);
+                        yield break;
+                    }
+                    var source = inputProvider is null
+                        ? PipelineInputReader.Read(input, inputPath, apiClient, postgresResilience, readToken)
+                        : PipelineInputReader.Read(inputProvider, inputPath, apiClient, postgresResilience, readToken);
+                    await foreach (var row in source) yield return new(row);
+                }
+                var acceptedRows = new Queue<Dictionary<string, object?>>();
+                await using var enumerator = ReadRows(sourceCancellation.Token).GetAsyncEnumerator(sourceCancellation.Token);
+                Task<bool>? pending = null;
+                try
+                {
+                    while (true)
+                    {
+                        if (readStep is { BatchSize: > 0 } && batchCount > 0 &&
+                            Stopwatch.GetElapsedTime(batchStarted) >= TimeSpan.FromMilliseconds(readStep.MaxBatchIntervalMilliseconds))
+                        {
+                            while (acceptedRows.TryDequeue(out var timedRow))
+                                yield return new(timedRow, state.Read, batchNumber);
+                            yield return CreateBoundary();
+                            batchCount = 0;
+                            continue;
+                        }
+                        pending ??= enumerator.MoveNextAsync().AsTask();
+                        if (!pending.IsCompleted)
+                        {
+                            var remaining = readStep is { BatchSize: > 0 } && batchCount > 0
+                                ? TimeSpan.FromMilliseconds(readStep.MaxBatchIntervalMilliseconds) - Stopwatch.GetElapsedTime(batchStarted)
+                                : Timeout.InfiniteTimeSpan;
+                            // ponytail: poll persisted Stop at 250 ms; use run-scoped notifications when available.
+                            var wait = remaining;
+                            if (isStopRequested is not null &&
+                                (remaining == Timeout.InfiniteTimeSpan || remaining > TimeSpan.FromMilliseconds(250)))
+                                wait = TimeSpan.FromMilliseconds(250);
+                            if (wait != Timeout.InfiniteTimeSpan &&
+                                (wait <= TimeSpan.Zero || await Task.WhenAny(pending, Task.Delay(wait, token)) != pending))
+                            {
+                                token.ThrowIfCancellationRequested();
+                                if (isStopRequested is not null && await isStopRequested(token)) break;
+                                if (readStep is { BatchSize: > 0 } && batchCount > 0 &&
+                                    Stopwatch.GetElapsedTime(batchStarted) >= TimeSpan.FromMilliseconds(readStep.MaxBatchIntervalMilliseconds))
+                                {
+                                    while (acceptedRows.TryDequeue(out var timedRow))
+                                        yield return new(timedRow, state.Read, batchNumber);
+                                    yield return CreateBoundary();
+                                    batchCount = 0;
+                                }
+                                continue;
+                            }
+                        }
+                        var moved = await pending;
+                        pending = null;
+                        if (!moved) break;
+                        var inputRow = enumerator.Current;
+                        token.ThrowIfCancellationRequested();
+                        var row = inputRow.Values;
+                        if (readStep is null)
+                        {
+                            state.Read++;
+                            if (state.Read % BatchSize == 0 && await isCancelled(token))
+                                throw new OperationCanceledException("Run cancelled.");
+                            yield return new(row!, state.Read, batchNumber);
+                            continue;
+                        }
+                        rowsReadByStep++;
+                        state.Read++;
+                        if (batchCount == 0) batchStarted = Stopwatch.GetTimestamp();
+                        batchCount++;
+                        if (inputRow.Settle is not null) batchSettlements.Add(inputRow.Settle);
+                        if (inputRow.Rejected) state.Rejected++;
+                        // Until semantics: the first row that satisfies the criteria is the stopping record and is not emitted.
+                        var stops = !inputRow.Rejected &&
+                            readStep.EffectiveCriteria.Stops(row!, ProviderSchema(readStep.Provider), stopRequested: false);
+                        if (!stops && !inputRow.Rejected)
+                            acceptedRows.Enqueue(row!);
+                        if (readStep.BatchSize == 0 || batchCount == readStep.BatchSize || stops)
+                        {
+                            while (acceptedRows.TryDequeue(out var acceptedRow))
+                                yield return new(acceptedRow, state.Read, batchNumber);
+                            if (readStep.BatchSize > 0)
+                            {
+                                yield return CreateBoundary();
+                                if (await isCancelled(token)) throw new OperationCanceledException("Run cancelled.", token);
+                            }
+                            batchCount = 0;
+                        }
+                        if (stops) break;
+                        // Poll Stop only at batch boundaries (or every 1024 rows without batching), never per row.
+                        if ((readStep.BatchSize > 0 ? batchCount == 0 : rowsReadByStep % 1024 == 0) &&
+                            isStopRequested is not null && await isStopRequested(token)) break;
+                        if (readStep.MaxRecords is { } maxRecords && rowsReadByStep >= maxRecords)
+                            break;
+                    }
+                }
+                finally
+                {
+                    if (pending is not null)
+                    {
+                        await sourceCancellation.CancelAsync();
+                        try { await pending; }
+                        catch (OperationCanceledException) when (sourceCancellation.IsCancellationRequested)
+                        {
+                            // The outstanding read was canceled before disposing its enumerator.
+                        }
+                    }
+                }
+                if (readStep is not null)
+                {
+                    while (acceptedRows.TryDequeue(out var acceptedRow))
+                    {
+                        yield return new(acceptedRow, state.Read, batchNumber);
+                    }
+                    if (batchCount > 0 || batchSettlements.Count > 0)
+                        yield return CreateBoundary();
+                }
+
+                PipelineRow CreateBoundary()
+                {
+                    var settlements = batchSettlements.ToArray();
+                    batchSettlements.Clear();
+                    var boundaryBatch = batchNumber++;
+                    return PipelineRow.Boundary(boundaryBatch, async ackToken =>
+                    {
+                        foreach (var settle in settlements) await settle(ackToken);
+                    });
                 }
             }
             IAsyncEnumerable<PipelineRow> rows = TrackStep(Source(ct), input, stepLogs, ct);
@@ -198,7 +346,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                     rows = ApplyLookup(rows, lookup, reference, isCancelled, ct);
                 }
                 else if (step is GroupAggregateStep aggregate)
-                    rows = ApplyAggregate(rows, aggregate, isCancelled, ct);
+                    rows = ApplyAggregate(rows, aggregate, isCancelled, ct, aggregate.Mode == AggregateMode.Running);
                 else
                     rows = ApplyRowTransform(rows, step, analysis.Schemas[i].Input, state, isCancelled, ct);
                 rows = TrackStep(rows, step, stepLogs, ct);
@@ -207,59 +355,58 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             activeErrorBlock = outputProvider?.Id ?? output.Id;
             await stepLogs.Start(output, ct);
             if (apiOutput is not null)
-                written = await ApiOutputWriter.Write(apiOutput, outputSchema,
-                    rows.Select(entry => entry.Values), apiClient, isCancelled, ct);
+            {
+                written = await ApiOutputWriter.Write(apiOutput,
+                    rows, outputSchema, apiOutput.BatchSize, batchSize, apiClient, isCancelled, ct);
+            }
             else if (postgresOutput is not null)
+            {
                 written = await PostgresOutputWriter.Write(postgresOutput, outputSchema,
-                    rows.Select(entry => entry.Values), isCancelled, ct);
+                    rows, batchSize, isCancelled, ct);
+            }
+            else if (rabbitOutput is not null)
+            {
+                written = await RabbitMqOutputWriter.Write(rabbitOutput, outputSchema, rows, runId, isCancelled, ct);
+            }
             else
             {
-                temporary = outputPath + $".{Guid.NewGuid():N}.tmp";
-                await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
+                if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
+                outputFile = new RunOutputFile(outputPath);
+                if (batchSize == 0)
                 {
-                    var parquetSchema = parquetOutput ? new ParquetSchema(outputSchema.Select(ParquetBatchWriter.CreateField)) : null;
-                    await using var writer = parquetSchema is null ? null : await ParquetWriter.CreateAsync(parquetSchema, stream, cancellationToken: ct);
-                    using var textWriter = csvOutputSettings is not null ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
-                    using var csvOutput = csvOutputSettings is not null ? new CsvWriter(textWriter!, Configuration(csvOutputSettings.Delimiter, csvOutputSettings.HasHeader)) : null;
-                    await using var excelWriter = excelOutputSettings is not null
-                        ? new ExcelOutputWriter(stream, outputPath, excelOutputSettings.Sheet, output.Id) : null;
-                    if (excelOutputSettings?.HasHeader is true)
-                        excelWriter!.Write(outputSchema.Select(column => (object?)column.Name));
-                    if (csvOutputSettings?.HasHeader is true)
-                    {
-                        foreach (var column in outputSchema) csvOutput!.WriteField(column.Name);
-                        await csvOutput!.NextRecordAsync();
-                    }
-                    List<Dictionary<string, object?>> batch = [];
-                    await foreach (var row in rows.Select(entry => entry.Values))
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        activeBlock = output.Id;
-                        if (csvOutput is not null)
-                        {
-                            foreach (var column in outputSchema) csvOutput.WriteField(ValueConversion.Format(row[column.Name]));
-                            await csvOutput.NextRecordAsync();
-                        }
-                        else if (excelWriter is not null) excelWriter.Write(outputSchema.Select(column => row[column.Name]));
-                        else batch.Add(row);
-                        written++;
-                        if (batch.Count == BatchSize)
-                        {
-                            await ParquetBatchWriter.Write(writer!, parquetSchema!, outputSchema, batch, ct);
-                            batch.Clear();
-                        }
-                    }
-                    activeBlock = output.Id;
-                    if (writer is not null && (batch.Count > 0 || written == 0)) await ParquetBatchWriter.Write(writer, parquetSchema!, outputSchema, batch, ct);
-                    if (excelWriter is not null) await excelWriter.Complete(ct);
+                    List<Func<CancellationToken, Task>> finalSettlements = [];
+                    await using (var stream = outputFile.OpenWrite())
+                        written = await WriteFileOutput(stream, outputPath, output.Id, WithoutBoundaries(rows, finalSettlements, ct),
+                            outputSchema, parquetOutput, csvOutputSettings, excelOutputSettings, ct);
+                    finalizedOutput = outputFile.Finish(runId);
+                    if (finalizedOutput is not null) outputFile.RecordPart(finalizedOutput.Name, finalizedOutput.Size);
+                    if (finalizedOutput is not null) await CommitPart(runId, catalog, finalizedOutput, ct);
+                    foreach (var settle in finalSettlements) await settle(ct);
                 }
-                ct.ThrowIfCancellationRequested();
-                if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
-                File.Move(temporary, outputPath, overwrite: false);
-                temporary = null;
+                else
+                    written = await WriteBatchedFileOutput(outputFile, outputPath, output.Id, rows, outputSchema,
+                        parquetOutput, csvOutputSettings, excelOutputSettings, batchSize,
+                        part => CommitPart(runId, catalog, part, ct),
+                        pipeline.Steps.Length >= 2 && pipeline.Steps[^2] is GroupAggregateStep { Mode: AggregateMode.Running }, ct);
+
             }
             await stepLogs.Finish(output, ct);
-            return new(state.Read, written, state.Rejected);
+            if (runId != Guid.Empty && outputFile is not null)
+            {
+                var outputs = outputFile.Parts.ToArray();
+                if (outputs.Length == 0 && finalizedOutput is not null) outputs = [finalizedOutput];
+                finalizedOutput = outputs.Length == 0 ? null : outputs[0];
+                return new(state.Read, written, state.Rejected)
+                {
+                    Output = finalizedOutput,
+                    Outputs = outputs.Length > 0 ? outputs : null
+                };
+            }
+            return new(state.Read, written, state.Rejected)
+            {
+                Output = finalizedOutput,
+                Outputs = outputFile?.Parts.Count > 0 ? [.. outputFile.Parts] : null
+            };
         }
         catch (PipelineDataException ex) when (ex.BlockId is null)
         {
@@ -299,7 +446,8 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         }
         finally
         {
-            if (temporary is not null && File.Exists(temporary)) File.Delete(temporary);
+            outputFile?.Dispose();
+            if (rabbitInput is not null) await rabbitInput.DisposeAsync();
         }
     }
 
@@ -321,6 +469,122 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
             yield return enumerator.Current;
         }
         await tracker.Finish(step, ct);
+    }
+
+    private async Task<long> WriteBatchedFileOutput(RunOutputFile outputFile, string outputPath, string blockId,
+        IAsyncEnumerable<PipelineRow> rows, Column[] schema, bool parquet, CsvDataProvider? csv, ExcelDataProvider? excel,
+        int batchSize, Func<FinalizedRunOutput, Task>? commitPart, bool replaceSnapshot, CancellationToken ct)
+    {
+        long written = 0;
+        List<PipelineRow> inheritedBatch = [];
+        long currentBatch = long.MinValue;
+        var legacyPart = 1L;
+        await foreach (var entry in rows.WithCancellation(ct))
+        {
+            if (entry.IsBoundary)
+            {
+                if (inheritedBatch.Count > 0) written += await Flush();
+                if (entry.Settlement is not null) await entry.Settlement(ct);
+                continue;
+            }
+            if (currentBatch != entry.BatchNumber)
+            {
+                if (inheritedBatch.Count > 0)
+                    written += await Flush();
+                currentBatch = entry.BatchNumber;
+                if (entry.BatchNumber > 0) legacyPart = entry.BatchNumber + 1;
+            }
+            inheritedBatch.Add(entry);
+            if (entry.BatchNumber == 0 && inheritedBatch.Count >= batchSize)
+            {
+                written += await Flush();
+            }
+        }
+        if (inheritedBatch.Count > 0) written += await Flush();
+        return written;
+
+        async Task<long> Flush()
+        {
+            var partNumber = currentBatch > 0 ? currentBatch : legacyPart++;
+            var partPath = replaceSnapshot ? outputPath : RunOutputFile.PartPath(outputPath, partNumber);
+            using var partFile = new RunOutputFile(partPath);
+            long count;
+            await using (var stream = partFile.OpenWrite())
+                count = await WriteFileOutput(stream, partPath, blockId, ToAsyncRows(inheritedBatch.Select(entry => entry.Values)), schema, parquet, csv, excel, ct);
+            ct.ThrowIfCancellationRequested();
+            partFile.Finish(Guid.Empty, overwrite: replaceSnapshot);
+            var part = new FinalizedRunOutput(Path.GetFileName(partPath), new FileInfo(partPath).Length);
+            outputFile.RecordPart(part.Name, part.Size);
+            if (commitPart is not null) await commitPart(part);
+            inheritedBatch.Clear();
+            return count;
+        }
+    }
+
+    private static Task CommitPart(Guid runId, IManagedFileCatalog? catalog, FinalizedRunOutput part, CancellationToken ct) =>
+        runId == Guid.Empty || catalog is null ? Task.CompletedTask : catalog.PublishOutput(runId, part, ct);
+
+    private static async IAsyncEnumerable<Dictionary<string, object?>> ToAsyncRows(
+        IEnumerable<Dictionary<string, object?>> rows)
+    {
+        foreach (var row in rows) yield return row;
+        await Task.CompletedTask;
+    }
+
+    private static async IAsyncEnumerable<Dictionary<string, object?>> WithoutBoundaries(
+        IAsyncEnumerable<PipelineRow> rows, List<Func<CancellationToken, Task>> settlements,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        await foreach (var row in rows.WithCancellation(ct))
+        {
+            if (row.IsBoundary)
+            {
+                if (row.Settlement is not null) settlements.Add(row.Settlement);
+                continue;
+            }
+            yield return row.Values;
+        }
+    }
+
+    private static async Task<long> WriteFileOutput(Stream stream, string outputPath, string blockId,
+        IAsyncEnumerable<Dictionary<string, object?>> rows, Column[] schema, bool parquet,
+        CsvDataProvider? csvSettings, ExcelDataProvider? excelSettings, CancellationToken ct)
+    {
+        var parquetSchema = parquet ? new ParquetSchema(schema.Select(ParquetBatchWriter.CreateField)) : null;
+        await using var writer = parquetSchema is null ? null : await ParquetWriter.CreateAsync(parquetSchema, stream, cancellationToken: ct);
+        using var textWriter = csvSettings is not null ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
+        using var csvWriter = csvSettings is not null ? new CsvWriter(textWriter!, Configuration(csvSettings.Delimiter, csvSettings.HasHeader)) : null;
+        await using var excelWriter = excelSettings is not null
+            ? new ExcelOutputWriter(stream, outputPath, excelSettings.Sheet, blockId) : null;
+        if (excelSettings?.HasHeader is true) excelWriter!.Write(schema.Select(column => (object?)column.Name));
+        if (csvSettings?.HasHeader is true)
+        {
+            foreach (var column in schema) csvWriter!.WriteField(column.Name);
+            await csvWriter!.NextRecordAsync();
+        }
+        List<Dictionary<string, object?>> batch = [];
+        long written = 0;
+        await foreach (var row in rows.WithCancellation(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (csvWriter is not null)
+            {
+                foreach (var column in schema) csvWriter.WriteField(ValueConversion.Format(row[column.Name]));
+                await csvWriter.NextRecordAsync();
+            }
+            else if (excelWriter is not null) excelWriter.Write(schema.Select(column => row[column.Name]));
+            else batch.Add(row);
+            written++;
+            if (batch.Count == BatchSize)
+            {
+                await ParquetBatchWriter.Write(writer!, parquetSchema!, schema, batch, ct);
+                batch.Clear();
+            }
+        }
+        if (writer is not null && batch.Count > 0)
+            await ParquetBatchWriter.Write(writer, parquetSchema!, schema, batch, ct);
+        if (excelWriter is not null) await excelWriter.Complete(ct);
+        return written;
     }
 
     private sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] records,
@@ -377,8 +641,12 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 DateTimeOffset.UtcNow, error), ct);
         }
 
-        public Task Fail(string? stepId, Exception exception, CancellationToken ct) =>
-            stepId is not null && _steps.TryGetValue(stepId, out var step) ? Fail(step, exception, ct) : Task.CompletedTask;
+        public Task Fail(string? blockId, Exception exception, CancellationToken ct)
+        {
+            if (blockId is null) return Task.CompletedTask;
+            var stepId = _providerActions.GetValueOrDefault(blockId) ?? blockId;
+            return _steps.TryGetValue(stepId, out var step) ? Fail(step, exception, ct) : Task.CompletedTask;
+        }
 
         private static string StepType(StepRecord step) => step switch
         {
@@ -407,8 +675,23 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         };
     }
 
-    private sealed record PipelineRow(Dictionary<string, object?> Values, long RecordNumber);
+    internal sealed record PipelineRow(Dictionary<string, object?> Values, long RecordNumber, long BatchNumber = 0,
+        bool IsBoundary = false, Func<CancellationToken, Task>? Settlement = null, string? GroupKey = null)
+    {
+        public static PipelineRow Boundary(long batchNumber, Func<CancellationToken, Task>? settlement = null) =>
+            new([], 0, batchNumber, true, settlement);
+    }
     private sealed class RunState { public long Read; public long Rejected; }
+    private static Column[] ProviderSchema(DataProvider provider) => provider switch
+    {
+        CsvDataProvider csv => csv.Schema,
+        ExcelDataProvider { Schema: not null } excel => excel.Schema,
+        ParquetDataProvider { Schema: not null } parquet => parquet.Schema,
+        ApiDataProvider api => api.Schema,
+        PostgresDataProvider postgres => postgres.Schema,
+        RabbitMqDataProvider rabbit => rabbit.Schema,
+        _ => []
+    };
     private static string ProviderPath(DataProvider provider) => provider switch
     {
         CsvDataProvider csv => csv.Path,
@@ -416,6 +699,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         ParquetDataProvider parquet => parquet.Path,
         ApiDataProvider api => api.Url,
         PostgresDataProvider => "",
+        RabbitMqDataProvider => "",
         _ => throw new PipelineDataException("Unsupported data provider.", provider.Id)
     };
     private sealed class AggregateGroup(object?[] keys, long rows, object?[] values)
@@ -496,6 +780,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         await foreach (var entry in rows)
         {
             ct.ThrowIfCancellationRequested();
+            if (entry.IsBoundary) { yield return entry; continue; }
             if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             var key = CreateJoinKey(entry.Values, leftKeyColumns);
             if (key is null || !index.Rows.TryGetValue(key, out var reference))
@@ -512,7 +797,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 result[mapping.Target.Name] = ConvertValue(ValueConversion.Format(value), mapping.Target, null,
                     entry.RecordNumber, step.Id);
             }
-            yield return new(result, entry.RecordNumber);
+            yield return new(result, entry.RecordNumber, entry.BatchNumber);
         }
     }
 
@@ -537,6 +822,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         await foreach (var entry in rows)
         {
             ct.ThrowIfCancellationRequested();
+            if (entry.IsBoundary) { yield return entry; continue; }
             if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             var row = entry.Values;
             switch (step)
@@ -559,7 +845,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                     }
                     break;
             }
-            yield return new(row, entry.RecordNumber);
+            yield return new(row, entry.RecordNumber, entry.BatchNumber);
         }
     }
 
@@ -601,6 +887,7 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
         await foreach (var entry in rows)
         {
             ct.ThrowIfCancellationRequested();
+            if (entry.IsBoundary) { yield return entry; continue; }
             if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             var key = entry.Values[lookup.Key];
             if (key is null || !reference.Rows.TryGetValue(key, out var found))
@@ -610,28 +897,46 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 if (lookup.OnMissing == LookupMissingAction.Skip) continue;
                 var missing = new Dictionary<string, object?>(entry.Values, StringComparer.Ordinal);
                 foreach (var mapping in lookup.Columns) missing[mapping.Target.Name] = null;
-                yield return new(missing, entry.RecordNumber);
+                yield return new(missing, entry.RecordNumber, entry.BatchNumber);
                 continue;
             }
             var enriched = new Dictionary<string, object?>(entry.Values, StringComparer.Ordinal);
             foreach (var mapping in lookup.Columns) enriched[mapping.Target.Name] = found[mapping.Source];
-            yield return new(enriched, entry.RecordNumber);
+            yield return new(enriched, entry.RecordNumber, entry.BatchNumber);
         }
     }
 
     private static async IAsyncEnumerable<PipelineRow> ApplyAggregate(IAsyncEnumerable<PipelineRow> rows, GroupAggregateStep step,
         Func<CancellationToken, Task<bool>> isCancelled,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct, bool batchMode)
     {
         var groups = new Dictionary<string, AggregateGroup>(StringComparer.Ordinal);
         var ordered = new List<AggregateGroup>();
         long processed = 0;
-        try
+        long outputRecordNumber = 0;
+        long lastBatch = 1;
+        var dirty = false;
+        await foreach (var entry in rows)
         {
-            await foreach (var values in rows.Select(entry => entry.Values))
+            ct.ThrowIfCancellationRequested();
+            if (entry.IsBoundary)
             {
-                ct.ThrowIfCancellationRequested();
-                if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+                if (batchMode && dirty)
+                {
+                    var snapshot = await BuildAggregateRows(ordered, step, ct, isCancelled);
+                    foreach (var row in snapshot)
+                        yield return row with { RecordNumber = ++outputRecordNumber, BatchNumber = entry.BatchNumber };
+                    dirty = false;
+                }
+                // Forward every boundary: it may carry delivery settlements even when no snapshot is due.
+                yield return entry;
+                continue;
+            }
+            lastBatch = entry.BatchNumber;
+            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            try
+            {
+                var values = entry.Values;
                 var keys = step.GroupBy.Select(name => values[name]).ToArray();
                 var groupKey = string.Join("", step.GroupBy.Select(name =>
                 {
@@ -642,7 +947,8 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                 }));
                 if (!groups.TryGetValue(groupKey, out var group))
                 {
-                    if (groups.Count >= step.MaxGroups) throw new PipelineDataException($"Group count exceeds the configured limit of {step.MaxGroups}.", step.Id);
+                    if (groups.Count >= step.MaxGroups)
+                        throw new PipelineDataException($"Group count exceeds the configured limit of {step.MaxGroups}.", step.Id);
                     group = new(keys, 0, new object?[step.Aggregations.Length]);
                     groups.Add(groupKey, group);
                     ordered.Add(group);
@@ -663,30 +969,39 @@ public sealed class PipelineFiles(ServerPaths paths, ResiliencePipeline postgres
                         _ => current,
                     };
                 }
+                dirty = true;
             }
-            if (step.GroupBy.Length == 0 && ordered.Count == 0)
-            {
-                var empty = new AggregateGroup([], 0, new object?[step.Aggregations.Length]);
-                ordered.Add(empty);
-            }
+            catch (OverflowException ex) { throw new PipelineDataException("Aggregate value exceeded its output type range.", step.Id, ex); }
         }
-        catch (OverflowException ex) { throw new PipelineDataException("Aggregate value exceeded its output type range.", step.Id, ex); }
+        if (step.GroupBy.Length == 0 && ordered.Count == 0 && processed == 0)
+            ordered.Add(new([], 0, new object?[step.Aggregations.Length]));
+        if (!batchMode || dirty || processed == 0)
+            foreach (var row in await BuildAggregateRows(ordered, step, ct, isCancelled))
+                yield return row with { RecordNumber = ++outputRecordNumber, BatchNumber = batchMode ? lastBatch : 0 };
+    }
 
+    private static async Task<List<PipelineRow>> BuildAggregateRows(List<AggregateGroup> groups, GroupAggregateStep step,
+        CancellationToken ct, Func<CancellationToken, Task<bool>> isCancelled)
+    {
+        List<PipelineRow> resultRows = [];
         long outputRecord = 0;
-        foreach (var group in ordered)
+        foreach (var group in groups)
         {
             ct.ThrowIfCancellationRequested();
-            if (++outputRecord % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
-            var result = new Dictionary<string, object?>(StringComparer.Ordinal);
-            for (var i = 0; i < step.GroupBy.Length; i++) result[step.GroupBy[i]] = group.Keys[i];
+            if (++outputRecord % BatchSize == 0 && await isCancelled(ct))
+                throw new OperationCanceledException("Run cancelled.", ct);
+            var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var i = 0; i < step.GroupBy.Length; i++) values[step.GroupBy[i]] = group.Keys[i];
             for (var i = 0; i < step.Aggregations.Length; i++)
             {
                 var aggregate = step.Aggregations[i];
                 var value = aggregate.Operation == AggregateOperation.Count ? group.Rows : group.Values[i];
-                result[aggregate.Target.Name] = ConvertValue(ValueConversion.Format(value), aggregate.Target, null, outputRecord, step.Id);
+                values[aggregate.Target.Name] = ConvertValue(ValueConversion.Format(value), aggregate.Target, null, outputRecord, step.Id);
             }
-            yield return new(result, outputRecord);
+            resultRows.Add(new(values, outputRecord, GroupKey:
+                string.Join("|", group.Keys.Select(value => ValueConversion.Format(value) ?? ""))));
         }
+        return resultRows;
     }
 
     private static object Add(object? current, object value) => value switch

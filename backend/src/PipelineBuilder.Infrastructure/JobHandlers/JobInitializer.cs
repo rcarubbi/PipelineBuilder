@@ -21,11 +21,13 @@ public sealed partial class JobInitializer(IServiceScopeFactory scopeFactory, IL
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PipelineDbContext>();
         await db.Initialize(ct);
+        var workerSettings = await scope.ServiceProvider.GetRequiredService<IWorkerSettingsPersistence>().Load(ct);
+        scope.ServiceProvider.GetRequiredService<PipelineWorkerSettings>()
+            .Update(workerSettings.RegularCapacity, workerSettings.LongRunningCapacity);
         var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
         foreach (var role in PipelineRoles.All)
             if (!await roles.RoleExistsAsync(role) && !(await roles.CreateAsync(new IdentityRole<Guid>(role))).Succeeded)
                 throw new InvalidOperationException($"Could not initialize required role '{role}'.");
-        // shortcut: one API/worker instance; use leases before deploying multiple workers.
         await db.Runs.Where(r => r.Status == "Running").ExecuteUpdateAsync(set => set
             .SetProperty(r => r.Status, "Interrupted").SetProperty(r => r.FinishedAt, DateTimeOffset.UtcNow)
             .SetProperty(r => r.Error, "The process stopped during execution; check output before starting another run."), ct);

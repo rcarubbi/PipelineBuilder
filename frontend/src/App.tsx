@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import type { EditorHandle } from './blockly/BlockEditor';
 import { Icon, IconButton, IconLink } from './components/Icon';
 import { PageHeader } from './components/PageHeader';
@@ -13,20 +13,28 @@ import { Toast, Toaster } from './components/Toast';
 import { api } from './pipeline/api';
 import { inferSchemas, type Analysis, type Definition, type Run, type SavedPipeline } from './pipeline/types';
 import type { PipelineTemplate } from './pipeline/templates';
+import { useDesignerLifecycle, type DesignerLeaveGuard } from './pipeline/useDesignerLifecycle';
+import { discoverProvider } from './blockly/providerAuthoring';
+import { compilePipelineDocument, readPipelineDraft, restoreDesignerWorkspace } from './pipeline/document';
 
 const BlockEditor = lazy(() => import('./blockly/BlockEditor').then(module => ({ default: module.BlockEditor })));
 const BlockProperties = lazy(() => import('./components/BlockProperties').then(module => ({ default: module.BlockProperties })));
 const JsonCode = lazy(() => import('./components/JsonCode').then(module => ({ default: module.JsonCode })));
 
-export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?: string; initialPipeline?: SavedPipeline; initialDraft?: PipelineTemplate | null }) {
+export type DesignerProps = {
+  pipelineId?: string;
+  initialPipeline?: SavedPipeline;
+  initialDraft?: PipelineTemplate | null;
+  leaveGuard?: RefObject<DesignerLeaveGuard | null>;
+};
+
+export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: DesignerProps) {
   const minimumPropertiesWidth = 260;
   const maximumPropertiesWidth = 520;
   const editor = useRef<EditorHandle>(null);
   const designer = useRef<HTMLDivElement>(null);
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const [id] = useState(() => pipelineId ?? crypto.randomUUID());
-  const [revision, setRevision] = useState(initialPipeline?.revision ?? 0);
-  const [needsUpgrade, setNeedsUpgrade] = useState(initialPipeline?.document.definition.formatVersion === 1);
   const [name, setName] = useState(initialPipeline?.document.name ?? initialDraft?.name ?? 'New pipeline');
   const [initialWorkspace, setInitialWorkspace] = useState<Record<string, unknown> | undefined>(() =>
     pipelineId && !initialPipeline || initialDraft ? undefined : { blocks: { languageVersion: 0, blocks: [] } });
@@ -51,13 +59,10 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [, setChangeNumber] = useState(0);
-  const [dirty, setDirty] = useState(revision === 0 || needsUpgrade);
-  const savedSignature = useRef<string | null>(null);
-  const allowUnload = useRef(false);
-  const [leaveUrl, setLeaveUrl] = useState<string | null>(null);
+  const lifecycle = useDesignerLifecycle(workspaceReady && !loadFailed, leaveGuard);
+  const { revision, dirty, restoreSaved, updateDraft } = lifecycle;
   const [deletingBlock, setDeletingBlock] = useState<string | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
-  const savedEnvironments = useRef(JSON.stringify(initialPipeline?.document.environments ?? {}));
 
   useEffect(() => {
     let disposed = false;
@@ -70,21 +75,15 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         if (disposed) return;
         workspaceTools.current = tools;
         if (saved) {
-          const restored = restorePipelineWorkspace(saved, tools);
-          const { name, definition, environments } = saved.document;
-          const requiresUpgrade = definition.formatVersion === 1;
-          setRevision(saved.revision);
+          const { workspace, needsUpgrade } = restoreDesignerWorkspace(saved.document, tools);
+          const { name, environments } = saved.document;
           setName(name);
-          setNeedsUpgrade(requiresUpgrade);
-          savedEnvironments.current = JSON.stringify(environments);
           setEnvironment(Object.keys(environments)[0] ?? 'development');
-          setInitialWorkspace(restored);
-          savedSignature.current = JSON.stringify({ name, workspace: restored });
-          setDirty(requiresUpgrade);
-        } else if (initialDraft) {
-          const workspace = tools.definitionToWorkspace(initialDraft.definition);
+          setWorkspaceEnvironments(environments);
           setInitialWorkspace(workspace);
-          savedSignature.current = JSON.stringify({ name: initialDraft.name, workspace });
+          restoreSaved(saved.revision, { name, workspace, environments }, needsUpgrade);
+        } else if (initialDraft) {
+          setInitialWorkspace(tools.definitionToWorkspace(initialDraft.definition));
         } else setInitialWorkspace({ blocks: { languageVersion: 0, blocks: [] } });
         setWorkspaceReady(true);
       } catch (ex) {
@@ -97,7 +96,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       }
     })();
     return () => { disposed = true; };
-  }, [initialDraft, initialPipeline, pipelineId]);
+  }, [initialDraft, initialPipeline, pipelineId, restoreSaved]);
   useEffect(() => {
     let disposed = false;
     void (async () => {
@@ -134,9 +133,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
       if (!workspace) return;
       const tools = workspaceTools.current;
       if (!tools) return;
-      const signature = JSON.stringify({ name, workspace: tools.saveWorkspace(workspace) });
-      const environments = JSON.stringify(pipelineEnvironments(workspace, environment, tools));
-      setDirty(signature !== savedSignature.current || environments !== savedEnvironments.current || needsUpgrade);
+      updateDraft(readPipelineDraft(name, workspace, environment, tools));
       const currentEnvironments = tools.compileEnvironments(workspace);
       setWorkspaceEnvironments(currentEnvironments);
       setDefinition(tools.compileWorkspace(workspace)); setDesignError('');
@@ -144,7 +141,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         Object.keys(currentEnvironments).length ? Object.keys(currentEnvironments) : ['development']);
     }
     catch (ex) { setDefinition(null); setDesignError((ex as Error).message); }
-  }, [triggerSchedules, sourcePipelines, id, name, environment, needsUpgrade]);
+  }, [triggerSchedules, sourcePipelines, id, name, environment, updateDraft]);
 
   const environmentNames = Object.keys(workspaceEnvironments);
   const availableEnvironments = environmentNames.length ? environmentNames : ['development'];
@@ -155,7 +152,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   const schemas = definition ? (analysis?.schemas ?? inferSchemas(definition)) : [];
   const selectedSchema = schemas.find(s => s.blockId === selectedId) ?? (selected ? {
     input: workspaceTools.current?.schemaBefore(selected) ?? [],
-    output: ['provider_csv', 'provider_parquet', 'provider_excel', 'provider_api', 'provider_postgres'].includes(selected.type) ? workspaceTools.current?.getBlockData(selected).schema ?? []
+    output: ['provider_csv', 'provider_parquet', 'provider_excel', 'provider_api', 'provider_postgres', 'provider_rabbitmq'].includes(selected.type) ? workspaceTools.current?.getBlockData(selected).schema ?? []
       : selected.type === 'pipeline_read' ? workspaceTools.current?.getBlockData(selected.getInputTargetBlock('PROVIDER') ?? selected).schema ?? []
       : selected.type === 'pipeline_map' ? (workspaceTools.current?.getBlockData(selected).mappings ?? []).map(m => m.target)
         : ['pipeline_write', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].includes(selected.type) ? [] : workspaceTools.current?.schemaBefore(selected) ?? [],
@@ -192,18 +189,13 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   async function save() {
     const workspace = editor.current!.workspace();
     const tools = workspaceTools.current!;
-    const workspaceState = tools.saveWorkspace(workspace);
-    const environments = pipelineEnvironments(workspace, environment, tools);
-    const currentSignature = JSON.stringify({ name, workspace: workspaceState });
-    if (revision > 0 && !needsUpgrade && currentSignature === savedSignature.current &&
-        JSON.stringify(environments) === savedEnvironments.current) return { id, revision };
-    const result = await api.save(id, revision, { name, definition: tools.compileWorkspace(workspace), workspace: workspaceState, environments, triggers: tools.compileTriggers(workspace) });
-    savedSignature.current = currentSignature;
-    savedEnvironments.current = JSON.stringify(environments);
-    setNeedsUpgrade(false);
-    setRevision(result.revision);
-    setDirty(false);
-    history.replaceState(null, '', `/designer?pipeline=${encodeURIComponent(id)}`);
+    const submitted = readPipelineDraft(name, workspace, environment, tools);
+    if (!lifecycle.hasChanges(submitted)) return { id, revision };
+    const saveLocation = location.href;
+    updateDraft(submitted);
+    const result = await api.save(id, revision, compilePipelineDocument(submitted, workspace, tools));
+    lifecycle.acknowledgeSave(result.revision, submitted);
+    if (location.href === saveLocation) history.replaceState(history.state, '', `/designer?pipeline=${encodeURIComponent(id)}`);
     setMessage(`Saved revision ${result.revision}.`);
     return result;
   }
@@ -211,13 +203,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   function currentDocument() {
     const workspace = editor.current!.workspace();
     const tools = workspaceTools.current!;
-    return {
-      name,
-      definition: tools.compileWorkspace(workspace),
-      workspace: tools.saveWorkspace(workspace),
-      environments: pipelineEnvironments(workspace, environment, tools),
-      triggers: tools.compileTriggers(workspace),
-    };
+    return compilePipelineDocument(readPipelineDraft(name, workspace, environment, tools), workspace, tools);
   }
 
   async function validateEnvironment() {
@@ -234,56 +220,12 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
   }
 
   async function discover() {
-    if (!selected || !['provider_csv', 'provider_parquet', 'provider_excel', 'provider_api', 'provider_postgres'].includes(selected.type)) return;
-    if (selected.type === 'provider_postgres') {
-      const tools = workspaceTools.current!;
-      const configuration = tools.getBlockData(selected);
-      const postgres = configuration.postgres ?? {};
-      const workspace = editor.current!.workspace();
-      const resolve = (name: string, defaultValue = '') => tools.resolveWorkspaceText(
-        String(postgres[`${name}Variable`] || postgres[name] || defaultValue), workspace, workspaceEnvironments, environment);
-      const result = await api.discover('', ',', true, 'postgres', undefined, undefined, {
-        type: 'postgresInput', id: selected.id, host: resolve('host', 'localhost'), port: resolve('port', '5432'),
-        database: resolve('database'), username: resolve('username'), password: resolve('password'),
-        sslMode: resolve('sslMode', 'Prefer'), query: resolve('query'), schema: [],
-      });
-      selected.data = JSON.stringify({ ...configuration, schema: result.schema });
-      refresh();
-      setMessage('PostgreSQL schema discovered. Review the columns and save the pipeline.');
-      return;
-    }
-    if (selected.type === 'provider_api') {
-      const configuration = workspaceTools.current!.getBlockData(selected);
-      const apiConfig = configuration.api ?? {};
-      const result = await api.discover('', ',', true, 'api', undefined, {
-        type: 'apiInput', id: selected.id, url: String(apiConfig.url ?? ''), schema: [], dataPath: String(apiConfig.dataPath ?? ''),
-        method: apiConfig.method ?? 'GET', format: apiConfig.format ?? 'auto', authentication: apiConfig.authentication ?? 'none',
-        username: apiConfig.username, password: apiConfig.password, token: apiConfig.token, apiKeyName: apiConfig.apiKeyName,
-        apiKey: apiConfig.apiKey, oauthTokenUrl: apiConfig.oauthTokenUrl, clientId: apiConfig.clientId,
-        clientSecret: apiConfig.clientSecret, scope: apiConfig.scope, nextPath: apiConfig.nextPath,
-        useLinkHeader: Boolean(apiConfig.useLinkHeader), body: apiConfig.body, headers: apiConfig.headers,
-      });
-      selected.data = JSON.stringify({
-        ...configuration,
-        schema: result.schema,
-        api: { ...apiConfig, dataPaths: result.dataPaths ?? [], dataPath: apiConfig.dataPath || result.dataPaths?.[0] || '' },
-      });
-      refresh();
-      setMessage('Sampled API response. Review and save the proposed schema.');
-      return;
-    }
-    const data = workspaceTools.current!.getBlockData(selected);
-    const path = selected.getInputTargetBlock('PATH');
-    const selectedPath = data.managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
-    if (!selectedPath) throw new Error('Choose an uploaded input file first.');
-    const format = selected.type === 'provider_csv' ? 'csv' : selected.type === 'provider_parquet' ? 'parquet' : 'excel';
-    const delimiter = selected.type === 'provider_csv' ? selected.getFieldValue('DELIMITER') : ',';
-    const hasHeader = selected.type !== 'provider_parquet' && selected.getFieldValue('HEADER') === 'TRUE';
-    const result = await api.discover(selectedPath, delimiter, hasHeader, format,
-      selected.type === 'provider_excel' ? selected.getFieldValue('SHEET') : undefined);
-    selected.data = JSON.stringify({ ...data, schema: result.schema });
+    if (!selected) return;
+    const message = await discoverProvider(selected, value =>
+      workspaceTools.current!.resolveWorkspaceText(value, selected.workspace, workspaceEnvironments, environment));
+    if (!message) return;
     refresh();
-    setMessage(format === 'parquet' ? 'Loaded Parquet metadata. Review the reference columns.' : `Sampled up to ${result.sampleLimit} records. Review the reference columns.`);
+    setMessage(message);
   }
 
   function moveSelected(direction: -1 | 1) {
@@ -329,29 +271,6 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
     return () => { disposed = true; window.clearInterval(timer); };
   }, [run?.id, active]);
 
-  const shouldConfirmLeave = dirty && workspaceReady && !loadFailed;
-  useEffect(() => {
-    if (!shouldConfirmLeave) return;
-    const listener = (event: BeforeUnloadEvent) => {
-      if (!allowUnload.current) event.preventDefault();
-    };
-    window.addEventListener('beforeunload', listener);
-    return () => window.removeEventListener('beforeunload', listener);
-  }, [shouldConfirmLeave]);
-
-  useEffect(() => {
-    if (!shouldConfirmLeave) return;
-    const listener = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
-      if (!anchor || anchor.target && anchor.target !== '_self' || anchor.hasAttribute('download')) return;
-      event.preventDefault();
-      setLeaveUrl(anchor.href);
-    };
-    document.addEventListener('click', listener);
-    return () => document.removeEventListener('click', listener);
-  }, [shouldConfirmLeave]);
-
   if (loading || !workspaceReady || pipelineId && !initialWorkspace || loadFailed) return <>
     <PageHeader page="Designer" />
     <main><IconLink icon="list" label="Back to pipelines" href="/pipelines" />
@@ -369,11 +288,9 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
           <label>Pipeline name<Input value={name} onChange={e => {
             setName(e.target.value);
             setChangeNumber(n => n + 1);
-            if (editor.current && workspaceTools.current) {
-              const tools = workspaceTools.current;
-              const signature = JSON.stringify({ name: e.target.value, workspace: tools.saveWorkspace(editor.current.workspace()) });
-              setDirty(signature !== savedSignature.current || JSON.stringify(pipelineEnvironments(editor.current.workspace(), environment, tools)) !== savedEnvironments.current || needsUpgrade);
-            } else setDirty(true);
+            const workspace = editor.current?.workspace();
+            const tools = workspaceTools.current;
+            updateDraft(workspace && tools ? readPipelineDraft(e.target.value, workspace, environment, tools) : null);
           }} /></label>
           <label>Environment<Select value={environment} onChange={e => setEnvironment(e.target.value)}>{availableEnvironments.map(env => <option key={env}>{env}</option>)}</Select></label>
           <span className="revision-state"><span className={`state-dot${dirty ? ' is-draft' : ''}`} />Revision {revision} · {dirty ? 'unsaved changes' : 'saved'}</span>
@@ -418,10 +335,7 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
               scheduleAliases={triggerSchedules} sourcePipelines={sourcePipelines} currentPipelineId={id} environments={availableEnvironments}
               onReady={() => {
                   const workspace = editor.current?.workspace();
-                  if (pipelineId && workspace) {
-                    savedSignature.current = JSON.stringify({ name, workspace: workspaceTools.current?.saveWorkspace(workspace) ?? initialWorkspace });
-                  }
-                  if (!pipelineId && initialDraft) setDirty(true);
+                   if (workspace && workspaceTools.current) lifecycle.normalizeSavedWorkspace(workspaceTools.current.saveWorkspace(workspace));
                   refresh();
                 }}
                 onRestoreError={message => setError(message)} />
@@ -472,24 +386,8 @@ export function App({ pipelineId, initialPipeline, initialDraft }: { pipelineId?
         </aside>
       </div>
       {analysis && analysis.issues.length > 0 && <section aria-label="Validation issues"><h2>Validation issues</h2><ul>{analysis.issues.map((issue, index) => <li key={index}><Button variant="ghost" onClick={() => { const block = editor.current!.workspace().getBlockById(issue.blockId); block?.select(); setSelectedId(issue.blockId); }}>{issue.message}</Button></li>)}</ul></section>}
-      <ConfirmDialog open={!!leaveUrl} title="Leave designer?" description="Your unsaved changes will be lost." confirmLabel="Leave without saving" onCancel={() => setLeaveUrl(null)} onConfirm={() => { if (leaveUrl) { allowUnload.current = true; window.location.assign(leaveUrl); } }} />
+      <ConfirmDialog open={lifecycle.leaveRequested} title="Leave designer?" description="Your unsaved changes will be lost." confirmLabel="Leave without saving" onCancel={lifecycle.stay} onConfirm={lifecycle.discard} />
       <ConfirmDialog open={!!deletingBlock} title="Remove step?" description="This step will be removed from the pipeline." confirmLabel="Remove step" onCancel={() => setDeletingBlock(null)} onConfirm={() => { if (!deletingBlock) return; editor.current?.workspace().getBlockById(deletingBlock)?.dispose(true); setDeletingBlock(null); setSelectedId(null); refresh(); }} />
     </main>
   </>;
-}
-
-function pipelineEnvironments(workspace: import('blockly/core').Workspace, fallback: string, tools: typeof import('./blockly/workspace')): Record<string, Record<string, string>> {
-  const environments = tools.compileEnvironments(workspace);
-  if (Object.keys(environments).length === 0) environments[fallback] = {};
-  return environments;
-}
-
-function restorePipelineWorkspace(pipeline: SavedPipeline, tools: typeof import('./blockly/workspace')): Record<string, unknown> {
-  const workspace = pipeline.document.definition.formatVersion === 1
-    ? tools.definitionToWorkspace(pipeline.document.definition, pipeline.document.workspace)
-    : pipeline.document.workspace;
-  const withEnvironments = tools.restoreEnvironmentBlocks(workspace, pipeline.document.environments);
-  return tools.restoreTriggerBlocks(
-    withEnvironments, pipeline.document.triggers,
-  );
 }

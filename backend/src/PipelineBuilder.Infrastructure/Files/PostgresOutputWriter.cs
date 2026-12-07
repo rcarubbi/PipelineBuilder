@@ -11,7 +11,8 @@ internal static class PostgresOutputWriter
     private const int CancellationCheckInterval = 1024;
 
     public static async Task<long> Write(PostgresDataProvider provider, Column[] schema,
-        IAsyncEnumerable<Dictionary<string, object?>> rows, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
+        IAsyncEnumerable<PipelineFiles.PipelineRow> rows, int batchSize,
+        Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         await PostgresConnection.ValidateHost(provider.Host, provider.Id, ct);
         ValidateIdentifiers(provider);
@@ -20,21 +21,68 @@ internal static class PostgresOutputWriter
             await using var connection = PostgresConnection.Create(provider.Id, provider.Host, provider.Port, provider.Database,
                 provider.Username, provider.Password, provider.SslMode);
             await connection.OpenAsync(ct);
-            await using var transaction = await connection.BeginTransactionAsync(ct);
-            await using (var timezone = new NpgsqlCommand("SET LOCAL TIME ZONE 'UTC'", connection, transaction))
-                await timezone.ExecuteNonQueryAsync(ct);
-            var written = provider.Destination == "Staging"
-                ? await WriteStaged(connection, transaction, provider, schema, rows, isCancelled, ct)
-                : await WriteDirect(connection, transaction, provider, schema, rows, isCancelled, ct);
-            ct.ThrowIfCancellationRequested();
-            if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
-            await transaction.CommitAsync(ct);
+            long written = 0;
+            await foreach (var batch in RowsByBatch(rows, batchSize, ct))
+            {
+                await using var transaction = await connection.BeginTransactionAsync(ct);
+                await using (var timezone = new NpgsqlCommand("SET LOCAL TIME ZONE 'UTC'", connection, transaction))
+                    await timezone.ExecuteNonQueryAsync(ct);
+                var batchRows = ToRows(batch);
+                written += provider.Destination == "Staging"
+                    ? await WriteStaged(connection, transaction, provider, schema, batchRows, isCancelled, ct)
+                    : await WriteDirect(connection, transaction, provider, schema, batchRows, isCancelled, ct);
+                ct.ThrowIfCancellationRequested();
+                if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
+                await transaction.CommitAsync(ct);
+                foreach (var delivery in batch.Where(row => row.IsBoundary && row.Settlement is not null))
+                    await delivery.Settlement!(ct);
+            }
             return written;
         }
         catch (Exception ex) when (ex is NpgsqlException or SocketException or TimeoutException or ArgumentException or InvalidOperationException)
         {
             throw new PipelineDataException("PostgreSQL write failed. Check the destination table, columns, conflict keys and database permissions.", provider.Id, ex);
         }
+    }
+
+    private static async IAsyncEnumerable<List<PipelineFiles.PipelineRow>> RowsByBatch(
+        IAsyncEnumerable<PipelineFiles.PipelineRow> rows, int batchSize,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        List<PipelineFiles.PipelineRow> batch = [];
+        long? batchNumber = null;
+        await foreach (var row in rows.WithCancellation(ct))
+        {
+            if (row.IsBoundary)
+            {
+                batch.Add(row);
+                yield return batch;
+                batch = [];
+                batchNumber = null;
+                continue;
+            }
+            if (batch.Count > 0 && batchNumber != row.BatchNumber)
+            {
+                yield return batch;
+                batch = [];
+            }
+            batchNumber = row.BatchNumber;
+            batch.Add(row);
+            if (batchSize == 0 && row.BatchNumber == 0 && batch.Count >= PipelineFiles.BatchSize)
+            {
+                yield return batch;
+                batch = [];
+            }
+        }
+        if (batch.Count > 0) yield return batch;
+    }
+
+    private static async IAsyncEnumerable<Dictionary<string, object?>> ToRows(IEnumerable<PipelineFiles.PipelineRow> rows)
+    {
+        foreach (var row in rows)
+            if (!row.IsBoundary)
+                yield return row.Values;
+        await Task.CompletedTask;
     }
 
     private static async Task<long> WriteDirect(NpgsqlConnection connection, NpgsqlTransaction transaction, PostgresDataProvider provider, Column[] schema,

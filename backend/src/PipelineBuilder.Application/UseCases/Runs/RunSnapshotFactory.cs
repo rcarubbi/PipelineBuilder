@@ -108,6 +108,12 @@ public static partial class RunSnapshotFactory
                         return predicate;
                 }
             }
+            ReadCriteriaRecord ResolveCriteria(ReadCriteriaRecord criteria) => criteria switch
+            {
+                RowReadCriteriaRecord row => row with { Predicate = ResolvePredicate(row.Predicate) },
+                LogicalReadCriteriaRecord logical => logical with { Children = logical.Children.Select(ResolveCriteria).ToArray() },
+                _ => criteria
+            };
             ColumnRecord ResolveColumn(ColumnRecord column)
             {
                 var type = column.Type;
@@ -166,13 +172,26 @@ public static partial class RunSnapshotFactory
                     Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray(),
                     TargetSchema = Resolve(postgres.TargetSchema ?? "public"), TargetTable = Resolve(postgres.TargetTable ?? "")
                 },
+                RabbitMqProviderRecord rabbit => rabbit with
+                {
+                    Host = Resolve(rabbit.Host), Port = Resolve(rabbit.Port), Username = Resolve(rabbit.Username),
+                    Password = Resolve(rabbit.Password), VirtualHost = Resolve(rabbit.VirtualHost),
+                    Queue = Resolve(rabbit.Queue), Exchange = Resolve(rabbit.Exchange), RoutingKey = Resolve(rabbit.RoutingKey),
+                    Schema = rabbit.Schema.Select(ResolveColumn).ToArray()
+                },
                 _ => throw new PipelineDataException("Unsupported data provider.", provider.Id)
             };
             var definition = pipeline.Document.Definition with
             {
                 Steps = pipeline.Document.Definition.Steps.Select(step => step switch
                 {
-                    ReadRecord read => read with { Provider = ResolveProvider(read.Provider) },
+                    ReadRecord read => read with
+                    {
+                        Provider = ResolveProvider(read.Provider),
+                        Criteria = read.Criteria is null ? null : ResolveCriteria(read.Criteria),
+                        BatchSize = read.BatchSize,
+                        MaxBatchIntervalMilliseconds = read.MaxBatchIntervalMilliseconds
+                    },
                     WriteRecord write => write with { Provider = ResolveProvider(write.Provider) },
                     CsvRecord csv => (StepRecord)(csv with { Path = csv.PathExpression is null ? Resolve(csv.Path) : Evaluate(csv.PathExpression, 0), Delimiter = Resolve(csv.Delimiter), HasHeader = ResolveBoolean(csv.HasHeader, csv.HasHeaderVariable), HasHeaderVariable = null, Schema = csv.Schema.Select(ResolveColumn).ToArray(), PathExpression = null }),
                     ParquetRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), PathExpression = null },

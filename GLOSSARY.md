@@ -1,0 +1,38 @@
+# PipelineBuilder
+
+PipelineBuilder lets operators design, save, and run data pipelines.
+
+## Language
+
+**Pipeline draft**:
+The working copy of a pipeline in the designer. It can start from a saved revision, a template, or a blank pipeline, and edits can remain unsaved.
+
+**Saved revision**:
+A persisted version of a pipeline. It is the baseline for deciding whether an existing pipeline draft has unsaved changes.
+
+**Data provider**:
+A file, HTTP endpoint, PostgreSQL connection, or message broker configured for a pipeline action. A data provider can be a source for Read, a reference for Join or Lookup, or a destination for Write, depending on its type.
+
+**Finite source**:
+A source with a natural end of input, such as a file reaching EOF or a database query exhausting its results.
+
+**Read criteria**:
+The single stopping condition of a Read, written as “Read until {criteria}”. It can be a row predicate, end of input, manual stop, or a logical combination. The first record that satisfies it is the stopping record and is not emitted. Manual stop is valid only for messaging providers such as RabbitMQ; end of input for RabbitMQ means the queue stayed empty for its idle timeout.
+
+**Batch**:
+A bounded group of input records whose boundary determines when downstream work can finish and commit.
+
+**Running aggregation**:
+One current result per group, updated as each batch completes and reset when a new run starts.
+
+**Pipeline document**:
+The pipeline's name, executable definition, designer workspace, environments, and triggers, saved or exchanged together.
+
+**Run admission**:
+The decision to queue an execution of a saved pipeline revision for an environment. It captures a run snapshot and applies replay rules, when applicable.
+
+**Graceful stop**:
+A request for an active run to stop taking new input, finish accepted work, and end as Stopped if that work succeeds.
+
+**Managed run output**:
+A downloadable file or file part produced by a pipeline run and available after that output commits.

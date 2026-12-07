@@ -49,7 +49,7 @@ public sealed class TriggerScheduledRunsCommandTests
                 new RunRecord(Guid.NewGuid(), pipelineId, revision, environment, "Failed", DateTimeOffset.UtcNow,
                     DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, 0, 0, error, null, trigger));
         _failureAlerts.Setup(alerts => alerts.Queue(It.IsAny<RunFailureAlertRecord>(), _ct)).Returns(Task.CompletedTask);
-        _sut = new(_schedules.Object, _scheduleRepository.Object, _queries.Object, _repository.Object, _cron.Object,
+        _sut = new(_schedules.Object, _scheduleRepository.Object, _queries.Object, _repository.Object, new RunAdmission(_repository.Object), _cron.Object,
             _failureAlerts.Object, NullLogger<TriggerScheduledRunsCommand>.Instance);
     }
 
@@ -60,7 +60,8 @@ public sealed class TriggerScheduledRunsCommandTests
 
         result.Value.ShouldBe(new TriggerScheduledRunsOutput(1, 0, 0));
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 4, It.Is<RunSnapshotRecord>(s =>
-            s.Trigger == "Scheduled: nightly" && s.Environment == "test" && ((CsvRecord)s.Definition.Steps[0]).Path == "in.csv"), _ct), Times.Once);
+            s.Trigger == "Scheduled: nightly" && s.TriggeredBy == "Scheduler" &&
+            s.Environment == "test" && ((CsvRecord)s.Definition.Steps[0]).Path == "in.csv"), _ct), Times.Once);
         _scheduleRepository.Verify(r => r.SetLastFiredAt(_schedule.Id, _occurrence, _ct), Times.Once);
     }
 

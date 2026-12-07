@@ -12,10 +12,10 @@ export function upgradeDefinition(definition: Definition): DefinitionV2 {
   };
   const steps = definition.steps.map((step): Step => {
     switch (step.type) {
-      case 'csv': return { type: 'read', id: step.id, provider: { providerType: 'csv', id: providerId(step.id), path: step.path, ...(step.pathExpression ? { pathExpression: step.pathExpression } : {}), schema: step.schema, delimiter: step.delimiter, hasHeader: step.hasHeader, ...(step.hasHeaderVariable ? { hasHeaderVariable: step.hasHeaderVariable } : {}) } };
-      case 'parquetInput': return { type: 'read', id: step.id, provider: { providerType: 'parquet', id: providerId(step.id), path: step.path, ...(step.pathExpression ? { pathExpression: step.pathExpression } : {}), schema: step.schema } };
-      case 'excelInput': return { type: 'read', id: step.id, provider: { providerType: 'excel', id: providerId(step.id), path: step.path, ...(step.pathExpression ? { pathExpression: step.pathExpression } : {}), schema: step.schema, sheet: step.sheet, hasHeader: step.hasHeader, ...(step.hasHeaderVariable ? { hasHeaderVariable: step.hasHeaderVariable } : {}) } };
-      case 'apiInput': return { type: 'read', id: step.id, provider: {
+      case 'csv': return { type: 'read', id: step.id, criteria: { kind: 'endOfInput' }, provider: { providerType: 'csv', id: providerId(step.id), path: step.path, ...(step.pathExpression ? { pathExpression: step.pathExpression } : {}), schema: step.schema, delimiter: step.delimiter, hasHeader: step.hasHeader, ...(step.hasHeaderVariable ? { hasHeaderVariable: step.hasHeaderVariable } : {}) } };
+      case 'parquetInput': return { type: 'read', id: step.id, criteria: { kind: 'endOfInput' }, provider: { providerType: 'parquet', id: providerId(step.id), path: step.path, ...(step.pathExpression ? { pathExpression: step.pathExpression } : {}), schema: step.schema } };
+      case 'excelInput': return { type: 'read', id: step.id, criteria: { kind: 'endOfInput' }, provider: { providerType: 'excel', id: providerId(step.id), path: step.path, ...(step.pathExpression ? { pathExpression: step.pathExpression } : {}), schema: step.schema, sheet: step.sheet, hasHeader: step.hasHeader, ...(step.hasHeaderVariable ? { hasHeaderVariable: step.hasHeaderVariable } : {}) } };
+      case 'apiInput': return { type: 'read', id: step.id, criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'api', id: providerId(step.id), url: step.url, schema: step.schema, dataPath: step.dataPath,
         method: step.method, format: step.format, authentication: step.authentication, username: step.username ?? '',
         password: step.password ?? '', token: step.token ?? '', apiKeyName: step.apiKeyName ?? '', apiKey: step.apiKey ?? '',
@@ -24,7 +24,7 @@ export function upgradeDefinition(definition: Definition): DefinitionV2 {
         ...(step.useLinkHeaderVariable ? { useLinkHeaderVariable: step.useLinkHeaderVariable } : {}),
         body: step.body ?? '', headers: step.headers ?? {},
       } };
-      case 'postgresInput': return { type: 'read', id: step.id, provider: {
+      case 'postgresInput': return { type: 'read', id: step.id, criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'postgres', id: providerId(step.id), host: step.host, port: step.port, database: step.database,
         username: step.username, password: step.password, sslMode: step.sslMode, query: step.query, schema: step.schema,
       } };

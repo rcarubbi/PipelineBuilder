@@ -1,0 +1,30 @@
+{
+  "users": [
+    {
+      "name": "pipelines",
+      "password_hash": "2ddpEaRBsormo3n1PedVr7PfwmHukSQNAtfBZ8mal2hwPD0M",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ["administrator"]
+    }
+  ],
+  "permissions": [
+    { "user": "pipelines", "vhost": "/", "configure": ".*", "write": ".*", "read": ".*" }
+  ],
+  "vhosts": [{ "name": "/" }],
+  "queues": [
+    { "name": "pipeline-in", "vhost": "/", "durable": true },
+    { "name": "pipeline-out", "vhost": "/", "durable": true }
+  ],
+  "exchanges": [
+    { "name": "pipeline-events", "vhost": "/", "type": "direct", "durable": true }
+  ],
+  "bindings": [
+    {
+      "source": "pipeline-events",
+      "vhost": "/",
+      "destination": "pipeline-out",
+      "destination_type": "queue",
+      "routing_key": "processed"
+    }
+  ]
+}

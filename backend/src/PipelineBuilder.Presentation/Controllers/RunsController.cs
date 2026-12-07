@@ -10,7 +10,9 @@ namespace PipelineBuilder.Presentation.Controllers;
 [Route("api/v{version:apiVersion}/runs")]
 public sealed class RunsController(IUseCase<StartRunInput, StartRunOutput> start, IUseCase<GetRunInput, GetRunOutput> get,
     IUseCase<CancelRunInput, CancelRunOutput> cancel, IUseCase<GetRunHistoryInput, GetRunHistoryOutput> history,
-    IUseCase<RetryRunInput, RetryRunOutput> retry) : ApiController
+    IUseCase<RetryRunInput, RetryRunOutput> retry, IUseCase<StopRunInput, StopRunOutput> stop,
+    IUseCase<GetPipelineWorkerSettingsInput, PipelineWorkerSettingsOutput> getWorkerSettings,
+    IUseCase<UpdatePipelineWorkerSettingsInput, PipelineWorkerSettingsOutput> updateWorkerSettings) : ApiController
 {
     [HttpGet]
     [Authorize(Policy = "PipelineRead")]
@@ -38,6 +40,21 @@ public sealed class RunsController(IUseCase<StartRunInput, StartRunOutput> start
     [Authorize(Policy = "PipelineOperator")]
     public async Task<ActionResult<object>> Cancel(Guid id, CancellationToken ct) =>
         Respond(await cancel.Handle(new(id), ct), output => (object)new { output.CancellationRequested });
+
+    [HttpPost("{id:guid}/stop")]
+    [Authorize(Policy = "PipelineOperator")]
+    public async Task<ActionResult<object>> Stop(Guid id, CancellationToken ct) =>
+        Respond(await stop.Handle(new(id), ct), output => (object)new { output.StopRequested });
+
+    [HttpGet("settings")]
+    [Authorize(Policy = "PipelineAdmin")]
+    public async Task<ActionResult<PipelineWorkerSettingsOutput>> Settings(CancellationToken ct) =>
+        Respond(await getWorkerSettings.Handle(new(), ct), output => output);
+
+    [HttpPut("settings")]
+    [Authorize(Policy = "PipelineAdmin")]
+    public async Task<ActionResult<PipelineWorkerSettingsOutput>> UpdateSettings(UpdatePipelineWorkerSettingsInput request, CancellationToken ct) =>
+        Respond(await updateWorkerSettings.Handle(request, ct), output => output);
 
     [HttpPost("{id:guid}/retry")]
     [Authorize(Policy = "PipelineOperator")]

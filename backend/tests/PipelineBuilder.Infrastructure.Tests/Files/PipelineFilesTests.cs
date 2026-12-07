@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -58,6 +59,58 @@ public sealed class PipelineFilesTests
         restored.Definition.Steps[1].ShouldBeOfType<JoinRecord>().Provider.ShouldBeOfType<ParquetProviderRecord>();
         restored.Definition.Steps[2].ShouldBeOfType<LookupRecord>().Provider.ShouldBeOfType<CsvProviderRecord>();
         RunSnapshotFactory.Create(new(Guid.NewGuid(), 1, restored), "development", RunTriggers.Manual).IsError.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public void DefinitionRecord_When_ReadCriteriaSerialize_Then_UsesDesignerShapeAndDerivesContinuous()
+    {
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "broker", "5672", "pipeline",
+                "${secret.PASSWORD}", "/", "orders", "", "", [new("id", ColumnTypeRecord.Int64)]),
+                new LogicalReadCriteriaRecord("or", [new ManualStopReadCriteriaRecord(), new EndOfInputReadCriteriaRecord()])),
+            new WriteRecord("write", new CsvProviderRecord("out", "out.csv", []))
+        ]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        var json = JsonSerializer.Serialize(definition, options);
+        var restored = JsonSerializer.Deserialize<DefinitionRecord>(json, options)!;
+
+        json.ShouldContain("\"kind\":\"logical\"");
+        json.ShouldContain("\"kind\":\"manualStop\"");
+        restored.Steps[0].ShouldBeOfType<ReadRecord>().Continuous.ShouldBeFalse();
+        var manualOnly = definition with { Steps = [(ReadRecord)definition.Steps[0] with { Criteria = new ManualStopReadCriteriaRecord() }, definition.Steps[1]] };
+        JsonSerializer.Serialize(manualOnly, options).ShouldContain("\"continuous\":true");
+    }
+
+    [TestMethod]
+    public void StoredDocument_When_RabbitMqProviderAndStopTrigger_Then_RestoresEnvironments()
+    {
+        var document = new DocumentRecord("Rabbit", new DefinitionRecord(2, [
+            new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "broker", "5672", "pipeline", "${secret.PASSWORD}",
+                "/", "orders", "", "", [new("id", ColumnTypeRecord.Int64)])),
+            new WriteRecord("write", new ParquetProviderRecord("out", "out.parquet"))
+        ]), JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() { ["HOST"] = "broker" } },
+        [
+            new RabbitMqStopTriggerRecord("stop", new RabbitMqProviderRecord("stop-provider", "broker", "5672",
+                "pipeline", "${secret.PASSWORD}", "/", "", "control", "stop", []), ["test"]),
+            new RabbitMqStartTriggerRecord("start", new RabbitMqProviderRecord("start-provider", "broker", "5672",
+                "pipeline", "${secret.PASSWORD}", "/", "starts", "", "", []), ["test"])
+        ]);
+
+        static DocumentRecord Restore(DocumentRecord candidate) =>
+            StoredJson.DeserializeDocument(JsonSerializer.Serialize(candidate, StoredJson.Options));
+        static bool Restores(DocumentRecord candidate) => Restore(candidate).Environments.ContainsKey("test");
+        var baseline = document with { Triggers = null, Definition = new(2, [
+            new ReadRecord("read", new CsvProviderRecord("csv", "in.csv", [new("id", ColumnTypeRecord.Int64)])),
+            new WriteRecord("write", new ParquetProviderRecord("out", "out.parquet"))
+        ]) };
+
+        var triggers = document.Triggers!;
+        Restores(baseline).ShouldBeTrue("baseline");
+        Restores(document with { Triggers = null }).ShouldBeTrue("rabbitmq provider");
+        Restore(baseline with { Triggers = [triggers[0]] }).Triggers!.Length.ShouldBe(1, "rabbitmq stop trigger");
+        Restore(baseline with { Triggers = [triggers[1]] }).Triggers!.Length.ShouldBe(1, "rabbitmq start trigger");
+        Restores(document).ShouldBeTrue("combined");
     }
 
     private void CreateSut()
@@ -583,6 +636,52 @@ public sealed class PipelineFilesTests
 
     [TestMethod]
     [TestCategory("Docker")]
+    public async Task Execute_WhenLaterBatchFails_ThenEarlierPartsRemainRegisteredAndDownloadable()
+    {
+        await using var container = new PostgreSqlBuilder("postgres:17-alpine").Build();
+        await container.StartAsync(_ct);
+        await using var db = new PipelineDbContext(new DbContextOptionsBuilder<PipelineDbContext>()
+            .UseNpgsql(container.GetConnectionString()).Options);
+        await db.Initialize(_ct);
+        var pipelineId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        db.Pipelines.Add(new PipelineEntity
+        {
+            Id = pipelineId, Revision = 1,
+            Document = JsonSerializer.Serialize(new DocumentRecord("Parts",
+                new DefinitionRecord(2, [
+                    new ReadRecord("read", new CsvProviderRecord("source", "parts.csv", [new("id", ColumnTypeRecord.Int64)]), BatchSize: 2),
+                    new WriteRecord("write", new CsvProviderRecord("output", "parts.csv", [], HasHeader: true))
+                ]),
+                JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() }),
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        });
+        db.Runs.Add(new RunEntity
+        {
+            Id = runId, PipelineId = pipelineId, Revision = 1, Environment = "test", Snapshot = "{}",
+            Status = "Running", CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(_ct);
+        var paths = new ServerPaths(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }),
+            new TestEnvironment { ContentRootPath = _root });
+        var catalog = new ManagedFileCatalog(db, paths);
+        var files = new PipelineFiles(paths, ResiliencePipeline.Empty,
+            new PipelineApiClient(_apiHttpClient, Options.Create(_apiOptions)), catalog);
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "parts.csv"), "id\n1\n2\nnot-a-number\n", _ct);
+
+        await Should.ThrowAsync<PipelineDataException>(() => files.Execute(runId, Definition(), _ => Task.FromResult(false), _ct));
+
+        (await catalog.GetOutput(runId, "parts_1.csv", _ct)).ShouldNotBeNull();
+        (await catalog.GetOutput(runId, "parts_2.csv", _ct)).ShouldBeNull();
+
+        static DefinitionRecord Definition() => new(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "parts.csv", [new("id", ColumnTypeRecord.Int64)]), BatchSize: 2),
+            new WriteRecord("write", new CsvProviderRecord("output", "parts.csv", [], HasHeader: true))
+        ]);
+    }
+
+    [TestMethod]
+    [TestCategory("Docker")]
     public async Task PostgresInput_When_QueryReturnsRows_Then_DiscoversAndStreamsTypedData()
     {
         await using var container = new PostgreSqlBuilder("postgres:17-alpine").Build();
@@ -702,6 +801,35 @@ public sealed class PipelineFilesTests
                 (await verify.ExecuteScalarAsync(_ct)).ShouldBe("DirectLast");
             }
 
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"),
+                "id,name,created_at\n10,BatchOne,2026-01-11T12:00:00.0000000Z\n11,BatchTwo,2026-01-12T12:00:00.0000000Z\n12,BatchTwo,2026-01-13T12:00:00.0000000Z\n", _ct);
+            DefinitionRecord BatchedDefinition(string destination, string table) => new(2,
+            [
+                new ReadRecord("read", new CsvProviderRecord("source", "data.csv", schema), BatchSize: 2),
+                new WriteRecord("write", new PostgresProviderRecord("destination", host, connection.Port.ToString(), connection.Database!,
+                    connection.Username!, "${secret.PG_TEST_PASSWORD}", "Disable", "", [], "Insert", destination, "public",
+                    table))
+            ]);
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var createBatchTable = new NpgsqlCommand(
+                    "CREATE TABLE public.customers_batched (id bigint PRIMARY KEY, name text NOT NULL, created_at timestamp without time zone NOT NULL)", db);
+                await createBatchTable.ExecuteNonQueryAsync(_ct);
+            }
+            var batched = await _sut.Execute(BatchedDefinition("Direct", "customers"), _ => Task.FromResult(false), _ct);
+            batched.RowsWritten.ShouldBe(3);
+            var stagedBatched = await _sut.Execute(BatchedDefinition("Staging", "customers_batched"), _ => Task.FromResult(false), _ct);
+            stagedBatched.RowsWritten.ShouldBe(3);
+            await using (var db = new NpgsqlConnection(connection.ConnectionString))
+            {
+                await db.OpenAsync(_ct);
+                await using var verify = new NpgsqlCommand("SELECT count(*) FROM public.customers WHERE id BETWEEN 10 AND 12", db);
+                (await verify.ExecuteScalarAsync(_ct)).ShouldBe(3L);
+                await using var verifyStaged = new NpgsqlCommand("SELECT count(*) FROM public.customers_batched WHERE id BETWEEN 10 AND 12", db);
+                (await verifyStaged.ExecuteScalarAsync(_ct)).ShouldBe(3L);
+            }
+
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n4,Transient,2026-01-06T12:00:00.0000000Z\n1,Conflict,2026-01-06T12:00:00.0000000Z\n", _ct);
             var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(false), _ct));
             error.BlockId.ShouldBe("destination");
@@ -787,6 +915,386 @@ public sealed class PipelineFilesTests
             listener.Stop();
             foreach (var request in requests) request.Body.Dispose();
         }
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ApiProviderFails_Then_RecordsWriteActionAsFailed()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input/api-write.csv"), "id\n1\n", _ct);
+        _apiOptions.AllowedHosts = "api.example.test";
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "api-write.csv", [new("id", ColumnTypeRecord.Int64)])),
+            new WriteRecord("write", new ApiProviderRecord("destination", "http://127.0.0.1/items", [], Method: "POST"))
+        ]);
+        List<StepExecutionLogRecord> stepLogs = [];
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.NewGuid(), definition,
+            _ => Task.FromResult(false), (step, _) => { stepLogs.Add(step); return Task.CompletedTask; }, _ct));
+
+        error.BlockId.ShouldBe("destination");
+        var failure = stepLogs.Where(step => step.Status == "Failed").ShouldHaveSingleItem();
+        failure.StepId.ShouldBe("write");
+        failure.StepType.ShouldBe("Write (API)");
+        failure.Error.ShouldBe(error.Message);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_RowsArriveFasterThanBatchDeadline_Then_KeepsOneBatch()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "deadline.csv"), "id\n1\n2\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "deadline.csv", [new("id", ColumnTypeRecord.Int64)]),
+                BatchSize: 10, MaxBatchIntervalMilliseconds: 20),
+            new WriteRecord("write", new CsvProviderRecord("destination", "deadline.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+
+        result.Outputs!.Select(output => output.Name).ShouldBe(["deadline_1.csv"]);
+        var directory = Path.Combine(_root, "output", "runs", runId.ToString("N"));
+        (await File.ReadAllTextAsync(Path.Combine(directory, "deadline_1.csv"), _ct)).ShouldBe("id\r\n1\r\n2\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_StopRequestedDuringPendingRead_Then_FlushesAcceptedRowsWithoutNextPage()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        _apiOptions.AllowedHosts = "127.0.0.1";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = Task.Run(async () =>
+        {
+            using (var first = await listener.AcceptTcpClientAsync(timeout.Token))
+            {
+                var stream = first.GetStream();
+                await ReadHttpRequest(stream, timeout.Token);
+                var bytes = Encoding.UTF8.GetBytes("{\"items\":[{\"id\":1}]}");
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {bytes.Length}\r\nLink: </items?page=2>; rel=\"next\"\r\nConnection: close\r\n\r\n"), timeout.Token);
+                await stream.WriteAsync(bytes, timeout.Token);
+            }
+            using var second = await listener.AcceptTcpClientAsync(timeout.Token);
+            await ReadHttpRequest(second.GetStream(), timeout.Token);
+            waiting.TrySetResult();
+            await release.Task.WaitAsync(timeout.Token);
+        }, timeout.Token);
+        try
+        {
+            var definition = new DefinitionRecord(2, [
+                new ReadRecord("read", new ApiProviderRecord("source", $"http://127.0.0.1:{port}/items",
+                    [new("id", ColumnTypeRecord.Int64)], "items", UseLinkHeader: true),
+                    BatchSize: 3, MaxBatchIntervalMilliseconds: 60000),
+                new WriteRecord("write", new CsvProviderRecord("destination", "stopped.csv", [], HasHeader: true))
+            ]);
+            var stop = 0;
+            var runId = Guid.NewGuid();
+            var execution = _sut.Execute(runId, definition, _ => Task.FromResult(false),
+                _ => Task.FromResult(Volatile.Read(ref stop) != 0), null, timeout.Token);
+
+            await waiting.Task.WaitAsync(timeout.Token);
+            Interlocked.Exchange(ref stop, 1);
+            var result = await execution.WaitAsync(timeout.Token);
+
+            result.RowsRead.ShouldBe(1);
+            result.RowsWritten.ShouldBe(1);
+            var path = Path.Combine(_root, "output", "runs", runId.ToString("N"), result.Outputs!.Single().Name);
+            (await File.ReadAllTextAsync(path, timeout.Token)).ShouldBe("id\r\n1\r\n");
+        }
+        finally
+        {
+            release.TrySetResult();
+            await server;
+        }
+    }
+
+    [TestMethod]
+    public async Task Execute_When_InputWaitsForNextPage_Then_FlushesPartialBatchBeforePageArrives()
+    {
+        using var input = new TcpListener(IPAddress.Loopback, 0);
+        using var output = new TcpListener(IPAddress.Loopback, 0);
+        input.Start();
+        output.Start();
+        var inputPort = ((IPEndPoint)input.LocalEndpoint).Port;
+        var outputPort = ((IPEndPoint)output.LocalEndpoint).Port;
+        _apiOptions.AllowedHosts = "127.0.0.1";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var releasePage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inputServer = Task.Run(async () =>
+        {
+            for (var page = 1; page <= 2; page++)
+            {
+                using var connection = await input.AcceptTcpClientAsync(timeout.Token);
+                var stream = connection.GetStream();
+                await ReadHttpRequest(stream, timeout.Token);
+                if (page == 2) await releasePage.Task.WaitAsync(timeout.Token);
+                var body = page == 1 ? "{\"items\":[{\"id\":1}]}" : "{\"items\":[]}";
+                var bytes = Encoding.UTF8.GetBytes(body);
+                var link = page == 1 ? "Link: </items?page=2>; rel=\"next\"\r\n" : "";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {bytes.Length}\r\n{link}Connection: close\r\n\r\n"), timeout.Token);
+                await stream.WriteAsync(bytes, timeout.Token);
+            }
+        }, timeout.Token);
+        var outputServer = Task.Run(async () =>
+        {
+            using var connection = await output.AcceptTcpClientAsync(timeout.Token);
+            var stream = connection.GetStream();
+            var request = await ReadHttpRequest(stream, timeout.Token);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), timeout.Token);
+            return request.Body;
+        }, timeout.Token);
+        try
+        {
+            var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64) };
+            var definition = new DefinitionRecord(2, [
+                new ReadRecord("read", new ApiProviderRecord("source", $"http://127.0.0.1:{inputPort}/items",
+                    schema, "items", UseLinkHeader: true), BatchSize: 3, MaxBatchIntervalMilliseconds: 50),
+                new WriteRecord("write", new ApiProviderRecord("destination", $"http://127.0.0.1:{outputPort}/items",
+                    schema, Method: "POST"))
+            ]);
+            var execution = _sut.Execute(definition, _ => Task.FromResult(false), timeout.Token);
+
+            var body = await outputServer.WaitAsync(timeout.Token);
+            using var json = JsonDocument.Parse(body);
+            json.RootElement[0].GetProperty("id").GetInt64().ShouldBe(1);
+            execution.IsCompleted.ShouldBeFalse();
+            releasePage.TrySetResult();
+            (await execution).RowsWritten.ShouldBe(1);
+            await inputServer;
+        }
+        finally
+        {
+            releasePage.TrySetResult();
+            await timeout.CancelAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task ApiWrite_When_ReadBatchesAreInherited_Then_SendsOneRequestPerReadBatch()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        _apiOptions.AllowedHosts = "127.0.0.1";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        List<JsonDocument> bodies = [];
+        var server = Task.Run(async () =>
+        {
+            for (var index = 0; index < 2; index++)
+            {
+                using var connection = await listener.AcceptTcpClientAsync(timeout.Token);
+                var request = await ReadHttpRequest(connection.GetStream(), timeout.Token);
+                bodies.Add(JsonDocument.Parse(request.Body));
+                await connection.GetStream().WriteAsync(
+                    Encoding.ASCII.GetBytes("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                    timeout.Token);
+            }
+        }, timeout.Token);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(_root, "input/api-inherited-batches.csv"), "id\n1\n2\n3\n4\n5\n", _ct);
+            var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64) };
+            var definition = new DefinitionRecord(2, [
+                new ReadRecord("read", new CsvProviderRecord("source", "api-inherited-batches.csv", schema), BatchSize: 3),
+                new WriteRecord("write", new ApiProviderRecord("destination", $"http://127.0.0.1:{port}/items",
+                    [new ColumnRecord("id", ColumnTypeRecord.Int64)], Method: "POST"))
+            ]);
+
+            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+            await server;
+
+            result.RowsWritten.ShouldBe(5);
+            bodies.Select(body => body.RootElement.EnumerateArray().Select(row => row.GetProperty("id").GetInt64()).ToArray())
+                .ShouldBe(new long[][] { [1, 2, 3], [4, 5] });
+        }
+        finally
+        {
+            listener.Stop();
+            foreach (var body in bodies) body.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ReadUntilConditionIsMet_Then_StopsBeforeAndExcludesFirstMatchingRecord()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "ages.csv"), "age\n16\n21\n17\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "ages.csv", [new("age", ColumnTypeRecord.Int64)]),
+                new RowReadCriteriaRecord(new ComparisonRecord("age", "greaterOrEqual", "18"))),
+            new WriteRecord("write", new CsvProviderRecord("destination", "prefix.csv", [], HasHeader: true))
+        ]);
+
+        var result = await _sut.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct);
+        var output = Directory.GetFiles(Path.Combine(_root, "output", "runs"), "prefix.csv", SearchOption.AllDirectories).Single();
+
+        result.RowsRead.ShouldBe(2);
+        result.RowsWritten.ShouldBe(1);
+        (await File.ReadAllTextAsync(output, _ct)).ShouldBe("age\r\n16\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ReadConditionEndsPartialBatch_Then_FlushesAcceptedRows()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "ages-batched.csv"), "age\n16\n21\n17\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "ages-batched.csv", [new("age", ColumnTypeRecord.Int64)]),
+                new RowReadCriteriaRecord(new ComparisonRecord("age", "greaterOrEqual", "18")), BatchSize: 3),
+            new WriteRecord("write", new CsvProviderRecord("destination", "prefix-batched.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+
+        result.RowsWritten.ShouldBe(1);
+        var path = Path.Combine(_root, "output", "runs", runId.ToString("N"), result.Outputs!.Single().Name);
+        (await File.ReadAllTextAsync(path, _ct)).ShouldBe("age\r\n16\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ReadBatchSizeIsConfigured_Then_WritesNumberedCommittedCsvParts()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "batch.csv"), "id\n1\n2\n3\n4\n5\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "batch.csv", [new("id", ColumnTypeRecord.Int64)]),
+                BatchSize: 2),
+            new WriteRecord("write", new CsvProviderRecord("destination", "parts.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var runDirectory = Path.Combine(_root, "output", "runs", runId.ToString("N"));
+
+        result.RowsRead.ShouldBe(5);
+        result.RowsWritten.ShouldBe(5);
+        result.Outputs!.Select(output => output.Name).ShouldBe(["parts_1.csv", "parts_2.csv", "parts_3.csv"]);
+        (await File.ReadAllTextAsync(Path.Combine(runDirectory, "parts_1.csv"), _ct)).ShouldBe("id\r\n1\r\n2\r\n");
+        (await File.ReadAllTextAsync(Path.Combine(runDirectory, "parts_2.csv"), _ct)).ShouldBe("id\r\n3\r\n4\r\n");
+        (await File.ReadAllTextAsync(Path.Combine(runDirectory, "parts_3.csv"), _ct)).ShouldBe("id\r\n5\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ReadBatchBoundariesCrossAggregate_Then_CarriesRunningTotalsForward()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "sales.csv"), "region,amount\nwest,3\nwest,4\neast,2\nwest,5\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "sales.csv", [
+                new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
+            ]), BatchSize: 2),
+            new GroupAggregateRecord("aggregate", ["region"], [
+                new("Sum", "amount", new("total", ColumnTypeRecord.Int64))
+            ], Mode: "running"),
+            new WriteRecord("write", new CsvProviderRecord("destination", "totals.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var parts = new List<string>();
+        foreach (var output in result.Outputs!)
+            parts.Add(await File.ReadAllTextAsync(Path.Combine(_root, "output", "runs", runId.ToString("N"), output.Name), _ct));
+
+        result.Outputs.Select(output => output.Name).ShouldBe(["totals.csv"]);
+        parts.ShouldBe(["region,total\r\nwest,12\r\neast,2\r\n"]);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_WholeRunAggregateHasReadBatches_Then_WritesOnlyFinalSnapshot()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "whole.csv"), "region,amount\nwest,3\nwest,4\neast,2\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "whole.csv", [
+                new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
+            ]), BatchSize: 2),
+            new GroupAggregateRecord("aggregate", ["region"], [
+                new("Sum", "amount", new("total", ColumnTypeRecord.Int64))
+            ]),
+            new WriteRecord("write", new CsvProviderRecord("destination", "whole-totals.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+
+        var output = result.Outputs!.ShouldHaveSingleItem();
+        (await File.ReadAllTextAsync(Path.Combine(_root, "output", "runs", runId.ToString("N"), output.Name), _ct))
+            .ShouldBe("region,total\r\nwest,7\r\neast,2\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_FilterDropsBatchTail_Then_CommitsBeforeNextInputFails()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "boundary-error.csv"), "id\n1\n2\ninvalid\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "boundary-error.csv", [new("id", ColumnTypeRecord.Int64)]),
+                BatchSize: 2),
+            new FilterRecord("filter", new ComparisonRecord("id", "less", "2")),
+            new WriteRecord("write", new CsvProviderRecord("destination", "boundary.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct));
+
+        var part = Path.Combine(_root, "output", "runs", runId.ToString("N"), "boundary_1.csv");
+        (await File.ReadAllTextAsync(part, _ct)).ShouldBe("id\r\n1\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_AggregateBatchCompletes_Then_CommitsBeforeLaterReadFails()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "aggregate-error.csv"), "region,amount\nwest,3\nwest,4\neast,invalid\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "aggregate-error.csv", [
+                new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
+            ]), BatchSize: 2),
+            new GroupAggregateRecord("aggregate", ["region"], [
+                new("Sum", "amount", new("total", ColumnTypeRecord.Int64))
+            ], Mode: "running"),
+            new WriteRecord("write", new CsvProviderRecord("destination", "aggregate.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct));
+
+        var output = Path.Combine(_root, "output", "runs", runId.ToString("N"), "aggregate.csv");
+        (await File.ReadAllTextAsync(output, _ct)).ShouldBe("region,total\r\nwest,7\r\n");
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ReadBatchPassesThroughFilter_Then_PreservesBoundaryWithoutEmptyParts()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "batch-filter.csv"), "id,keep\n1,true\n2,false\n3,true\n4,false\n5,true\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "batch-filter.csv", [
+                new("id", ColumnTypeRecord.Int64), new("keep", ColumnTypeRecord.Boolean)
+            ]), BatchSize: 2),
+            new FilterRecord("filter", new ComparisonRecord("keep", "equal", "true")),
+            new WriteRecord("write", new CsvProviderRecord("destination", "filtered-parts.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+
+        result.Outputs!.Select(output => output.Name).ShouldBe(["filtered-parts_1.csv", "filtered-parts_2.csv", "filtered-parts_3.csv"]);
+        var contents = new List<string>();
+        foreach (var output in result.Outputs!)
+            contents.Add(await File.ReadAllTextAsync(Path.Combine(_root, "output", "runs", runId.ToString("N"), output.Name), _ct));
+        contents.ShouldBe(["id,keep\r\n1,True\r\n", "id,keep\r\n3,True\r\n", "id,keep\r\n5,True\r\n"]);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_ReadBatchSizeIsOne_Then_FlushesEachRecordAsInheritedPart()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_root, "input", "interval.csv"), "id\n1\n2\n", _ct);
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new CsvProviderRecord("source", "interval.csv", [new("id", ColumnTypeRecord.Int64)]),
+                BatchSize: 1),
+            new WriteRecord("write", new CsvProviderRecord("destination", "interval-parts.csv", [], HasHeader: true))
+        ]);
+        var runId = Guid.NewGuid();
+
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+
+        result.Outputs!.Select(output => output.Name).ShouldBe(["interval-parts_1.csv", "interval-parts_2.csv"]);
     }
 
     [TestMethod]

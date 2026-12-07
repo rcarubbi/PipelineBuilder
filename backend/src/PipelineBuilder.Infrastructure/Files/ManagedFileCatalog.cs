@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Infrastructure.Persistence;
 
@@ -58,23 +59,24 @@ public sealed class ManagedFileCatalog(PipelineDbContext db, ServerPaths paths) 
         return true;
     }
 
-    public async Task PublishOutputs(Guid runId, CancellationToken ct)
+    public async Task PublishOutput(Guid runId, FinalizedRunOutput output, CancellationToken ct)
     {
-        var run = await db.Runs.AsNoTracking().SingleOrDefaultAsync(entry => entry.Id == runId, ct);
-        if (run is null) return;
-        var sourceDirectory = Path.Combine(paths.OutputDirectory, runId.ToString("N"));
-        if (!Directory.Exists(sourceDirectory)) return;
-        foreach (var source in Directory.EnumerateFiles(sourceDirectory))
-        {
-            ct.ThrowIfCancellationRequested();
-            var name = Path.GetFileName(source);
-            if (await db.ManagedInputs.AnyAsync(file => file.RunId == runId && file.Name == name, ct)) continue;
-            db.ManagedInputs.Add(new ManagedInputEntity {
-                Id = Guid.NewGuid(), PipelineId = run.PipelineId, RunId = runId, Name = name,
-                Size = new FileInfo(source).Length, CreatedAt = DateTimeOffset.UtcNow
-            });
-        }
-        await db.SaveChangesAsync(ct);
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
+        var lockKey = $"run-output|{runId:D}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
+        // An untracked insert keeps a failed catalog entry out of the context if
+        // the caller rolls back and records the failure in a new transaction.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ManagedInputs" ("Id", "PipelineId", "RunId", "Name", "Size", "CreatedAt")
+            SELECT {Guid.NewGuid()}, run."PipelineId", run."Id", {output.Name}, {output.Size}, {DateTimeOffset.UtcNow}
+            FROM "Runs" AS run
+            WHERE run."Id" = {runId} AND NOT EXISTS (
+                SELECT 1 FROM "ManagedInputs" AS file WHERE file."RunId" = run."Id" AND file."Name" = {output.Name}
+            )
+            """, ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<ManagedOutputRecord[]> ListOutputs(CancellationToken ct)

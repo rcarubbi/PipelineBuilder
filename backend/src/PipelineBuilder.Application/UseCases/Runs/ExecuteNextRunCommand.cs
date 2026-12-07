@@ -5,25 +5,37 @@ using PipelineBuilder.Application.Interfaces;
 
 namespace PipelineBuilder.Application.UseCases.Runs;
 
-public sealed record ExecuteNextRunInput : IInput;
+public sealed record ExecuteNextRunInput(int RegularCapacity = int.MaxValue, int LongRunningCapacity = int.MaxValue) : IInput;
 public sealed record ExecuteNextRunOutput(bool Executed);
-public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository, IDesignerQueries queries, IPipelineFiles files,
-    IManagedFileCatalog catalog, IUnitOfWork unitOfWork, IRunFailureAlerts failureAlerts, ILogger<ExecuteNextRunCommand> logger)
+public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository, RunAdmission admission, IDesignerQueries queries, IPipelineFiles files,
+    IManagedFileCatalog catalog, IUnitOfWork unitOfWork, IRunFailureAlerts failureAlerts, IRunStopSubscriptions stopSubscriptions,
+    ILogger<ExecuteNextRunCommand> logger)
     : IUseCase<ExecuteNextRunInput, ExecuteNextRunOutput>
 {
     public async Task<ErrorOr<ExecuteNextRunOutput>> Handle(ExecuteNextRunInput input, CancellationToken ct)
     {
-        var run = await repository.ClaimNext(ct);
+        var run = await repository.ClaimNext(ct,
+            input.RegularCapacity > 0 ? input.RegularCapacity : int.MaxValue,
+            input.LongRunningCapacity > 0 ? input.LongRunningCapacity : int.MaxValue);
         if (run is null) return new ExecuteNextRunOutput(false);
+        await stopSubscriptions.Open(run.Id, run.PipelineId, run.Snapshot.Environment, ct);
         try
         {
             var result = await files.Execute(run.Id, run.Snapshot.Definition,
                 token => repository.IsCancellationRequested(run.Id, token),
+                token => repository.IsStopRequested(run.Id, token),
                 (record, token) => repository.RecordStepLog(run.Id, record, token), ct);
             await using var transaction = await unitOfWork.Begin(ct);
-            await catalog.PublishOutputs(run.Id, ct);
-            await repository.Complete(run.Id, "Succeeded", result, null, null, ct);
-            await QueueCompletionTriggers(run, "Success", ct);
+            // Catalog publication and run success commit together. A finalized file
+            // from a rolled-back transaction stays unlisted on disk.
+            foreach (var output in result.Outputs ?? (result.Output is { } single ? [single] : []))
+                await catalog.PublishOutput(run.Id, output, ct);
+            await repository.LockRun(run.Id, ct);
+            if (await repository.GetRunState(run.Id, ct) is { Status: not "Running" })
+                return new ExecuteNextRunOutput(true); // Another actor (for example a lost Stop subscription) already finalized it.
+            var stopped = await repository.IsStopRequested(run.Id, ct);
+            await repository.Complete(run.Id, stopped ? "Stopped" : "Succeeded", result, null, null, ct);
+            if (!stopped) await QueueCompletionTriggers(run, "Success", ct);
             await transaction.Commit(ct);
         }
         catch (PipelineDataException ex)
@@ -45,6 +57,7 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
             Log.Failed(logger, run.Id, ex);
             await CompleteFailure(run, "An infrastructure failure interrupted execution. Consult server logs using the run ID.", null, ct);
         }
+        finally { await stopSubscriptions.Close(run.Id); }
         return new ExecuteNextRunOutput(true);
     }
 
@@ -79,14 +92,10 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
                         continue;
                     foreach (var environment in trigger.Environments)
                     {
-                        var snapshot = RunSnapshotFactory.Create(pipeline, environment,
-                            RunTriggers.PipelineCompleted(trigger.Id, completed.Id, result));
-                        if (snapshot.IsError) continue;
-                        var queued = await repository.Enqueue(pipeline.Id, pipeline.Revision,
-                            snapshot.Value with { TriggeredBy = "Pipeline completion" }, ct, completed.Id);
-                        if (queued.IsError && queued.FirstError.Code != "Run.DuplicateTrigger")
+                        var queued = await admission.QueueCompletion(pipeline, environment, trigger, completed.Id, ct);
+                        if (queued is { IsError: true } rejected && rejected.FirstError.Code != "Run.DuplicateTrigger")
                             Log.TriggerRejected(logger, pipeline.Id, trigger.Id, environment,
-                                string.Join(" ", queued.Errors.Select(error => error.Description)));
+                                string.Join(" ", rejected.Errors.Select(error => error.Description)));
                     }
                 }
             }

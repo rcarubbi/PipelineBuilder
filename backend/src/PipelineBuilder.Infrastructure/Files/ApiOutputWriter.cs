@@ -10,34 +10,51 @@ internal static class ApiOutputWriter
     private const int MaximumBatchSize = 1024;
     private const int MaximumRequestBytes = 1_048_576;
 
-    public static async Task<long> Write(ApiDataProvider provider, Column[] schema,
-        IAsyncEnumerable<Dictionary<string, object?>> rows, PipelineApiClient client,
+    public static async Task<long> Write(ApiDataProvider provider, IAsyncEnumerable<PipelineFiles.PipelineRow> rows,
+        Column[] schema, int providerBatchSize, int inheritedBatchSize, PipelineApiClient client,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
-        if (provider.BatchSize is < 0 or > MaximumBatchSize)
+        if (providerBatchSize is < 0 or > MaximumBatchSize)
             throw new PipelineDataException("API batch size must be between 0 and 1024.", provider.Id);
 
         long written = 0;
         long processed = 0;
         List<byte[]> batch = [];
         var batchBytes = 2;
+        long? batchNumber = null;
+        var inheritedRows = 0;
 
         async Task Flush()
         {
             if (batch.Count == 0) return;
             ct.ThrowIfCancellationRequested();
             if (await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
-            var body = provider.BatchSize == 0 ? batch[0] : BatchBody(batch, batchBytes);
+            var body = providerBatchSize == 0 && inheritedBatchSize == 0
+                ? batch[0]
+                : BatchBody(batch, batchBytes);
             await client.Write(provider, body, ct);
             written += batch.Count;
             batch.Clear();
             batchBytes = 2;
+            inheritedRows = 0;
         }
 
-        await foreach (var values in rows.WithCancellation(ct))
+        await foreach (var entry in rows.WithCancellation(ct))
         {
             ct.ThrowIfCancellationRequested();
-            var row = Row(values, schema, provider.Id);
+            if (entry.IsBoundary)
+            {
+                await Flush();
+                if (entry.Settlement is not null) await entry.Settlement(ct);
+                continue;
+            }
+            if (batchNumber.HasValue && entry.BatchNumber != batchNumber.Value)
+            {
+                await Flush();
+                inheritedRows = 0;
+            }
+            batchNumber = entry.BatchNumber;
+            var row = Row(entry.Values, schema, provider.Id);
             byte[] json;
             try { json = JsonSerializer.SerializeToUtf8Bytes(row); }
             catch (Exception ex) when (ex is JsonException or NotSupportedException)
@@ -47,7 +64,7 @@ internal static class ApiOutputWriter
             if (json.Length + 2 > MaximumRequestBytes)
                 throw new PipelineDataException("API row exceeds the 1 MiB request-body limit.", provider.Id);
 
-            if (provider.BatchSize == 0)
+            if (providerBatchSize == 0 && inheritedBatchSize == 0)
             {
                 batch.Add(json);
                 await Flush();
@@ -62,7 +79,11 @@ internal static class ApiOutputWriter
                 }
                 batch.Add(json);
                 batchBytes = nextLength;
-                if (batch.Count == provider.BatchSize) await Flush();
+                inheritedRows++;
+                if (providerBatchSize > 0 && batch.Count >= providerBatchSize ||
+                    inheritedBatchSize > 0 && inheritedRows >= inheritedBatchSize ||
+                    inheritedBatchSize == 0 && providerBatchSize == 0 && batch.Count >= PipelineFiles.BatchSize)
+                    await Flush();
             }
 
             if (++processed % CancellationCheckInterval == 0 && await isCancelled(ct))

@@ -12,11 +12,15 @@ public interface IPipelineRepository
     Task<ErrorOr<RunRecord>> Enqueue(Guid pipelineId, int revision, RunSnapshotRecord snapshot, CancellationToken ct, Guid? parentRunId = null);
     Task<ErrorOr<RunRecord>> Retry(Guid runId, string? triggeredBy, CancellationToken ct);
     Task<RunRecord> RecordRejected(Guid pipelineId, int revision, string environment, string trigger, string error, CancellationToken ct);
-    Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct);
+    Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct, int regularCapacity = int.MaxValue, int longRunningCapacity = int.MaxValue);
     Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct);
     Task RecordStepLog(Guid runId, StepExecutionLogRecord record, CancellationToken ct);
     Task<bool> IsCancellationRequested(Guid id, CancellationToken ct);
+    Task<bool> IsStopRequested(Guid id, CancellationToken ct);
+    Task LockRun(Guid id, CancellationToken ct);
+    Task<(string Status, string StopState)?> GetRunState(Guid id, CancellationToken ct);
     Task<bool> Cancel(Guid id, CancellationToken ct);
+    Task<bool> Stop(Guid id, CancellationToken ct);
 }
 
 public sealed record ClaimedRunRecord(Guid Id, Guid PipelineId, int Revision, RunSnapshotRecord Snapshot);
@@ -44,7 +48,9 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> DiscoverExcel(string path, string sheet, bool hasHeader, CancellationToken ct);
     Task<ApiSchemaDiscoveryRecord> DiscoverApi(ApiInputStep api, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverPostgres(PostgresInputStep postgres, CancellationToken ct);
-    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct);
+    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
+        Func<CancellationToken, Task<bool>>? isStopRequested,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
     Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
 }
@@ -58,7 +64,7 @@ public interface IManagedFileCatalog
     Task<ManagedInputRecord> Upload(Stream content, string name, Guid? pipelineId, CancellationToken ct);
     Task<ManagedFileDownload?> GetInput(Guid id, CancellationToken ct);
     Task<bool> Delete(Guid id, CancellationToken ct);
-    Task PublishOutputs(Guid runId, CancellationToken ct);
+    Task PublishOutput(Guid runId, FinalizedRunOutput output, CancellationToken ct);
     Task<ManagedOutputRecord[]> ListOutputs(CancellationToken ct);
     Task<ManagedFileDownload?> GetOutput(Guid runId, string fileName, CancellationToken ct);
 }
@@ -69,6 +75,13 @@ public sealed record RunFailureAlertRecord(Guid RunId, Guid PipelineId, string P
 public interface IRunFailureAlerts
 {
     Task Queue(RunFailureAlertRecord alert, CancellationToken ct);
+}
+
+/// <summary>Keeps a run's Stop subscription alive while it executes.</summary>
+public interface IRunStopSubscriptions
+{
+    Task Open(Guid runId, Guid pipelineId, string environment, CancellationToken ct);
+    Task Close(Guid runId);
 }
 
 public sealed record ApiSchemaDiscoveryRecord(ColumnRecord[] Schema, string[] DataPaths);

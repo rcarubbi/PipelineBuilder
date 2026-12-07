@@ -25,7 +25,7 @@ public sealed class StartRunCommandTests
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() { ["INPUT"] = "test.csv", ["OUTPUT"] = "test.parquet" } }));
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
         _repository.Setup(r => r.Enqueue(_pipeline.Id, 2, It.IsAny<RunSnapshotRecord>(), _ct)).ReturnsAsync(new RunRecord(Guid.NewGuid(), _pipeline.Id, 2, "test", "Queued", DateTimeOffset.UtcNow, null, null, 0, 0, null, null));
-        _sut = new(_queries.Object, _repository.Object);
+        _sut = new(_queries.Object, new RunAdmission(_repository.Object));
     }
 
     [TestMethod]
@@ -219,6 +219,35 @@ public sealed class StartRunCommandTests
             ((PostgresInputRecord)snapshot.Definition.Steps[0]).Database == "customers" && ((PostgresInputRecord)snapshot.Definition.Steps[0]).Username == "reader" &&
             ((PostgresInputRecord)snapshot.Definition.Steps[0]).Password == "${secret.PG_PASSWORD}" && ((PostgresInputRecord)snapshot.Definition.Steps[0]).SslMode == "Require" &&
             ((PostgresInputRecord)snapshot.Definition.Steps[0]).Query == "SELECT id FROM public.customers"), _ct), Times.Once);
+    }
+
+    [TestMethod]
+    public async Task Handle_When_RabbitPropertiesUseEnvironmentVariables_ThenResolvesBrokerButKeepsSecretReference()
+    {
+        var definition = new DefinitionRecord(2, [
+            new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "${env.RABBIT_HOST}", "${env.RABBIT_PORT}",
+                "${env.RABBIT_USER}", "${secret.RABBIT_PASSWORD}", "${env.RABBIT_VHOST}", "${env.RABBIT_QUEUE}",
+                "", "", [new("id", ColumnTypeRecord.Int64)], IdleTimeoutMilliseconds: 700,
+                AcknowledgmentMode: "OnReceipt"), Criteria: new ManualStopReadCriteriaRecord(), BatchSize: 1),
+            new WriteRecord("write", new CsvProviderRecord("output", "output.csv", []))
+        ]);
+        _pipeline = _pipeline with { Document = _pipeline.Document with {
+            Definition = definition,
+            Environments = new() { ["test"] = new() {
+                ["RABBIT_HOST"] = "broker.example", ["RABBIT_PORT"] = "5671", ["RABBIT_USER"] = "pipeline",
+                ["RABBIT_VHOST"] = "/", ["RABBIT_QUEUE"] = "orders"
+            } }
+        } };
+        _queries.Setup(query => query.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
+
+        var result = await _sut.Handle(new(_pipeline.Id, 2, "test"), _ct);
+
+        result.IsError.ShouldBeFalse(string.Join("; ", result.Errors.Select(error => error.Description)));
+        _repository.Verify(repository => repository.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(snapshot =>
+            ((RabbitMqProviderRecord)((ReadRecord)snapshot.Definition.Steps[0]).Provider).Host == "broker.example" &&
+            ((RabbitMqProviderRecord)((ReadRecord)snapshot.Definition.Steps[0]).Provider).Port == "5671" &&
+            ((RabbitMqProviderRecord)((ReadRecord)snapshot.Definition.Steps[0]).Provider).Password == "${secret.RABBIT_PASSWORD}" &&
+            ((ReadRecord)snapshot.Definition.Steps[0]).Criteria is ManualStopReadCriteriaRecord), _ct), Times.Once);
     }
 
     [TestMethod]

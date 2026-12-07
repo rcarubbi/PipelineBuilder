@@ -236,10 +236,10 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("SentAt", "NextAttemptAt");
-
                     b.HasIndex("DedupeKey")
                         .IsUnique();
+
+                    b.HasIndex("SentAt", "NextAttemptAt");
 
                     b.ToTable("EmailOutbox", (string)null);
                 });
@@ -250,7 +250,6 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("TriggerId")
-                        .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
@@ -278,14 +277,31 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ManagedInputEntity", b =>
                 {
-                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
-                    b.Property<DateTimeOffset>("CreatedAt").HasColumnType("timestamp with time zone");
-                    b.Property<string>("Name").IsRequired().HasMaxLength(255).HasColumnType("character varying(255)");
-                    b.Property<Guid?>("PipelineId").HasColumnType("uuid");
-                    b.Property<Guid?>("RunId").HasColumnType("uuid");
-                    b.Property<long>("Size").HasColumnType("bigint");
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<Guid?>("PipelineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("bigint");
+
                     b.HasKey("Id");
+
                     b.HasIndex("PipelineId", "CreatedAt");
+
                     b.ToTable("ManagedInputs", (string)null);
                 });
 
@@ -387,6 +403,12 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.Property<bool>("CancellationRequested")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("StopState")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("None");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -400,10 +422,10 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("FinishedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("PipelineId")
+                    b.Property<Guid?>("ParentRunId")
                         .HasColumnType("uuid");
 
-                    b.Property<Guid?>("ParentRunId")
+                    b.Property<Guid>("PipelineId")
                         .HasColumnType("uuid");
 
                     b.Property<int>("Revision")
@@ -440,11 +462,13 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("PipelineId");
-
                     b.HasIndex("ParentRunId");
 
+                    b.HasIndex("PipelineId");
+
                     b.HasIndex("Status", "CreatedAt");
+
+                    b.HasIndex("Status", "StopState");
 
                     b.ToTable("Runs", (string)null);
                 });
@@ -455,7 +479,6 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("StepId")
-                        .IsRequired()
                         .HasColumnType("text");
 
                     b.Property<string>("Error")
@@ -478,6 +501,27 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.HasKey("RunId", "StepId");
 
                     b.ToTable("RunSteps", (string)null);
+                });
+
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.RunnerSettingsEntity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LongRunningCapacity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(3);
+
+                    b.Property<int>("RegularCapacity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(2);
+
+                    b.HasKey("Id");
+
+                    b.ToTable("RunnerSettings", (string)null);
                 });
 
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.ScheduleEntity", b =>
@@ -590,7 +634,6 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
-
 #pragma warning restore 612, 618
         }
     }

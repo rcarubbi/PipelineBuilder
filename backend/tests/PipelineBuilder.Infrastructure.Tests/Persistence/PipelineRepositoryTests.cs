@@ -6,7 +6,9 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ErrorOr;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Persistence;
+using PipelineBuilder.Infrastructure.JobHandlers;
 using Shouldly;
 using Testcontainers.PostgreSql;
 
@@ -231,7 +233,165 @@ public sealed class PipelineRepositoryTests
     }
 
     [TestMethod]
-    public async Task Enqueue_When_ConcurrentSameEnvironmentRunsRace_Then_QueuesOnlyOne()
+    public async Task ClaimNext_WhenSamePipelineHasMultipleRuns_Then_ClaimsInOrderAfterEachCompletion()
+    {
+        var pipeline = await CreatePipeline("FIFO executions");
+        var first = await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        var second = await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+
+        var claimedFirst = await _sut.ClaimNext(_ct);
+        var anotherClaimWhileActive = await _sut.ClaimNext(_ct);
+        await _sut.Complete(claimedFirst!.Id, "Succeeded", null, null, null, _ct);
+        var claimedSecond = await _sut.ClaimNext(_ct);
+
+        claimedFirst.Id.ShouldBe(first.Value.Id);
+        anotherClaimWhileActive.ShouldBeNull();
+        claimedSecond!.Id.ShouldBe(second.Value.Id);
+    }
+
+    [TestMethod]
+    public async Task ClaimNext_WhenOlderRunIsCancelled_Then_ClaimsNextQueuedRun()
+    {
+        var pipeline = await CreatePipeline("Cancelled queue head");
+        var first = await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        var second = await _sut.Enqueue(pipeline.Id, 1, new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        (await _sut.Cancel(first.Value.Id, _ct)).ShouldBeTrue();
+
+        (await _sut.ClaimNext(_ct))!.Id.ShouldBe(second.Value.Id);
+    }
+
+    [TestMethod]
+    public async Task ClaimNext_WhenDifferentEnvironmentsAreQueued_Then_AllowsIndependentRuns()
+    {
+        var pipeline = await CreatePipeline("Independent environment claims");
+        var development = await _sut.Enqueue(pipeline.Id, 1,
+            new(pipeline.Document.Definition, "development", new(), "1.0.0"), _ct);
+        var production = await _sut.Enqueue(pipeline.Id, 1,
+            new(pipeline.Document.Definition, "production", new(), "1.0.0"), _ct);
+
+        var claims = await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+        {
+            await using var db = new PipelineDbContext(new DbContextOptionsBuilder<PipelineDbContext>()
+                .UseNpgsql(_postgres.GetConnectionString()).Options);
+            return (await new PipelineRepository(db).ClaimNext(_ct))?.Id;
+        }));
+
+        claims.ShouldBe([development.Value.Id, production.Value.Id]);
+    }
+
+    [TestMethod]
+    public async Task ClaimNext_WhenPoolCapacityReached_Then_QueuesUntilAClassSlotOpens()
+    {
+        var pipeline = await CreatePipeline("Separate runner pools");
+        var continuous = pipeline.Document.Definition with
+        {
+            Steps = [new ReadRecord("read", new CsvProviderRecord("source", "in.csv", [new("id", ColumnTypeRecord.Int64)]),
+                Criteria: new ManualStopReadCriteriaRecord()), new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))]
+        };
+        await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(continuous, "test-a", new(), "1.0.0"), _ct);
+        var second = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(continuous, "test-b", new(), "1.0.0"), _ct);
+        await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test-c", new(), "1.0.0"), _ct);
+
+        var first = await _sut.ClaimNext(_ct, regularCapacity: 1, longRunningCapacity: 1);
+        var regular = await _sut.ClaimNext(_ct, regularCapacity: 1, longRunningCapacity: 1);
+        var noSecondContinuous = await _sut.ClaimNext(_ct, regularCapacity: 1, longRunningCapacity: 1);
+
+        first.ShouldNotBeNull();
+        regular.ShouldNotBeNull();
+        noSecondContinuous.ShouldBeNull();
+        (await new DesignerQueries(_db).GetRun(second.Value.Id, _ct))!.Status.ShouldBe("Queued");
+    }
+
+    [TestMethod]
+    public async Task Stop_When_RunningRunIsStopped_Then_RecordsStoppedAndRejectsRepeatedStop()
+    {
+        var pipeline = await CreatePipeline("Graceful stop");
+        var queued = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        var running = await _sut.ClaimNext(_ct);
+
+        (await _sut.Stop(running!.Id, _ct)).ShouldBeTrue();
+        (await _sut.Stop(running.Id, _ct)).ShouldBeFalse();
+        await _sut.Complete(running.Id, "Stopped", new ExecutionResultRecord(4, 3), null, null, _ct);
+
+        var result = (await new DesignerQueries(_db).GetRun(queued.Value.Id, _ct))!;
+        result.Status.ShouldBe("Stopped");
+        result.RowsRead.ShouldBe(4);
+        result.RowsWritten.ShouldBe(3);
+    }
+
+    [TestMethod]
+    public async Task WorkerSettings_WhenNoneAreSaved_ThenUsesDefaultsAndPersistsChanges()
+    {
+        var settings = new WorkerSettingsPersistence(_db);
+
+        var initial = await settings.Load(_ct);
+        initial.RegularCapacity.ShouldBe(2);
+        initial.LongRunningCapacity.ShouldBe(3);
+        await settings.Save(4, 5, _ct);
+
+        await using var otherDb = new PipelineDbContext(new DbContextOptionsBuilder<PipelineDbContext>()
+            .UseNpgsql(_postgres.GetConnectionString()).Options);
+        var restored = await new WorkerSettingsPersistence(otherDb).Load(_ct);
+        restored.RegularCapacity.ShouldBe(4);
+        restored.LongRunningCapacity.ShouldBe(5);
+    }
+
+    [TestMethod]
+    public async Task Enqueue_WhenSameRabbitMqMessageIsRedelivered_ThenAdmitsOnlyOneRun()
+    {
+        var pipeline = await CreatePipeline("RabbitMQ dedupe");
+        var snapshot = new RunSnapshotRecord(pipeline.Document.Definition, "test", new(), "1.0.0",
+            RunTriggers.RabbitMqStarted("start-trigger", "message-1"));
+        await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
+        {
+            (await _sut.Enqueue(pipeline.Id, pipeline.Revision, snapshot, _ct)).IsError.ShouldBeFalse();
+            await transaction.Commit(_ct);
+        }
+
+        var replay = await _sut.Enqueue(pipeline.Id, pipeline.Revision, snapshot, _ct);
+
+        replay.FirstError.Code.ShouldBe("Run.DuplicateTrigger");
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Length.ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task Stop_WhenCompletionHasLockedRun_ThenCannotStopCompletedRun()
+    {
+        var pipeline = await CreatePipeline("Completion race");
+        var queued = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+        var running = (await _sut.ClaimNext(_ct))!;
+        await using var otherDb = new PipelineDbContext(new DbContextOptionsBuilder<PipelineDbContext>()
+            .UseNpgsql(_postgres.GetConnectionString()).Options);
+        await using var transaction = await _db.Database.BeginTransactionAsync(_ct);
+        await _sut.LockRun(running.Id, _ct);
+
+        var stop = new PipelineRepository(otherDb).Stop(running.Id, _ct);
+        await _sut.Complete(running.Id, "Succeeded", new ExecutionResultRecord(1, 1), null, null, _ct);
+        await transaction.CommitAsync(_ct);
+
+        (await stop).ShouldBeFalse();
+        (await new DesignerQueries(otherDb).GetRun(queued.Value.Id, _ct))!.Status.ShouldBe("Succeeded");
+    }
+
+    [TestMethod]
+    public async Task Stop_When_RunIsQueued_Then_RejectsStopAndLeavesRunQueued()
+    {
+        var pipeline = await CreatePipeline("Queued stop");
+        var queued = await _sut.Enqueue(pipeline.Id, pipeline.Revision,
+            new(pipeline.Document.Definition, "test", new(), "1.0.0"), _ct);
+
+        (await _sut.Stop(queued.Value.Id, _ct)).ShouldBeFalse();
+
+        (await new DesignerQueries(_db).GetRun(queued.Value.Id, _ct))!.Status.ShouldBe("Queued");
+    }
+
+    [TestMethod]
+    public async Task Enqueue_When_ConcurrentSameEnvironmentRunsRace_Then_QueuesBothInOrder()
     {
         var pipeline = await CreatePipeline("Single active environment");
 
@@ -244,9 +404,9 @@ public sealed class PipelineRepositoryTests
 
         var results = await Task.WhenAll(Enqueue(), Enqueue());
 
-        results.Count(result => !result.IsError).ShouldBe(1);
-        results.Count(result => result.IsError && result.FirstError.Code == "Run.AlreadyActive").ShouldBe(1);
-        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Length.ShouldBe(1);
+        results.Count(result => !result.IsError).ShouldBe(2);
+        results.Select(result => result.Value.Id).Distinct().Count().ShouldBe(2);
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Length.ShouldBe(2);
     }
 
     [TestMethod]
@@ -259,6 +419,48 @@ public sealed class PipelineRepositoryTests
 
         first.IsError.ShouldBeFalse();
         second.IsError.ShouldBeFalse();
+    }
+
+    [TestMethod]
+    public async Task QueueFileChange_When_FileEventRepeats_Then_DeduplicatesOnlyThatEventAndEnvironment()
+    {
+        var pipeline = await CreatePipeline("File-triggered run");
+        var admission = new RunAdmission(_sut);
+        var trigger = new FileTriggerRecord("watch", "incoming/orders.csv", "updated", ["test", "development"]);
+
+        var first = await admission.QueueFileChange(pipeline, "test", trigger, "1:fingerprint", _ct);
+        var replay = await admission.QueueFileChange(pipeline, "test", trigger, "1:fingerprint", _ct);
+        var otherEnvironment = await admission.QueueFileChange(pipeline, "development", trigger, "1:fingerprint", _ct);
+        var nextEvent = await admission.QueueFileChange(pipeline, "test", trigger, "2:fingerprint", _ct);
+
+        first.Value.Trigger.ShouldBe("File: watch:1:fingerprint");
+        first.Value.TriggeredBy.ShouldBe("File updated: incoming/orders.csv");
+        replay.FirstError.Code.ShouldBe("Run.DuplicateTrigger");
+        otherEnvironment.Value.Environment.ShouldBe("development");
+        nextEvent.Value.Trigger.ShouldBe("File: watch:2:fingerprint");
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Length.ShouldBe(3);
+    }
+
+    [TestMethod]
+    public async Task QueueCompletion_When_SourceRunRepeats_Then_PreservesLineageAndAllowsAnotherSourceRun()
+    {
+        var source = await CreatePipeline("Upstream");
+        var target = await CreatePipeline("Downstream");
+        var admission = new RunAdmission(_sut);
+        var firstSource = (await admission.QueueManual(source, "test", null, _ct)).Value;
+        var secondSource = (await admission.QueueManual(source, "test", null, _ct)).Value;
+        var trigger = new PipelineCompletionTriggerRecord("completion", source.Id.ToString(), "Any", "Success", ["test"]);
+
+        var first = (await admission.QueueCompletion(target, "test", trigger, firstSource.Id, _ct)).ShouldNotBeNull();
+        var replay = (await admission.QueueCompletion(target, "test", trigger, firstSource.Id, _ct)).ShouldNotBeNull();
+        var next = (await admission.QueueCompletion(target, "test", trigger, secondSource.Id, _ct)).ShouldNotBeNull();
+
+        first.Value.Trigger.ShouldBe($"Pipeline: completion:{firstSource.Id}:Success");
+        first.Value.TriggeredBy.ShouldBe("Pipeline completion");
+        first.Value.ParentRunId.ShouldBe(firstSource.Id);
+        replay.FirstError.Code.ShouldBe("Run.DuplicateTrigger");
+        next.Value.ParentRunId.ShouldBe(secondSource.Id);
+        (await new DesignerQueries(_db).GetRuns(0, 25, target.Id, _ct)).Length.ShouldBe(2);
     }
 
     private async Task<SavedPipelineRecord> CreatePipeline(string name)
@@ -380,8 +582,10 @@ public sealed class PipelineRepositoryTests
             DROP TABLE "RunSteps";
             DROP TABLE "FileTriggerObservations";
             ALTER TABLE "Runs" DROP COLUMN "TriggeredBy";
+            ALTER TABLE "Runs" DROP COLUMN "StopState";
             ALTER TABLE "Schedules" DROP COLUMN "LastFiredAt";
             ALTER TABLE "ManagedInputs" DROP COLUMN "RunId";
+            DROP TABLE "RunnerSettings";
             """, _ct);
 
         await _db.Initialize(_ct);

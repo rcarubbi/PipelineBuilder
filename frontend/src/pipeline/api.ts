@@ -76,6 +76,9 @@ export const api = {
     request<{ schema: Column[]; sampleLimit: number; dataPaths?: string[] }>('schemas/discover', 'POST', { path, delimiter, hasHeader, format, sheet, api, postgres }),
   run: (pipelineId: string, revision: number, environment: string) => request<Run>('runs', 'POST', { pipelineId, revision, environment }),
   getRun: (id: string) => request<Run>(`runs/${id}`),
+  workerSettings: () => request<{ regularCapacity: number; longRunningCapacity: number }>('runs/settings'),
+  updateWorkerSettings: (settings: { regularCapacity: number; longRunningCapacity: number }) =>
+    request<{ regularCapacity: number; longRunningCapacity: number }>('runs/settings', 'PUT', settings),
   history: (page: number, pipelineId?: string, pageSize = 25) => request<RunHistory>(`runs?page=${page}&pageSize=${pageSize}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
   inputFiles: () => request<{ id: string; name: string; pipelineId: string | null; size: number; createdAt: string; runId: string | null }[]>('files/inputs'),
   outputFiles: () => request<{ runId: string; pipelineId: string; pipelineName: string; createdAt: string; fileName: string; size: number }[]>('files/outputs'),
@@ -98,6 +101,7 @@ export const api = {
   },
   deleteInput: (id: string) => request<void>(`files/inputs/${encodeURIComponent(id)}`, 'DELETE'),
   cancel: (id: string) => request<{ cancellationRequested: boolean }>(`runs/${id}/cancel`, 'POST'),
+  stop: (id: string) => request<{ stopRequested: boolean }>(`runs/${id}/stop`, 'POST'),
   retryRun: (id: string) => request<Run>(`runs/${id}/retry`, 'POST'),
   schedules: () => request<{ schedules: Schedule[] }>('schedules'),
   saveSchedule: (id: string, expectedRevision: number, schedule: { alias: string; cronExpression: string; isEnabled: boolean }) =>

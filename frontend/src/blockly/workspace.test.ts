@@ -35,6 +35,34 @@ describe('pipeline workspace', () => {
     expect(definition.steps[0]).toMatchObject({ provider: { providerType: 'csv', schema: [{ name: 'id', type: 'int64' }, { name: 'name', type: 'string' }, { name: 'age', type: 'int64' }, { name: 'country', type: 'string' }] } });
   });
 
+  it('compiles and restores Read condition and count limit', () => {
+    workspace.clear();
+    const read = workspace.newBlock('pipeline_read');
+    read.data = JSON.stringify({ maxRecords: 100 });
+    const provider = fileProvider(workspace, 'provider_csv', 'source', 'input.csv', { schema: [
+      { name: 'age', type: 'int64', nullable: false },
+    ] });
+    connectProvider(read, provider);
+    const condition = workspace.newBlock('predicate_compare');
+    condition.setFieldValue('age', 'COLUMN');
+    condition.setFieldValue('less', 'OP');
+    condition.setFieldValue('18', 'VALUE');
+    read.getInput('CRITERIA')!.connection!.connect(condition.outputConnection!);
+    const output = writeAction(workspace, 'provider_csv', 'output', 'output.csv');
+    read.nextConnection!.connect(output.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps[0]).toMatchObject({
+      type: 'read', maxRecords: 100,
+      criteria: { kind: 'row', predicate: { kind: 'compare', column: 'age', operator: 'less', value: '18' } },
+    });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
   it('preserves stable IDs and custom configuration through serialization', () => {
     const state = Blockly.serialization.workspaces.save(workspace);
     const expected = compileWorkspace(workspace);
@@ -76,6 +104,42 @@ describe('pipeline workspace', () => {
       { id: file.id, type: 'file', path: 'incoming/orders.csv', change: 'updated', environments: ['development'] },
       { id: pipeline.id, type: 'pipeline', sourcePipelineId: 'pipeline-source-id', sourceEnvironment: 'production', result: 'Error', environments: ['test'] },
     ]);
+  });
+
+  it('compiles and restores RabbitMQ Start and Stop triggers from their provider blocks', () => {
+    setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
+    const start = workspace.newBlock('trigger_rabbitmqStart');
+    start.setFieldValue('test', 'ENVIRONMENT');
+    const startProvider = workspace.newBlock('provider_rabbitmq');
+    startProvider.data = JSON.stringify({ rabbitmq: {
+      host: '', hostVariable: '${env.RABBIT_HOST}', port: '5672', portVariable: '', username: 'pipeline', usernameVariable: '',
+      password: '${secret.RABBIT_PASSWORD}', passwordVariable: '', virtualHost: '/', virtualHostVariable: '',
+      queue: 'starts-test', sslEnabled: false,
+    } });
+    connectProvider(start, startProvider);
+    const stop = workspace.newBlock('trigger_rabbitmqStop');
+    stop.setFieldValue('test', 'ENVIRONMENT');
+    const stopProvider = workspace.newBlock('provider_rabbitmq');
+    stopProvider.data = JSON.stringify({ rabbitmq: {
+      host: 'broker.example', hostVariable: '', port: '5672', portVariable: '', username: 'pipeline', usernameVariable: '',
+      password: '${secret.RABBIT_PASSWORD}', passwordVariable: '', virtualHost: '/', virtualHostVariable: '',
+      exchange: 'control', routingKey: 'stops-test', sslEnabled: false,
+    } });
+    connectProvider(stop, stopProvider);
+
+    const triggers = compileTriggers(workspace);
+
+    expect(triggers).toEqual([
+      expect.objectContaining({ type: 'rabbitmqStart', environments: ['test'],
+        provider: expect.objectContaining({ providerType: 'rabbitmq', host: '${env.RABBIT_HOST}', queue: 'starts-test' }) }),
+      expect.objectContaining({ type: 'rabbitmqStop', environments: ['test'],
+        provider: expect.objectContaining({ providerType: 'rabbitmq', host: 'broker.example', exchange: 'control', routingKey: 'stops-test' }) }),
+    ]);
+    const restored = restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [] } }, triggers);
+    const blocks = (restored.blocks as { blocks: { type: string; inputs?: Record<string, { block: { type: string; data?: string } }> }[] }).blocks;
+    expect(blocks.map(block => block.type)).toEqual(['trigger_rabbitmqStart', 'trigger_rabbitmqStop']);
+    expect(blocks[1].inputs!.PROVIDER.block.type).toBe('provider_rabbitmq');
+    expect(JSON.parse(blocks[1].inputs!.PROVIDER.block.data!).rabbitmq).toMatchObject({ exchange: 'control', routingKey: 'stops-test' });
   });
 
   it('does not rewrite an unchanged schedule dropdown after environment selection', () => {
@@ -158,6 +222,61 @@ describe('pipeline workspace', () => {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
       expect(compileWorkspace(restored)).toEqual(definition);
     } finally { restored.dispose(); }
+  });
+
+  it('round-trips a running aggregate that feeds Write directly', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    connectProvider(input, fileProvider(workspace, 'provider_csv', 'running-source', 'sales.csv', { schema: [
+      { name: 'country', type: 'string', nullable: false },
+      { name: 'sales', type: 'int64', nullable: false },
+    ] }));
+    input.data = JSON.stringify({ batchSize: 100 });
+    const aggregate = workspace.newBlock('pipeline_groupAggregate');
+    aggregate.data = JSON.stringify({ groupBy: ['country'], maxGroups: 50, aggregateMode: 'running', aggregations: [
+      { operation: 'Sum', source: 'sales', target: { name: 'total', type: 'int64', nullable: false } },
+    ] });
+    input.nextConnection!.connect(aggregate.previousConnection!);
+    aggregate.nextConnection!.connect(writeAction(workspace, 'provider_csv', 'running-write', 'running.csv').previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+
+    expect(definition.steps[1]).toMatchObject({ type: 'groupAggregate', mode: 'running' });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
+  it('rejects manual stop for a non-messaging Read provider', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    connectProvider(input, fileProvider(workspace, 'provider_csv', 'file-source', 'in.csv', { schema: [
+      { name: 'id', type: 'int64', nullable: false },
+    ] }));
+    const stop = workspace.newBlock('criteria_manual_stop');
+    input.getInput('CRITERIA')!.connection!.connect(stop.outputConnection!);
+    input.nextConnection!.connect(writeAction(workspace, 'provider_csv', 'file-write', 'out.csv').previousConnection!);
+
+    expect(() => compileWorkspace(workspace)).toThrow('Manual stop is valid only for messaging providers such as RabbitMQ.');
+  });
+
+  it('rejects running aggregation without inherited Read batching', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    connectProvider(input, fileProvider(workspace, 'provider_csv', 'unbatched-source', 'sales.csv', { schema: [
+      { name: 'country', type: 'string', nullable: false },
+      { name: 'sales', type: 'int64', nullable: false },
+    ] }));
+    const aggregate = workspace.newBlock('pipeline_groupAggregate');
+    aggregate.data = JSON.stringify({ groupBy: ['country'], aggregateMode: 'running', aggregations: [
+      { operation: 'Sum', source: 'sales', target: { name: 'total', type: 'int64', nullable: false } },
+    ] });
+    input.nextConnection!.connect(aggregate.previousConnection!);
+    aggregate.nextConnection!.connect(writeAction(workspace, 'provider_csv', 'unbatched-write', 'out.csv').previousConnection!);
+
+    expect(() => compileWorkspace(workspace)).toThrow('Running aggregation requires Read batching.');
   });
 
   it('compiles and restores a typed composite-key join', () => {
@@ -375,6 +494,35 @@ describe('pipeline workspace', () => {
 
     destination.data = JSON.stringify({ postgres: { ...JSON.parse(destination.data!).postgres, conflictColumns: [] } });
     expect(() => compileWorkspace(workspace)).toThrow('Select one or more output columns for the PostgreSQL upsert conflict key.');
+  });
+
+  it('round-trips RabbitMQ providers, secret references, ack settings and a manual-stop criterion', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    input.data = JSON.stringify({ batchSize: 10, maxBatchIntervalMilliseconds: 250 });
+    const stop = workspace.newBlock('criteria_manual_stop');
+    input.getInput('CRITERIA')!.connection!.connect(stop.outputConnection!);
+    const provider = workspace.newBlock('provider_rabbitmq');
+    provider.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], rabbitmq: {
+      host: '', hostVariable: '${env.RABBIT_HOST}', port: '5671', username: 'pipeline',
+      password: '${secret.RABBIT_PASSWORD}', virtualHost: '/', queue: 'orders', idleTimeoutMilliseconds: 5000,
+      acknowledgmentMode: 'AfterDownstreamCommit', invalidMessageBehavior: 'WarnAndSkip', sslEnabled: true,
+    } });
+    connectProvider(input, provider);
+    const output = writeAction(workspace, 'provider_csv', 'rabbit-output', 'orders.csv');
+    input.nextConnection!.connect(output.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps[0]).toMatchObject({
+      type: 'read', criteria: { kind: 'manualStop' }, batchSize: 10,
+      provider: { providerType: 'rabbitmq', host: '${env.RABBIT_HOST}', password: '${secret.RABBIT_PASSWORD}',
+        queue: 'orders', acknowledgmentMode: 'AfterDownstreamCommit', sslEnabled: true },
+    });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
   });
 
   it('compiles native variable assignments and references, including renaming and restored definitions', () => {

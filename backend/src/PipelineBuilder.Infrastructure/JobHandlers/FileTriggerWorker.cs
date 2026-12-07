@@ -31,7 +31,7 @@ public sealed partial class FileTriggerWorker(IServiceScopeFactory scopeFactory,
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var queries = scope.ServiceProvider.GetRequiredService<IDesignerQueries>();
-        var repository = scope.ServiceProvider.GetRequiredService<IPipelineRepository>();
+        var admission = scope.ServiceProvider.GetRequiredService<RunAdmission>();
         var db = scope.ServiceProvider.GetRequiredService<PipelineDbContext>();
         var active = new HashSet<(Guid PipelineId, string TriggerId)>();
         foreach (var pipeline in await queries.GetAllPipelines(ct))
@@ -72,7 +72,7 @@ public sealed partial class FileTriggerWorker(IServiceScopeFactory scopeFactory,
                     ? observation.Fingerprint is null && fingerprint is not null
                     : observation.Fingerprint is not null && fingerprint is not null && observation.Fingerprint != fingerprint;
                 if (!changed) { observation.Fingerprint = fingerprint; await db.SaveChangesAsync(ct); continue; }
-                await QueueChange(pipeline, trigger, observation, fingerprint!, repository, db, ct);
+                await QueueChange(pipeline, trigger, observation, fingerprint!, admission, db, ct);
             }
         }
         var stale = (await db.FileTriggerObservations.ToArrayAsync(ct))
@@ -82,7 +82,7 @@ public sealed partial class FileTriggerWorker(IServiceScopeFactory scopeFactory,
     }
 
     private async Task QueueChange(SavedPipelineRecord pipeline, FileTriggerRecord trigger,
-        FileTriggerObservationEntity observation, string fingerprint, IPipelineRepository repository,
+        FileTriggerObservationEntity observation, string fingerprint, RunAdmission admission,
         PipelineDbContext db, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -100,15 +100,7 @@ public sealed partial class FileTriggerWorker(IServiceScopeFactory scopeFactory,
         var eventIdentity = $"{version}:{fingerprint}";
         foreach (var environment in trigger.Environments)
         {
-            var snapshot = RunSnapshotFactory.Create(pipeline, environment, RunTriggers.FileChanged(trigger.Id, eventIdentity));
-            if (snapshot.IsError)
-            {
-                Log.EnqueueFailed(logger, pipeline.Id, trigger.Id, environment,
-                    string.Join(" ", snapshot.Errors.Select(error => error.Description)));
-                return;
-            }
-            var enqueued = await repository.Enqueue(pipeline.Id, pipeline.Revision,
-                snapshot.Value with { TriggeredBy = $"File {trigger.Change}: {trigger.Path}" }, ct);
+            var enqueued = await admission.QueueFileChange(pipeline, environment, trigger, eventIdentity, ct);
             if (enqueued.IsError)
             {
                 Log.EnqueueFailed(logger, pipeline.Id, trigger.Id, environment,

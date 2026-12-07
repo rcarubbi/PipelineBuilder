@@ -29,6 +29,22 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: pipelines
+      RABBITMQ_DEFAULT_PASS: local-development-only
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "-rabbit load_definitions \"/etc/rabbitmq/definitions.json\""
+    volumes:
+      - ./examples/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
   sample-api:
     image: node:24-alpine
     command: ["node", "/app/server.mjs"]
@@ -58,8 +74,10 @@ services:
       Files__OutputRoot: /app/data/output
       PipelinePostgres__AllowedHosts: demo-postgres
       PipelineApi__AllowedHosts: sample-api
+      PipelineRabbitMq__AllowedHosts: rabbitmq
       DEMO_POSTGRES_PASSWORD: local-demo-reader-password
       DEMO_POSTGRES_WRITER_PASSWORD: local-demo-writer-password
+      RABBITMQ_PASSWORD: local-development-only
     ports:
       - "127.0.0.1:5050:8080"
     volumes:
@@ -73,6 +91,8 @@ services:
       demo-postgres:
         condition: service_healthy
       sample-api:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
   frontend:
     build:

@@ -4,6 +4,46 @@ public enum ColumnType { String, Boolean, Int64, Decimal, Double, Date, Timestam
 public sealed record Column(string Name, ColumnType Type, bool Nullable = false, int Precision = 18, int Scale = 2);
 public sealed record ColumnMapping(string Source, Column Target, string? Format = null);
 public abstract record PipelineStep(string Id);
+public enum ReadCriteriaKind { Row, EndOfInput, ManualStop, And, Or, Not }
+public sealed record ReadCriteria(ReadCriteriaKind Kind, IRowPredicate? Row = null, ReadCriteria[]? Children = null)
+{
+    public static ReadCriteria EndOfInput => new(ReadCriteriaKind.EndOfInput);
+    public static ReadCriteria ManualStop => new(ReadCriteriaKind.ManualStop);
+    public static ReadCriteria Match(IRowPredicate row) => new(ReadCriteriaKind.Row, row);
+    public bool Contains(ReadCriteriaKind kind) => Kind == kind || (Children?.Any(child => child.Contains(kind)) ?? false);
+    /// <summary>A read that waits through idle periods because only a manual stop can end it.</summary>
+    public bool IsContinuous => Contains(ReadCriteriaKind.ManualStop) && !Contains(ReadCriteriaKind.EndOfInput);
+    /// <summary>Stop-on-first-match semantics: the row that satisfies the criteria is not emitted.</summary>
+    public bool Stops(IReadOnlyDictionary<string, object?> row, Column[] schema, bool stopRequested) => Kind switch
+    {
+        ReadCriteriaKind.Row => Row!.Evaluate(row, schema),
+        ReadCriteriaKind.ManualStop => stopRequested,
+        ReadCriteriaKind.EndOfInput => false,
+        ReadCriteriaKind.And => Children!.All(child => child.Stops(row, schema, stopRequested)),
+        ReadCriteriaKind.Or => Children!.Any(child => child.Stops(row, schema, stopRequested)),
+        ReadCriteriaKind.Not => !Children![0].Stops(row, schema, stopRequested),
+        _ => false
+    };
+    public void Validate(Column[] schema, List<PipelineIssue> issues, string blockId, int depth)
+    {
+        if (depth >= 12) { issues.Add(new(blockId, "Read criteria cannot exceed 12 levels.")); return; }
+        switch (Kind)
+        {
+            case ReadCriteriaKind.Row:
+                if (Row is null) issues.Add(new(blockId, "Choose a row condition for this Read criterion."));
+                else Row.Validate(schema, issues, blockId, depth);
+                break;
+            case ReadCriteriaKind.And or ReadCriteriaKind.Or:
+                if (Children is not { Length: 2 }) issues.Add(new(blockId, "AND and OR criteria need two conditions."));
+                foreach (var child in Children ?? []) child.Validate(schema, issues, blockId, depth + 1);
+                break;
+            case ReadCriteriaKind.Not:
+                if (Children is not { Length: 1 }) issues.Add(new(blockId, "NOT needs one condition."));
+                foreach (var child in Children ?? []) child.Validate(schema, issues, blockId, depth + 1);
+                break;
+        }
+    }
+}
 public abstract record DataProvider(string Id);
 public sealed record CsvDataProvider(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true,
     string? HasHeaderVariable = null) : DataProvider(Id);
@@ -19,7 +59,15 @@ public sealed record ApiDataProvider(string Id, string Url, Column[] Schema, str
 public sealed record PostgresDataProvider(string Id, string Host, string Port, string Database, string Username, string Password,
     string SslMode, string Query, Column[] Schema, string WriteMode = "Insert", string Destination = "Direct",
     string TargetSchema = "public", string TargetTable = "", string[]? ConflictColumns = null) : DataProvider(Id);
-public sealed record ReadStep(string Id, DataProvider Provider) : PipelineStep(Id);
+public sealed record RabbitMqDataProvider(string Id, string Host, string Port, string Username, string Password, string VirtualHost,
+    string Queue, string Exchange, string RoutingKey, Column[] Schema, int IdleTimeoutMilliseconds = 5000,
+    string AcknowledgmentMode = "AfterDownstreamCommit", string InvalidMessageBehavior = "Fail", bool SslEnabled = false,
+    bool PublishUpdateEvents = false) : DataProvider(Id);
+public sealed record ReadStep(string Id, DataProvider Provider, ReadCriteria? Criteria = null,
+    long? MaxRecords = null, int BatchSize = 0, int MaxBatchIntervalMilliseconds = 1000) : PipelineStep(Id)
+{
+    public ReadCriteria EffectiveCriteria => Criteria ?? ReadCriteria.EndOfInput;
+}
 public sealed record WriteStep(string Id, DataProvider Provider) : PipelineStep(Id);
 public sealed record CsvStep(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id);
 public sealed record ParquetInputStep(string Id, string Path, Column[] Schema) : PipelineStep(Id);
@@ -38,8 +86,10 @@ public sealed record ValidationRule(string Name, IRowPredicate Criteria);
 public enum InvalidRowAction { Fail, Skip }
 public sealed record ValidateRowsStep(string Id, ValidationRule[] Rules, InvalidRowAction OnInvalid = InvalidRowAction.Fail) : PipelineStep(Id);
 public enum AggregateOperation { Count, Sum, Min, Max }
+public enum AggregateMode { WholeRun, Running }
 public sealed record AggregateColumn(string? Source, Column Target, AggregateOperation Operation);
-public sealed record GroupAggregateStep(string Id, string[] GroupBy, AggregateColumn[] Aggregations, int MaxGroups = 10000) : PipelineStep(Id);
+public sealed record GroupAggregateStep(string Id, string[] GroupBy, AggregateColumn[] Aggregations, int MaxGroups = 10000,
+    AggregateMode Mode = AggregateMode.WholeRun) : PipelineStep(Id);
 public enum LookupMissingAction { Fail, Keep, Skip }
 public sealed record LookupMapping(string Source, Column Target);
 public sealed record LookupStep(string Id, string Path, Column[] Schema, string Key, string LookupKey, LookupMapping[] Columns,
@@ -92,20 +142,40 @@ public static class PipelineValidation
             {
                 case ReadStep read:
                     if (index != 0) issues.Add(new(step.Id, "Read must be first and unique."));
-                    if (read.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider or ApiDataProvider or PostgresDataProvider))
+                    if (read.EffectiveCriteria.Contains(ReadCriteriaKind.ManualStop) && read.Provider is not RabbitMqDataProvider)
+                        issues.Add(new(step.Id, "Manual stop is valid only for messaging providers such as RabbitMQ."));
+                    if (read.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider or ApiDataProvider or PostgresDataProvider or RabbitMqDataProvider))
                         issues.Add(new(read.Provider.Id, "Choose a supported read provider."));
                     ValidateSourceProvider(read.Provider, issues);
+                    if (read.Provider is RabbitMqDataProvider { AcknowledgmentMode: "AfterDownstreamCommit" } && read.BatchSize == 0)
+                        issues.Add(new(read.Provider.Id, "RabbitMQ After downstream commit requires a nonzero Read batch size."));
+                    read.EffectiveCriteria.Validate(ProviderSchema(read.Provider), issues, step.Id, 0);
+                    if (read.MaxRecords is <= 0) issues.Add(new(step.Id, "Read record limit must be greater than zero."));
+                    if (read.BatchSize is < 0 or > 100000) issues.Add(new(step.Id, "Read batch size must be between 0 and 100000."));
+                    if (read.BatchSize == 0 && read.MaxBatchIntervalMilliseconds != 1000)
+                        issues.Add(new(step.Id, "Configure a nonzero batch size to enable timed batch commits."));
+                    if (read.MaxBatchIntervalMilliseconds is < 1 or > 3600000)
+                        issues.Add(new(step.Id, "Read maximum batch interval must be between 1 and 3600000 milliseconds."));
+                    if (read.BatchSize > 1024 && definition.Steps.OfType<WriteStep>().Any(write => write.Provider is ApiDataProvider))
+                        issues.Add(new(step.Id, "Read batch size cannot exceed 1024 when writing to an API."));
                     current = ProviderSchema(read.Provider);
                     if (current.Length == 0) issues.Add(new(read.Provider.Id, "Read provider needs a schema."));
                     break;
                 case WriteStep write:
                     if (index != definition.Steps.Length - 1) issues.Add(new(step.Id, "Write must be last and unique."));
-                    if (write.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider or ApiDataProvider or PostgresDataProvider))
+                    if (write.Provider is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider or ApiDataProvider or PostgresDataProvider or RabbitMqDataProvider))
                         issues.Add(new(write.Provider.Id, "Choose a supported write provider."));
                     if (write.Provider is ApiDataProvider apiWrite)
                         ValidateApiProvider(apiWrite, issues, output: true);
                     else if (write.Provider is PostgresDataProvider postgresWrite)
                         ValidatePostgresDestination(postgresWrite, current, issues);
+                    else if (write.Provider is RabbitMqDataProvider rabbitWrite)
+                    {
+                        ValidateRabbitMqProvider(rabbitWrite, issues, output: true);
+                        if (rabbitWrite.PublishUpdateEvents &&
+                            (index == 0 || definition.Steps[index - 1] is not GroupAggregateStep { Mode: AggregateMode.Running }))
+                            issues.Add(new(write.Provider.Id, "Publish update events requires a running Group aggregation directly before Write."));
+                    }
                     else if (string.IsNullOrWhiteSpace(ProviderPath(write.Provider))) issues.Add(new(write.Provider.Id, "Output path is required."));
                     if (write.Provider is CsvDataProvider csvWrite && !HasVariable(csvWrite.Delimiter) &&
                         (csvWrite.Delimiter.Length != 1 || csvWrite.Delimiter is "\r" or "\n" or "\""))
@@ -142,6 +212,32 @@ public static class PipelineValidation
                 {
                     if (aggregate.GroupBy is null || aggregate.Aggregations is not { Length: > 0 } || aggregate.MaxGroups is < 1 or > 50000)
                         issues.Add(new(step.Id, "Add aggregations and set the group limit between 1 and 50000."));
+                    if (!Enum.IsDefined(aggregate.Mode)) issues.Add(new(step.Id, "Choose Whole run or Running aggregation."));
+                    var readInput = definition.Steps.FirstOrDefault() as ReadStep;
+                    if (aggregate.Mode == AggregateMode.WholeRun)
+                    {
+                        if (readInput?.EffectiveCriteria.IsContinuous == true)
+                            issues.Add(new(step.Id, "Whole-run aggregation cannot finish on a manual-stop-only read; choose Running aggregation."));
+                        if (readInput?.Provider is RabbitMqDataProvider { AcknowledgmentMode: not "OnReceipt" })
+                            issues.Add(new(step.Id, "Whole-run aggregation on RabbitMQ requires On receipt acknowledgments."));
+                    }
+                    if (definition.Steps.FirstOrDefault() is ReadStep { Provider: RabbitMqDataProvider } rabbitRead)
+                    {
+                        if (rabbitRead.MaxRecords is null) issues.Add(new(step.Id, "RabbitMQ grouping requires a hard source record limit."));
+                        if (rabbitRead.EffectiveCriteria.IsContinuous) issues.Add(new(step.Id, "RabbitMQ grouping cannot use a manual-stop-only read."));
+                    }
+                    if (aggregate.Mode == AggregateMode.Running)
+                    {
+                        if (readInput is not { BatchSize: > 0 }) issues.Add(new(step.Id, "Running aggregation requires inherited Read batching."));
+                        if (index != definition.Steps.Length - 2)
+                            issues.Add(new(step.Id, "Running aggregation must feed Write directly."));
+                        if (definition.Steps[^1] is WriteStep { Provider: ApiDataProvider })
+                            issues.Add(new(step.Id, "Running aggregation does not support API output."));
+                        if (definition.Steps[^1] is WriteStep { Provider: RabbitMqDataProvider { PublishUpdateEvents: false } })
+                            issues.Add(new(step.Id, "RabbitMQ running aggregation requires Publish update events on the Write block."));
+                        if (definition.Steps[^1] is WriteStep { Provider: PostgresDataProvider { WriteMode: not "Upsert" } })
+                            issues.Add(new(step.Id, "PostgreSQL running aggregation requires Upsert output."));
+                    }
                     var groupNames = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var name in aggregate.GroupBy ?? [])
                     {
@@ -413,7 +509,45 @@ public static class PipelineValidation
                 if (!string.IsNullOrEmpty(postgres.Password) && !IsSecretReference(postgres.Password))
                     issues.Add(new(id, "PostgreSQL passwords must use a server-side ${secret.NAME} reference."));
                 break;
+            case RabbitMqDataProvider rabbit:
+                ValidateRabbitMqProvider(rabbit, issues, output: false);
+                break;
         }
+    }
+
+    private static void ValidateRabbitMqProvider(RabbitMqDataProvider rabbit, List<PipelineIssue> issues, bool output)
+    {
+        var id = rabbit.Id;
+        if (string.IsNullOrWhiteSpace(rabbit.Host) || string.IsNullOrWhiteSpace(rabbit.Username) ||
+            string.IsNullOrWhiteSpace(rabbit.VirtualHost))
+            issues.Add(new(id, "RabbitMQ needs a host, username and virtual host."));
+        if (!HasVariable(rabbit.Port) && (!int.TryParse(rabbit.Port, out var port) || port is < 1 or > 65535))
+            issues.Add(new(id, "RabbitMQ port must be between 1 and 65535."));
+        if (!string.IsNullOrEmpty(rabbit.Password) && !IsSecretReference(rabbit.Password))
+            issues.Add(new(id, "RabbitMQ passwords must use a server-side ${secret.NAME} reference."));
+        if (output)
+        {
+            if (string.IsNullOrWhiteSpace(rabbit.Exchange) || string.IsNullOrWhiteSpace(rabbit.RoutingKey))
+                issues.Add(new(id, "RabbitMQ output needs an exchange and routing key."));
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(rabbit.Queue))
+                issues.Add(new(id, "RabbitMQ input needs an existing queue."));
+            if (rabbit.IdleTimeoutMilliseconds is < 1 or > 3600000)
+                issues.Add(new(id, "RabbitMQ idle timeout must be between 1 and 3600000 milliseconds."));
+            if (rabbit.AcknowledgmentMode is not ("AfterDownstreamCommit" or "OnReceipt"))
+                issues.Add(new(id, "Choose After downstream commit or On receipt for RabbitMQ acknowledgments."));
+            if (rabbit.InvalidMessageBehavior is not ("Fail" or "WarnAndSkip"))
+                issues.Add(new(id, "Choose Fail or Warn and skip for invalid RabbitMQ messages."));
+            if (rabbit.Schema.Length is < 1 or > 200)
+                issues.Add(new(id, "RabbitMQ input needs 1 to 200 schema columns."));
+            if (rabbit.Exchange.Length > 255 || rabbit.RoutingKey.Length > 255 || rabbit.Queue.Length > 255 ||
+                rabbit.Host.Length > 255 || rabbit.VirtualHost.Length > 255)
+                issues.Add(new(id, "RabbitMQ host, virtual host, queue, exchange and routing key must be at most 255 characters."));
+        }
+        if (!output && rabbit.Schema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != rabbit.Schema.Length)
+            issues.Add(new(id, "RabbitMQ schema column names must be unique."));
     }
 
     private static void ValidateApiProvider(ApiDataProvider api, List<PipelineIssue> issues, bool output)
@@ -501,6 +635,7 @@ public static class PipelineValidation
         ParquetDataProvider { Schema: not null } parquet => parquet.Schema,
         ApiDataProvider api => api.Schema,
         PostgresDataProvider postgres => postgres.Schema,
+        RabbitMqDataProvider rabbit => rabbit.Schema,
         _ => []
     };
 

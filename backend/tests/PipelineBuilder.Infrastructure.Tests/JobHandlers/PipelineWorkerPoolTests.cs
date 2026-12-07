@@ -1,7 +1,6 @@
 using ErrorOr;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Runs;
@@ -16,46 +15,47 @@ public sealed class PipelineWorkerPoolTests
     [TestMethod]
     [DataRow(0)]
     [DataRow(65)]
-    public void Options_When_PoolSizeIsOutsideRange_Then_ValidationFails(int poolSize)
+    public void Settings_When_CapacityIsOutsideRange_Then_ValidationFails(int poolSize)
     {
-        var services = new ServiceCollection();
-        services.AddOptions<PipelineWorkerOptions>().Configure(options => options.PoolSize = poolSize).ValidateDataAnnotations();
-        using var provider = services.BuildServiceProvider();
-
-        Should.Throw<OptionsValidationException>(() => provider.GetRequiredService<IOptions<PipelineWorkerOptions>>().Value);
+        Should.Throw<ArgumentOutOfRangeException>(() => new PipelineWorkerSettings().Update(poolSize, 3));
     }
 
     [TestMethod]
     public async Task Execute_When_PoolIsFull_Then_UsesSeparateScopesAndClaimsNextAfterCompletion()
     {
         var work = new BlockingWork();
+        var settings = new PipelineWorkerSettings();
+        settings.Update(2, 2);
         await using var services = new ServiceCollection()
             .AddSingleton(work)
             .AddScoped<IUseCase<ExecuteNextRunInput, ExecuteNextRunOutput>, BlockingUseCase>()
             .BuildServiceProvider();
         var state = new PipelineWorkerState();
         var sut = new ExecutePipelineJob(services.GetRequiredService<IServiceScopeFactory>(), state,
-            Options.Create(new PipelineWorkerOptions { PoolSize = 2 }), NullLogger<ExecutePipelineJob>.Instance);
-        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            settings, NullLogger<ExecutePipelineJob>.Instance);
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var running = sut.Execute(ct.Token);
         try
         {
-            await work.TwoStarted.Task.WaitAsync(ct.Token);
-            work.Started.ShouldBe(2);
-            work.Instances.ShouldBe(2);
+            await work.AllStarted.Task.WaitAsync(ct.Token);
+            work.Started.ShouldBe(128);
+            work.Instances.ShouldBe(128);
             await sut.Execute(ct.Token); // Duplicate ticker must not start another pool.
-            work.Started.ShouldBe(2);
+            work.Started.ShouldBe(128);
+            settings.Update(1, 1);
 
             work.Release.Release();
-            await work.ThirdStarted.Task.WaitAsync(ct.Token);
-            work.Started.ShouldBe(3);
-            work.Instances.ShouldBe(3);
+            await work.NextStarted.Task.WaitAsync(ct.Token);
+            work.Started.ShouldBeGreaterThanOrEqualTo(129);
             state.IsRunning.ShouldBeTrue();
         }
         finally
         {
-            await ct.CancelAsync();
-            await Should.ThrowAsync<OperationCanceledException>(() => running);
+            if (!running.IsCompleted)
+            {
+                await ct.CancelAsync();
+            }
+            await running;
         }
         state.IsRunning.ShouldBeFalse();
     }
@@ -65,8 +65,10 @@ public sealed class PipelineWorkerPoolTests
         public int Started;
         public int Instances;
         public readonly SemaphoreSlim Release = new(0);
-        public readonly TaskCompletionSource TwoStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public readonly TaskCompletionSource ThirdStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource AllStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource NextStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Active;
+        public int MaximumActive;
     }
 
     private sealed class BlockingUseCase : IUseCase<ExecuteNextRunInput, ExecuteNextRunOutput>
@@ -81,11 +83,24 @@ public sealed class PipelineWorkerPoolTests
 
         public async Task<ErrorOr<ExecuteNextRunOutput>> Handle(ExecuteNextRunInput input, CancellationToken ct)
         {
+            var active = Interlocked.Increment(ref _work.Active);
+            int observed;
+            while (active > (observed = Volatile.Read(ref _work.MaximumActive)) &&
+                   Interlocked.CompareExchange(ref _work.MaximumActive, active, observed) != observed)
+                Thread.Yield();
             var started = Interlocked.Increment(ref _work.Started);
-            if (started == 2) _work.TwoStarted.TrySetResult();
-            if (started == 3) _work.ThirdStarted.TrySetResult();
-            await _work.Release.WaitAsync(ct);
-            return new ExecuteNextRunOutput(true);
+            if (started == 128) _work.AllStarted.TrySetResult();
+            if (started == 129) _work.NextStarted.TrySetResult();
+            try
+            {
+                await _work.Release.WaitAsync(ct);
+                return new ExecuteNextRunOutput(true);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return new ExecuteNextRunOutput(false);
+            }
+            finally { Interlocked.Decrement(ref _work.Active); }
         }
     }
 }

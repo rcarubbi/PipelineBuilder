@@ -1,10 +1,10 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.Net.Sockets;
 using TickerQ.Dashboard.DependencyInjection;
@@ -14,6 +14,7 @@ using Polly.Registry;
 using Polly.Retry;
 using PipelineBuilder.Infrastructure.Dashboard;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Files;
 using PipelineBuilder.Infrastructure.Health;
 using PipelineBuilder.Infrastructure.JobHandlers;
@@ -45,7 +46,6 @@ public static class DependencyInjection
                 .Handle<TimeoutException>()
         }));
         services.AddOptions<PipelineFileOptions>().BindConfiguration("Files").ValidateDataAnnotations().ValidateOnStart();
-        services.AddOptions<PipelineWorkerOptions>().BindConfiguration("PipelineWorker").ValidateDataAnnotations().ValidateOnStart();
         services.AddOptions<PipelineAlertOptions>().BindConfiguration("PipelineAlerts")
             .Validate(options => string.IsNullOrWhiteSpace(options.Recipients) ||
                 options.Recipients.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -56,10 +56,12 @@ public static class DependencyInjection
         services.AddSingleton<ServerPaths>();
         services.AddScoped<IPipelineFiles>(provider => new PipelineFiles(provider.GetRequiredService<ServerPaths>(),
             provider.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline("postgres-input"),
-            provider.GetRequiredService<PipelineApiClient>()));
+            provider.GetRequiredService<PipelineApiClient>(), provider.GetRequiredService<IManagedFileCatalog>()));
         services.AddScoped<IManagedFileCatalog, ManagedFileCatalog>();
         services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString("Pipelines")
             ?? throw new InvalidOperationException("Configure ConnectionStrings:Pipelines using user-secrets or environment variables.")));
+        services.AddSingleton<PipelineWorkerSettings>();
+        services.AddSingleton<IPipelineWorkerSettings>(provider => provider.GetRequiredService<PipelineWorkerSettings>());
         services.AddIdentityCore<PipelineUser>(options =>
         {
             options.User.RequireUniqueEmail = true;
@@ -76,6 +78,7 @@ public static class DependencyInjection
         services.AddScoped<IRunFailureAlerts, RunFailureAlertService>();
         services.AddScoped<IAuditLogService, AuditLogService>();
         services.AddScoped<IPipelineRepository, PipelineRepository>();
+        services.AddScoped<IWorkerSettingsPersistence, WorkerSettingsPersistence>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<IDesignerQueries, DesignerQueries>();
         services.AddScoped<IScheduleRepository, ScheduleRepository>();
@@ -86,6 +89,8 @@ public static class DependencyInjection
         services.AddHostedService<JobInitializer>();
         services.AddHostedService<EmailOutboxWorker>();
         services.AddHostedService<FileTriggerWorker>();
+        services.AddHostedService<RabbitMqTriggerWorker>();
+        services.AddSingleton<IRunStopSubscriptions, RabbitMqStopSubscriptions>();
         services.AddTickerQ(options =>
         {
             options.SetMaxConcurrency(1);

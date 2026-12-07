@@ -3,7 +3,7 @@ import { api } from '../pipeline/api';
 import type { Run } from '../pipeline/types';
 import { RunDetailsPage } from './RunDetailsPage';
 
-vi.mock('../pipeline/api', () => ({ api: { getRun: vi.fn(), cancel: vi.fn(), retryRun: vi.fn(), load: vi.fn() } }));
+vi.mock('../pipeline/api', () => ({ api: { getRun: vi.fn(), cancel: vi.fn(), stop: vi.fn(), retryRun: vi.fn(), load: vi.fn(), outputFiles: vi.fn() } }));
 
 const queued: Run = {
   id: 'run-1', pipelineId: 'pipeline-1', revision: 3, environment: 'test', status: 'Queued',
@@ -14,8 +14,24 @@ const queued: Run = {
 beforeEach(() => {
   vi.mocked(api.getRun).mockReset();
   vi.mocked(api.cancel).mockReset();
+  vi.mocked(api.stop).mockReset();
   vi.mocked(api.retryRun).mockReset();
   vi.mocked(api.load).mockReset();
+  vi.mocked(api.outputFiles).mockReset();
+  vi.mocked(api.outputFiles).mockResolvedValue([]);
+});
+
+it('lists committed parts for a failed run but not unfinished files', async () => {
+  vi.mocked(api.getRun).mockResolvedValue({ ...queued, status: 'Failed', error: 'Later batch failed.' });
+  vi.mocked(api.outputFiles).mockResolvedValue([
+    { runId: 'run-1', pipelineId: 'pipeline-1', pipelineName: 'Example', createdAt: '2026-11-20T10:00:00Z', fileName: 'result_1.csv', size: 12 },
+    { runId: 'run-2', pipelineId: 'pipeline-1', pipelineName: 'Example', createdAt: '2026-11-20T10:00:00Z', fileName: 'other_1.csv', size: 9 },
+  ]);
+
+  render(<RunDetailsPage runId="run-1" />);
+
+  expect(await screen.findByRole('link', { name: 'result_1.csv' })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'other_1.csv' })).not.toBeInTheDocument();
 });
 
 it('queues a retry and links to the new attempt', async () => {
@@ -72,4 +88,16 @@ it('requests cancellation and reflects the persisted terminal status', async () 
   await waitFor(() => expect(screen.getByText('Cancelled')).toBeInTheDocument());
   expect(api.cancel).toHaveBeenCalledWith('run-1');
   expect(screen.queryByRole('button', { name: 'Cancel execution' })).not.toBeInTheDocument();
+});
+
+it('requests graceful stop for a running execution', async () => {
+  vi.mocked(api.getRun).mockResolvedValueOnce({ ...queued, status: 'Running' })
+    .mockResolvedValueOnce({ ...queued, status: 'Running', stopState: 'Requested' });
+  vi.mocked(api.stop).mockResolvedValue({ stopRequested: true });
+  render(<RunDetailsPage runId="run-1" />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop execution' }));
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Stop requested' })).toBeDisabled());
+  expect(api.stop).toHaveBeenCalledWith('run-1');
 });

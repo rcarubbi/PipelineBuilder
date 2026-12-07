@@ -8,7 +8,7 @@ namespace PipelineBuilder.Application.UseCases.Runs;
 public sealed record TriggerScheduledRunsInput(Guid ScheduleId, DateTimeOffset FiredAt = default) : ITransactionalInput;
 public sealed record TriggerScheduledRunsOutput(int Queued, int Skipped, int Rejected);
 public sealed partial class TriggerScheduledRunsCommand(IScheduleQueries schedules, IScheduleRepository scheduleRepository,
-    IDesignerQueries queries, IPipelineRepository repository, ICronExpressions cron, IRunFailureAlerts failureAlerts,
+    IDesignerQueries queries, IPipelineRepository repository, RunAdmission admission, ICronExpressions cron, IRunFailureAlerts failureAlerts,
     ILogger<TriggerScheduledRunsCommand> logger)
     : IUseCase<TriggerScheduledRunsInput, TriggerScheduledRunsOutput>
 {
@@ -35,9 +35,7 @@ public sealed partial class TriggerScheduledRunsCommand(IScheduleQueries schedul
                 skipped++;
                 continue;
             }
-            var snapshot = RunSnapshotFactory.Create(pipeline, link.Environment, trigger);
-            if (!snapshot.IsError) snapshot = snapshot.Value with { TriggeredBy = "Scheduler" };
-            var run = snapshot.IsError ? snapshot.Errors : await repository.Enqueue(pipeline.Id, pipeline.Revision, snapshot.Value, ct);
+            var run = await admission.QueueScheduled(pipeline, link.Environment, schedule.Alias, ct);
             if (run.IsError && run.FirstError.Code == "Run.AlreadyActive")
             {
                 skipped++;

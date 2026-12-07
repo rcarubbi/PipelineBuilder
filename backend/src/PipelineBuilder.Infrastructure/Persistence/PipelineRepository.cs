@@ -46,17 +46,18 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
             : null;
         var lockKey = $"{pipelineId:D}|{snapshot.Environment}";
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
-        if (parentRunId is { } sourceRunId && snapshot.Trigger.StartsWith("Pipeline:", StringComparison.Ordinal) &&
+        var triggerKind = RunTriggers.KindOf(snapshot.Trigger);
+        if (triggerKind == RunTriggerKind.Completion && parentRunId is { } sourceRunId &&
             await db.Runs.AnyAsync(run => run.ParentRunId == sourceRunId && run.Environment == snapshot.Environment && run.Trigger == snapshot.Trigger, ct))
             return Error.Conflict("Run.DuplicateTrigger", "This source run already triggered the pipeline in the selected environment.");
-        if (snapshot.Trigger.StartsWith("File:", StringComparison.Ordinal) &&
+        if (triggerKind == RunTriggerKind.FileChange &&
             await db.Runs.AnyAsync(run => run.PipelineId == pipelineId && run.Environment == snapshot.Environment &&
                 run.Trigger == snapshot.Trigger, ct))
             return Error.Conflict("Run.DuplicateTrigger", "This file event already triggered the pipeline in the selected environment.");
-        if (snapshot.Trigger.StartsWith("Scheduled:", StringComparison.Ordinal) &&
-            await db.Runs.AnyAsync(r => r.PipelineId == pipelineId && r.Environment == snapshot.Environment &&
-            (r.Status == "Queued" || r.Status == "Running"), ct))
-            return Error.Conflict("Run.AlreadyActive", "This pipeline already has a queued or running execution in the selected environment.");
+        if (triggerKind == RunTriggerKind.MessageBroker &&
+            await db.Runs.AnyAsync(run => run.PipelineId == pipelineId && run.Environment == snapshot.Environment &&
+                run.Trigger == snapshot.Trigger, ct))
+            return Error.Conflict("Run.DuplicateTrigger", "This message already started the pipeline in the selected environment.");
         if (!await db.Pipelines.AnyAsync(p => p.Id == pipelineId && p.Revision == revision && !p.IsDeleted, ct))
             return Error.Conflict("Pipeline.Revision", "Pipeline changed before the run was queued.");
         var entity = new RunEntity
@@ -76,9 +77,10 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
         await using var transaction = db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({runId.ToString()}))", ct);
         var source = await db.Runs.AsNoTracking().SingleOrDefaultAsync(run => run.Id == runId, ct);
         if (source is null) return Error.NotFound("Run.NotFound", "Run not found.");
+        var lockKey = $"{source.PipelineId:D}|{source.Environment}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
         if (source.Status is not ("Failed" or "Interrupted"))
             return Error.Conflict("Run.NotRetryable", "Only failed or interrupted runs can be retried.");
         if (await db.Runs.AnyAsync(run => run.ParentRunId == source.Id && (run.Status == "Queued" || run.Status == "Running"), ct))
@@ -122,14 +124,57 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
         return entity.MapTo();
     }
 
-    public async Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct)
+    public async Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct, int regularCapacity = int.MaxValue, int longRunningCapacity = int.MaxValue)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var runs = await db.Runs.FromSqlRaw("SELECT * FROM \"Runs\" WHERE \"Status\" = 'Queued' ORDER BY \"CreatedAt\" LIMIT 1 FOR UPDATE SKIP LOCKED").ToArrayAsync(ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"pipeline-runner-pools"}))", ct);
+        var runs = await db.Runs.FromSqlInterpolated($$"""
+            SELECT candidate.*
+            FROM "Runs" AS candidate
+            WHERE candidate."Status" = 'Queued'
+              AND (
+                ({{longRunningCapacity}} > 0 AND candidate."Snapshot" #>> '{definition,steps,0,continuous}' = 'true' AND
+                  (SELECT COUNT(*) FROM "Runs" active WHERE active."Status" = 'Running' AND active."Snapshot" #>> '{definition,steps,0,continuous}' = 'true') < {{longRunningCapacity}})
+                OR
+                ({{regularCapacity}} > 0 AND COALESCE(candidate."Snapshot" #>> '{definition,steps,0,continuous}', 'false') <> 'true' AND
+                  (SELECT COUNT(*) FROM "Runs" active WHERE active."Status" = 'Running' AND COALESCE(active."Snapshot" #>> '{definition,steps,0,continuous}', 'false') <> 'true') < {{regularCapacity}})
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "Runs" AS earlier
+                  WHERE earlier."PipelineId" = candidate."PipelineId"
+                    AND earlier."Environment" = candidate."Environment"
+                    AND earlier."Status" IN ('Queued', 'Running')
+                    AND (earlier."CreatedAt", earlier."Id") < (candidate."CreatedAt", candidate."Id")
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "Runs" AS active
+                  WHERE active."PipelineId" = candidate."PipelineId"
+                    AND active."Environment" = candidate."Environment"
+                    AND active."Status" = 'Running'
+              )
+            ORDER BY candidate."CreatedAt", candidate."Id"
+            LIMIT 1
+            FOR UPDATE OF candidate SKIP LOCKED
+            """).ToArrayAsync(ct);
         var run = runs.FirstOrDefault();
         if (run is null) return null;
+        var lockKey = $"{run.PipelineId:D}|{run.Environment}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
+        var earlierOrActive = await db.Runs.AnyAsync(other =>
+            other.Id != run.Id && other.PipelineId == run.PipelineId && other.Environment == run.Environment &&
+            (other.Status == "Running" ||
+             (other.Status == "Queued" &&
+              (other.CreatedAt < run.CreatedAt || (other.CreatedAt == run.CreatedAt && other.Id.CompareTo(run.Id) < 0)))), ct);
+        if (earlierOrActive)
+        {
+            await transaction.RollbackAsync(ct);
+            return null;
+        }
         run.Status = "Running";
         run.StartedAt = DateTimeOffset.UtcNow;
+        run.StopState = "None";
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return new(run.Id, run.PipelineId, run.Revision, JsonSerializer.Deserialize<RunSnapshotRecord>(run.Snapshot, StoredJson.Options)!);
@@ -138,11 +183,27 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
     public async Task Complete(Guid id, string status, ExecutionResultRecord? result, string? error, string? blockId, CancellationToken ct)
     {
         var finishedAt = DateTimeOffset.UtcNow;
-        await db.Runs.Where(r => r.Id == id && r.Status == "Running").ExecuteUpdateAsync(set => set
-            .SetProperty(r => r.Status, status).SetProperty(r => r.FinishedAt, finishedAt)
-            .SetProperty(r => r.RowsRead, result == null ? 0 : result.RowsRead).SetProperty(r => r.RowsWritten, result == null ? 0 : result.RowsWritten)
-            .SetProperty(r => r.RowsRejected, result == null ? 0 : result.RowsRejected)
-            .SetProperty(r => r.Error, error).SetProperty(r => r.BlockId, blockId), ct);
+        if (status == "Stopped")
+            await db.Runs.Where(run => run.Id == id && run.Status == "Running" && run.StopState == "Requested")
+                .ExecuteUpdateAsync(set => set.SetProperty(run => run.Status, "Stopped")
+                    .SetProperty(run => run.StopState, "Completed").SetProperty(run => run.FinishedAt, finishedAt)
+                    .SetProperty(run => run.RowsRead, result?.RowsRead ?? 0).SetProperty(run => run.RowsWritten, result?.RowsWritten ?? 0)
+                    .SetProperty(run => run.RowsRejected, result?.RowsRejected ?? 0).SetProperty(run => run.Error, (string?)null)
+                    .SetProperty(run => run.BlockId, (string?)null), ct);
+        else if (status == "Failed")
+            await db.Runs.Where(run => run.Id == id && run.Status == "Running")
+                .ExecuteUpdateAsync(set => set.SetProperty(run => run.Status, "Failed")
+                    .SetProperty(run => run.StopState, "Completed").SetProperty(run => run.FinishedAt, finishedAt)
+                    .SetProperty(run => run.RowsRead, result?.RowsRead ?? 0).SetProperty(run => run.RowsWritten, result?.RowsWritten ?? 0)
+                    .SetProperty(run => run.RowsRejected, result?.RowsRejected ?? 0).SetProperty(run => run.Error, error)
+                    .SetProperty(run => run.BlockId, blockId), ct);
+        else
+            await db.Runs.Where(r => r.Id == id && r.Status == "Running").ExecuteUpdateAsync(set => set
+                .SetProperty(r => r.Status, status).SetProperty(r => r.FinishedAt, finishedAt)
+                .SetProperty(r => r.StopState, "Completed")
+                .SetProperty(r => r.RowsRead, result == null ? 0 : result.RowsRead).SetProperty(r => r.RowsWritten, result == null ? 0 : result.RowsWritten)
+                .SetProperty(r => r.RowsRejected, result == null ? 0 : result.RowsRejected)
+                .SetProperty(r => r.Error, error).SetProperty(r => r.BlockId, blockId), ct);
         var pendingSteps = db.RunSteps.Where(step => step.RunId == id && step.Status == "Running");
         if (status == "Failed" && blockId is not null)
         {
@@ -151,12 +212,7 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
                 .SetProperty(step => step.FinishedAt, finishedAt)
                 .SetProperty(step => step.Error, error), ct);
         }
-        var remainingStatus = status switch
-        {
-            "Succeeded" => "Succeeded",
-            "Cancelled" => "Cancelled",
-            _ => "Stopped"
-        };
+        var remainingStatus = status;
         await pendingSteps.ExecuteUpdateAsync(set => set
             .SetProperty(step => step.Status, remainingStatus)
             .SetProperty(step => step.FinishedAt, finishedAt), ct);
@@ -186,12 +242,30 @@ public sealed class PipelineRepository(PipelineDbContext db) : IPipelineReposito
 
     public Task<bool> IsCancellationRequested(Guid id, CancellationToken ct) => db.Runs.AsNoTracking().AnyAsync(r => r.Id == id && r.CancellationRequested, ct);
 
+    public Task<bool> IsStopRequested(Guid id, CancellationToken ct) =>
+        db.Runs.AsNoTracking().AnyAsync(run => run.Id == id && run.StopState == "Requested", ct);
+
+    public async Task LockRun(Guid id, CancellationToken ct) =>
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Runs\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+
+    public async Task<(string Status, string StopState)?> GetRunState(Guid id, CancellationToken ct)
+    {
+        var row = await db.Runs.AsNoTracking().Where(run => run.Id == id)
+            .Select(run => new { run.Status, run.StopState }).SingleOrDefaultAsync(ct);
+        return row is null ? null : (row.Status, row.StopState);
+    }
+
     public async Task<bool> Cancel(Guid id, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
         return await db.Runs.Where(r => r.Id == id && (r.Status == "Queued" || r.Status == "Running")).ExecuteUpdateAsync(set => set
             .SetProperty(r => r.CancellationRequested, true)
             .SetProperty(r => r.FinishedAt, r => r.Status == "Queued" ? now : r.FinishedAt)
-            .SetProperty(r => r.Status, r => r.Status == "Queued" ? "Cancelled" : r.Status), ct) > 0;
+            .SetProperty(r => r.Status, r => r.Status == "Queued" ? "Cancelled" : r.Status)
+            .SetProperty(r => r.StopState, r => r.Status == "Queued" ? "Completed" : r.StopState), ct) > 0;
     }
+
+    public async Task<bool> Stop(Guid id, CancellationToken ct) =>
+        await db.Runs.Where(run => run.Id == id && run.Status == "Running" && run.StopState == "None")
+            .ExecuteUpdateAsync(set => set.SetProperty(run => run.StopState, "Requested"), ct) > 0;
 }

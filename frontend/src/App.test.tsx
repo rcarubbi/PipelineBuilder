@@ -2,20 +2,29 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import * as Blockly from 'blockly/core';
 import { App } from './App';
+import { Router } from './Router';
 import { api } from './pipeline/api';
 import { compileWorkspace, definitionToWorkspace, seedWorkspace } from './blockly/workspace';
 import { pipelineTemplates } from './pipeline/templates';
+import { parseImport } from './pipeline/exchange';
 import type { Definition, Run, SavedPipeline } from './pipeline/types';
 
-vi.mock('./pipeline/api', () => ({ api: { load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn() } }));
+vi.mock('./pipeline/api', () => ({ api: {
+  load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn(),
+  session: vi.fn(), pipelines: vi.fn(), schedules: vi.fn(), discover: vi.fn(), inputFiles: vi.fn(),
+} }));
 vi.mock('./blockly/BlockEditor', async () => {
   const { forwardRef, useEffect, useImperativeHandle, useState } = await import('react');
   const Blockly = await import('blockly/core');
-  const { seedWorkspace } = await import('./blockly/workspace');
-  return { BlockEditor: forwardRef(function TestEditor({ initialWorkspace, onReady }: { initialWorkspace?: Record<string, unknown>; onReady: () => void }, ref) {
+  const { seedWorkspace, setTriggerEnvironmentOptions } = await import('./blockly/workspace');
+  return { BlockEditor: forwardRef(function TestEditor({ initialWorkspace, onReady, onSelect, environments }: {
+    initialWorkspace?: Record<string, unknown>; onReady: () => void; onSelect: (id: string) => void;
+    environments: string[];
+  }, ref) {
     const [workspace] = useState(() => new Blockly.Workspace());
     useImperativeHandle(ref, () => ({ workspace: () => workspace }));
     useEffect(() => {
+      setTriggerEnvironmentOptions(workspace, environments);
       if (initialWorkspace) Blockly.serialization.workspaces.load(initialWorkspace, workspace);
       else seedWorkspace(workspace);
       onReady();
@@ -24,7 +33,10 @@ vi.mock('./blockly/BlockEditor', async () => {
     return <div aria-label="Test block editor" data-environments={JSON.stringify(Object.fromEntries(
      workspace.getTopBlocks(false).filter(block => block.type === 'define_environment').map(block => [
        `${block.getFieldValue('ENVIRONMENT')}.${block.getFieldValue('NAME')}`, block.getFieldValue('VALUE'),
-     ])))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}/>;
+      ])))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}
+      data-initial-workspace={JSON.stringify(initialWorkspace)}>
+        {workspace.getBlockById('discover-source') && <button onClick={() => onSelect('discover-source')}>Select HTTP provider</button>}
+      </div>;
   }) };
 });
 
@@ -42,6 +54,13 @@ beforeEach(() => {
   vi.mocked(api.run).mockReset();
   vi.mocked(api.getRun).mockReset();
   vi.mocked(api.validateEnvironment).mockReset().mockResolvedValue({ valid: true });
+  vi.mocked(api.session).mockReset().mockResolvedValue({ authenticated: true, email: 'operator@example.test', roles: ['pipeline.admin'] });
+  vi.mocked(api.pipelines).mockReset().mockResolvedValue({ pipelines: [{
+    id: saved.id, revision: saved.revision, name: saved.document.name, environments: ['test'],
+  }], page: 1, totalCount: 1, hasMore: false });
+  vi.mocked(api.schedules).mockReset().mockResolvedValue({ schedules: [] });
+  vi.mocked(api.inputFiles).mockReset().mockResolvedValue([]);
+  vi.mocked(api.discover).mockReset();
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -208,6 +227,136 @@ it('protects unsaved edits and allows navigation after saving', async () => {
   expect(fireEvent.click(screen.getByRole('link', { name: 'Back to pipelines' }))).toBe(true);
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
+});
+
+it.each([
+  { direction: 'Back', delta: -1, destination: '/pipelines' },
+  { direction: 'Forward', delta: 1, destination: '/pipelines?forward=1' },
+])('keeps the edited designer on $direction until the user discards changes', async ({ delta, destination }) => {
+  history.replaceState(null, '', '/pipelines');
+  const user = userEvent.setup();
+  render(<Router />);
+  const open = await screen.findByRole('link', { name: 'Open Saved export in designer' });
+  const loadsBeforeOpening = vi.mocked(api.load).mock.calls.length;
+  await user.click(open);
+  await screen.findByText('Revision 4 · saved');
+  expect(api.load).toHaveBeenCalledTimes(loadsBeforeOpening + 1);
+  if (delta === 1) {
+    // Seed a later same-document route, then return to the clean designer before editing.
+    history.pushState({ pipelineHistoryPosition: history.state.pipelineHistoryPosition + 1 }, '', destination);
+    await new Promise<void>(resolve => {
+      window.addEventListener('popstate', () => resolve(), { once: true });
+      history.back();
+    });
+    await screen.findByText('Revision 4 · saved');
+  }
+  const name = screen.getByLabelText('Pipeline name');
+  const canvas = screen.getByLabelText('Test block editor');
+  await user.type(name, ' changed');
+
+  history.go(delta);
+  const dialog = await screen.findByRole('dialog', { name: 'Leave designer?' });
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(location.pathname + location.search).toBe('/designer?pipeline=pipeline-1');
+  expect(name).toHaveValue('Saved export changed');
+  expect(screen.getByLabelText('Test block editor')).toBe(canvas);
+
+  history.go(delta);
+  const discard = await screen.findByRole('button', { name: 'Leave without saving' });
+  await user.click(discard);
+  await screen.findByRole('link', { name: 'Open Saved export in designer' });
+  expect(location.pathname + location.search).toBe(destination);
+  expect(screen.queryByLabelText('Pipeline name')).not.toBeInTheDocument();
+
+  history.go(-delta);
+  await screen.findByText('Revision 4 · saved');
+  expect(screen.getByLabelText('Pipeline name')).toHaveValue('Saved export');
+  history.go(delta);
+  await screen.findByRole('link', { name: 'Open Saved export in designer' });
+  expect(screen.queryByRole('dialog', { name: 'Leave designer?' })).not.toBeInTheDocument();
+});
+
+it('keeps newer edits unsaved when an earlier save finishes', async () => {
+  let finishSave!: (value: SavedPipeline) => void;
+  vi.mocked(api.save).mockReturnValueOnce(new Promise(resolve => { finishSave = resolve; }));
+  const user = userEvent.setup();
+  render(<App pipelineId={saved.id} />);
+  await screen.findByText('Revision 4 · saved');
+  const name = screen.getByLabelText('Pipeline name');
+  await user.type(name, ' submitted');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await user.type(name, ' newer');
+  finishSave({ ...saved, revision: 5 });
+
+  await screen.findByText('Revision 5 · unsaved changes');
+  expect(name).toHaveValue('Saved export submitted newer');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  expect(api.save).toHaveBeenLastCalledWith(saved.id, 5, expect.objectContaining({ name: 'Saved export submitted newer' }));
+});
+
+it('samples edited HTTP settings before compiling the discovered provider', async () => {
+  const workspace = new Blockly.Workspace();
+  seedWorkspace(workspace);
+  const original = workspace.getBlockById('csv-provider')!;
+  const read = original.getParent()!;
+  original.dispose();
+  const provider = workspace.newBlock('provider_api', 'discover-source');
+  provider.data = JSON.stringify({ api: {
+    method: 'GET', methodVariable: '${env.METHOD}',
+    format: 'json', formatVariable: '${env.FORMAT}',
+    authentication: 'none', authenticationVariable: '${env.AUTH}',
+  } });
+  read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+  const source = { ...saved, document: { ...saved.document, workspace: Blockly.serialization.workspaces.save(workspace) } };
+  workspace.dispose();
+  const schema = [{ name: 'customer', type: 'string' as const, nullable: false }];
+  vi.mocked(api.discover).mockResolvedValue({ schema, sampleLimit: 100, dataPaths: ['payload.items'] });
+  const user = userEvent.setup();
+  render(<App pipelineId={source.id} initialPipeline={source} />);
+
+  await user.click(await screen.findByRole('button', { name: 'Select HTTP provider' }));
+  await user.type(await screen.findByLabelText('URL'), 'https://example.test/customers');
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: 'Fetch sample and discover schema' }));
+
+  expect(api.discover).toHaveBeenCalledWith('', ',', true, 'api', undefined, expect.objectContaining({
+    url: 'https://example.test/customers', method: 'GET', format: 'json', authentication: 'none', schema: [],
+  }));
+  await screen.findByText('Sampled API response. Review and save the proposed schema.');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  const { steps } = vi.mocked(api.save).mock.calls[0][2].definition;
+  expect(steps[0]).toMatchObject({ type: 'read', provider: {
+    providerType: 'api', url: 'https://example.test/customers', dataPath: 'payload.items', schema,
+    method: '${env.METHOD}', format: '${env.FORMAT}', authentication: '${env.AUTH}',
+  } });
+  expect(steps.at(-1)).toMatchObject({ type: 'write', provider: { providerType: 'parquet' } });
+});
+
+it('restores and resaves an imported pipeline document with its environments and triggers', async () => {
+  const workspace = structuredClone(saved.document.workspace) as { blocks: { blocks: Record<string, unknown>[] } };
+  Object.assign(workspace.blocks.blocks[0], { x: 193, y: 267 });
+  const triggers = [{ id: 'watch-file', type: 'file' as const, change: 'updated' as const, path: 'incoming/customers.csv', environments: ['test'] }];
+  const imported = await parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: {
+    ...saved.document, workspace, triggers,
+  } }), 'customers.json');
+  const user = userEvent.setup();
+  render(<App pipelineId={saved.id} initialPipeline={{ ...saved, document: imported }} />);
+
+  const canvas = await screen.findByLabelText('Test block editor');
+  const restored = JSON.parse(canvas.dataset.initialWorkspace!);
+  expect(restored.blocks.blocks).toContainEqual(expect.objectContaining({ id: 'csv', x: 193, y: 267 }));
+  await screen.findByText('Revision 4 · saved');
+  await user.clear(screen.getByLabelText('Pipeline name'));
+  await user.type(screen.getByLabelText('Pipeline name'), 'Resaved document');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+
+  expect(api.save).toHaveBeenCalledOnce();
+  const submitted = vi.mocked(api.save).mock.calls[0][2];
+  expect(submitted).toMatchObject({ name: 'Resaved document', environments: imported.environments, triggers });
+  const roundTrip = await parseImport(JSON.stringify({
+    format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: submitted,
+  }), 'resaved.json');
+  expect(roundTrip.definition).toEqual(imported.definition);
 });
 
 it('automatically opens the saved workspace and uses its revision when saving', async () => {

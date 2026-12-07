@@ -10,6 +10,11 @@ export interface JoinColumn { source: string; target: Column }
 export type AggregateOperation = 'Count' | 'Sum' | 'Min' | 'Max';
 export interface Aggregation { operation: AggregateOperation; source?: string; target: Column }
 export type ComparisonOperator = 'equal' | 'notEqual' | 'greater' | 'greaterOrEqual' | 'less' | 'lessOrEqual';
+export type ReadCriterion =
+  | { kind: 'row'; predicate: Predicate }
+  | { kind: 'endOfInput' }
+  | { kind: 'manualStop' }
+  | { kind: 'logical'; operator: 'and' | 'or' | 'not'; children: ReadCriterion[] };
 export type Predicate =
   | { kind: 'compare'; column: string; operator: ComparisonOperator; value: string; columnExpression?: TextExpression; valueExpression?: TextExpression; operatorVariable?: string }
   | { kind: 'null'; column: string; isNull: boolean; isNullVariable?: string }
@@ -24,9 +29,10 @@ export type DataProvider =
   | { providerType: 'excel'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[]; sheet: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { providerType: 'parquet'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[] }
   | { providerType: 'api'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string>; batchSize?: number }
-  | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[]; writeMode?: 'Insert' | 'Upsert'; destination?: 'Direct' | 'Staging'; targetSchema?: string; targetTable?: string; conflictColumns?: string[] };
+  | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[]; writeMode?: 'Insert' | 'Upsert'; destination?: 'Direct' | 'Staging'; targetSchema?: string; targetTable?: string; conflictColumns?: string[] }
+  | { providerType: 'rabbitmq'; id: string; host: string; port: string; username: string; password: string; virtualHost: string; queue: string; exchange: string; routingKey: string; schema: Column[]; idleTimeoutMilliseconds?: number; acknowledgmentMode?: 'AfterDownstreamCommit' | 'OnReceipt'; invalidMessageBehavior?: 'Fail' | 'WarnAndSkip'; sslEnabled?: boolean; publishUpdateEvents?: boolean };
 export type Step =
-  | { type: 'read'; id: string; provider: DataProvider }
+  | { type: 'read'; id: string; provider: DataProvider; criteria?: ReadCriterion; maxRecords?: number; batchSize?: number; maxBatchIntervalMilliseconds?: number }
   | { type: 'write'; id: string; provider: DataProvider }
   | { type: 'csv'; id: string; path: string; pathExpression?: TextExpression; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string; schema: Column[] }
   | { type: 'parquetInput'; id: string; path: string; pathExpression?: TextExpression; schema: Column[] }
@@ -36,7 +42,7 @@ export type Step =
   | { type: 'map'; id: string; mappings: Mapping[] }
   | { type: 'filter'; id: string; criteria: Predicate }
   | { type: 'validateRows'; id: string; rules: { name: string; criteria: Predicate }[]; onInvalid: 'Fail' | 'Skip' }
-  | { type: 'groupAggregate'; id: string; groupBy: string[]; aggregations: Aggregation[]; maxGroups: number }
+  | { type: 'groupAggregate'; id: string; groupBy: string[]; aggregations: Aggregation[]; maxGroups: number; mode?: 'wholeRun' | 'running' }
   | { type: 'lookup'; id: string; provider?: DataProvider; path?: string; pathExpression?: TextExpression; schema?: Column[]; key: string; lookupKey: string; columns: Mapping[]; onMissing: 'Fail' | 'Keep' | 'Skip'; delimiter?: string }
   | { type: 'join'; id: string; provider?: DataProvider; path?: string; pathExpression?: TextExpression; format?: 'csv' | 'parquet'; rightSchema?: Column[]; keys: JoinKey[]; columns: JoinColumn[]; joinType: 'Inner' | 'Left'; delimiter?: string; hasHeader?: boolean }
   | { type: 'parquet'; id: string; path: string; pathExpression?: TextExpression }
@@ -57,7 +63,9 @@ export interface PipelineDocument {
 export type PipelineTrigger =
   | { id: string; type: 'schedule'; schedule: string; environments: string[] }
   | { id: string; type: 'file'; path: string; change: 'added' | 'updated'; environments: string[] }
-  | { id: string; type: 'pipeline'; sourcePipelineId: string; sourceEnvironment: string; result: 'Success' | 'Error'; environments: string[] };
+  | { id: string; type: 'pipeline'; sourcePipelineId: string; sourceEnvironment: string; result: 'Success' | 'Error'; environments: string[] }
+  | { id: string; type: 'rabbitmqStart'; provider: DataProvider; environments: string[] }
+  | { id: string; type: 'rabbitmqStop'; provider: DataProvider; environments: string[] };
 export interface SavedPipeline { id: string; revision: number; document: PipelineDocument }
 export interface PipelineSummary {
   id: string; name: string; revision: number; environments: string[];
@@ -73,10 +81,11 @@ export interface StepExecutionLog {
 }
 export interface Run {
   id: string; pipelineId: string; pipelineName?: string | null; revision: number; environment: string;
-  status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Interrupted';
+  status: 'Queued' | 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Stopped' | 'Interrupted';
   rowsRead: number; rowsWritten: number; rowsRejected?: number; error: string | null; blockId: string | null;
   createdAt: string; startedAt: string | null; finishedAt: string | null; trigger: string; triggeredBy?: string | null;
   stepLogs?: StepExecutionLog[]; parentRunId?: string | null;
+  stopState?: 'None' | 'Requested' | 'Completed';
 }
 export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
 export interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }

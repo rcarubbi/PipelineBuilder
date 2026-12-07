@@ -1,9 +1,12 @@
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
-import { columnTypes, type Column, type DataProvider, type Definition, type DefinitionV2, type Mapping, type Predicate, type V2Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
+import { type Column, type DataProvider, type Definition, type DefinitionV2, type Mapping, type Predicate, type ReadCriterion, type V2Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
 import { upgradeDefinition } from '../pipeline/upgrade';
+import { getBlockData, validColumn } from './blockData';
+import { compileDataProvider, serializeProvider } from './providerAuthoring';
 export { upgradeDefinition } from '../pipeline/upgrade';
+export { getBlockData } from './blockData';
 
 // Blockly's locale types include a synthetic default export; the ESM locale contains named strings.
 Blockly.setLocale(Object.fromEntries(Object.entries(En).filter((entry): entry is [string, string] => typeof entry[1] === 'string')));
@@ -62,7 +65,21 @@ Blockly.common.defineBlocksWithJsonArray([
     { type: 'field_dropdown', name: 'RESULT', options: [['Success', 'Success'], ['Error', 'Error']] },
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], extensions: ['trigger_pipeline_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a source pipeline, source environment, and target environment.' },
-  { type: 'pipeline_read', message0: 'Read %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], nextStatement: 'Pipeline', colour: 165, tooltip: 'Read rows from a connected data provider.' },
+  { type: 'trigger_rabbitmqStart', message0: 'When RabbitMQ Start message arrives in environment %1', args0: [
+    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
+  ], message1: 'using %1', args1: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
+    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Listen on this environment’s control queue (the provider queue) and start one run per message ID.' },
+  { type: 'trigger_rabbitmqStop', message0: 'When RabbitMQ Stop message arrives in environment %1', args0: [
+    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
+  ], message1: 'using %1', args1: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
+    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Bind the provider exchange and routing key while a run is active; a Stop message drains that run.' },
+  { type: 'pipeline_read', message0: 'Read %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
+    message1: 'until %1', args1: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }],
+    nextStatement: 'Pipeline', colour: 165, tooltip: 'Read rows until the connected criterion is met; the stopping row is not emitted.' },
+  { type: 'criteria_end_of_input', message0: 'end of input', output: 'Boolean', colour: 285,
+    tooltip: 'Stop when the source has no more records; RabbitMQ ends after its idle timeout.' },
+  { type: 'criteria_manual_stop', message0: 'manual stop', output: 'Boolean', colour: 285,
+    tooltip: 'Keep reading through idle periods until an operator stops the run. Valid only for messaging providers.' },
   { type: 'pipeline_write', message0: 'Write %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', colour: 20, tooltip: 'Write rows to a connected data provider.' },
   { type: 'provider_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'DELIMITER', text: ',' },
@@ -75,6 +92,7 @@ Blockly.common.defineBlocksWithJsonArray([
   { type: 'provider_parquet', message0: 'Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], output: 'DataProvider', colour: 165, tooltip: 'Parquet data provider.' },
   { type: 'provider_api', message0: 'API', output: 'DataProvider', colour: 165, tooltip: 'HTTP API data provider.' },
   { type: 'provider_postgres', message0: 'PostgreSQL', output: 'DataProvider', colour: 165, tooltip: 'PostgreSQL data provider.' },
+  { type: 'provider_rabbitmq', message0: 'RabbitMQ', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using RabbitMQ.' },
   { type: 'pipeline_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
     { type: 'input_value', name: 'PATH', check: 'String' },
     { type: 'field_input', name: 'DELIMITER', text: ',' },
@@ -132,10 +150,10 @@ Blockly.common.defineBlocksWithJsonArray([
 
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
-    { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Data providers', colour: '165', contents: ['provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Data providers', colour: '165', contents: ['provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres', 'provider_rabbitmq'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null', 'criteria_end_of_input', 'criteria_manual_stop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
   ],
@@ -165,25 +183,11 @@ export function setTriggerBlockOptions(
 export function setTriggerEnvironmentOptions(workspace: Blockly.Workspace, environments: string[]): void {
   environmentNames = [...new Set(environments)];
   for (const block of workspace.getAllBlocks(false)) {
-    if (['trigger_schedule', 'trigger_file', 'trigger_pipeline'].includes(block.type)) {
+    if (['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'].includes(block.type)) {
       const field = block.getField('ENVIRONMENT') as Blockly.FieldDropdown;
       if (field) applyOptions(field, targetEnvironmentMenu());
     }
   }
-}
-
-export function getBlockData(block: Blockly.Block): {
-  schema?: Column[]; mappings?: Mapping[]; api?: Record<string, unknown>; postgres?: Record<string, unknown>;
-  hasHeaderVariable?: string; predicate?: Record<string, unknown>; ruleName?: string; onInvalid?: string;
-  groupBy?: string[]; aggregations?: Aggregation[]; maxGroups?: number; columns?: Mapping[];
-  key?: string; lookupKey?: string; onMissing?: 'Fail' | 'Keep' | 'Skip'; delimiter?: string;
-  rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
-  joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
-  managedInputPath?: string; managedInputName?: string; managedInputId?: string;
-} {
-  const data = block.data ? JSON.parse(block.data) : {};
-  if (!data || typeof data !== 'object') throw new Error('Invalid block configuration.');
-  return data;
 }
 
 export function schemaBefore(block: Blockly.Block): Column[] {
@@ -212,15 +216,11 @@ export function schemaBefore(block: Blockly.Block): Column[] {
   return schema;
 }
 
-function validColumn(column: Column): boolean {
-  return column != null && typeof column.name === 'string' && columnTypes.includes(column.type) && typeof column.nullable === 'boolean';
-}
-
 export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
   const roots = workspace.getTopBlocks(false);
   const inputTypes = ['pipeline_read'];
   const pipelines = roots.filter(block => inputTypes.includes(block.type));
-  const triggerTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline'];
+  const triggerTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'];
   if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
   for (const root of roots.filter(block => block.type === 'variables_set'))
     for (let block: Blockly.Block | null = root; block; block = block.getNextBlock())
@@ -233,15 +233,22 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
       case 'pipeline_read': {
         const providerBlock = block.getInputTargetBlock('PROVIDER');
         if (!providerBlock) throw new Error('Connect a data provider to Read.');
-        steps.push({ type: 'read', id: block.id, provider: compileProvider(providerBlock, 'read') });
+        const data = getBlockData(block);
+        steps.push({
+          type: 'read', id: block.id, provider: compileProvider(providerBlock, 'read'),
+          criteria: compileCriteria(block.getInputTargetBlock('CRITERIA'), 0),
+          ...(Number(data.maxRecords) > 0 ? { maxRecords: Number(data.maxRecords) } : {}),
+          ...(Number(data.batchSize) > 0 ? { batchSize: Number(data.batchSize) } : {}),
+          ...(Number(data.maxBatchIntervalMilliseconds) > 0 && Number(data.maxBatchIntervalMilliseconds) !== 1000
+            ? { maxBatchIntervalMilliseconds: Number(data.maxBatchIntervalMilliseconds) } : {}),
+        });
         break;
       }
       case 'pipeline_write': {
         const providerBlock = block.getInputTargetBlock('PROVIDER');
         if (!providerBlock) throw new Error('Connect a destination provider to Write.');
-        if (getBlockData(providerBlock).managedInputPath) throw new Error('Clear the uploaded input selection before using this provider as a destination.');
         const provider = compileProvider(providerBlock, 'write');
-        if (!['csv', 'excel', 'parquet', 'api', 'postgres'].includes(provider.providerType)) throw new Error('Write supports CSV, Excel, Parquet, API, or PostgreSQL providers.');
+        if (!['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq'].includes(provider.providerType)) throw new Error('Write supports CSV, Excel, Parquet, API, PostgreSQL, or RabbitMQ providers.');
         steps.push({ type: 'write', id: block.id, provider });
         break;
       }
@@ -265,7 +272,8 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
         if (!Array.isArray(groupBy) || !Array.isArray(aggregations) || !aggregations.length ||
             !aggregations.every((item: Aggregation) => item && ['Count', 'Sum', 'Min', 'Max'].includes(item.operation) && validColumn(item.target)))
           throw new Error('Configure at least one valid aggregation.');
-        steps.push({ type: 'groupAggregate', id: block.id, groupBy, aggregations, maxGroups: Number(data.maxGroups ?? 10000) });
+        steps.push({ type: 'groupAggregate', id: block.id, groupBy, aggregations, maxGroups: Number(data.maxGroups ?? 10000),
+          ...(data.aggregateMode === 'running' ? { mode: 'running' as const } : {}) });
         break;
       }
       case 'pipeline_lookup': {
@@ -306,7 +314,42 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
   }
   const variables = compileVariables(workspace);
   if (steps.length > 100 || steps.at(-1)?.type !== 'write') throw new Error('Finish the chain with an output (maximum 100 steps).');
+  validateRunningAggregation(steps);
   return { formatVersion: 2, steps, variables };
+}
+
+function validateRunningAggregation(steps: V2Step[]) {
+  const read = steps[0];
+  const write = steps.at(-1);
+  const has = (candidate: ReadCriterion | undefined, kind: ReadCriterion['kind']): boolean =>
+    candidate !== undefined && (candidate.kind === kind ||
+      (candidate.kind === 'logical' && candidate.children.some(child => has(child, kind))));
+  const continuous = (criterion: ReadCriterion | undefined): boolean => has(criterion, 'manualStop') && !has(criterion, 'endOfInput');
+  if (read.type === 'read' && has(read.criteria, 'manualStop') && read.provider.providerType !== 'rabbitmq')
+    throw new Error('Manual stop is valid only for messaging providers such as RabbitMQ.');
+  const readIsContinuous = read.type === 'read' && continuous(read.criteria);
+  if (steps.some(step => step.type === 'groupAggregate') && read.type === 'read' && read.provider.providerType === 'rabbitmq') {
+    if (!read.maxRecords) throw new Error('RabbitMQ grouping requires a hard source record limit.');
+    if (readIsContinuous) throw new Error('RabbitMQ grouping cannot use a manual-stop-only read.');
+  }
+  for (const [index, step] of steps.entries()) {
+    if (step.type !== 'groupAggregate') continue;
+    if (step.mode !== 'running') {
+      if (readIsContinuous)
+        throw new Error('Whole-run aggregation cannot finish on a manual-stop-only read; choose Running aggregation.');
+      if (read.type === 'read' && read.provider.providerType === 'rabbitmq' && read.provider.acknowledgmentMode !== 'OnReceipt')
+        throw new Error('Whole-run aggregation on RabbitMQ requires On receipt acknowledgments.');
+      continue;
+    }
+    if (read.type !== 'read' || !read.batchSize) throw new Error('Running aggregation requires Read batching.');
+    if (index !== steps.length - 2 || write?.type !== 'write') throw new Error('Running aggregation must feed Write directly.');
+    const provider = write.provider;
+    if (provider.providerType === 'api') throw new Error('Running aggregation does not support API output.');
+    if (provider.providerType === 'rabbitmq' && !provider.publishUpdateEvents)
+      throw new Error('Enable Publish update events for RabbitMQ running aggregation.');
+    if (provider.providerType === 'postgres' && provider.writeMode !== 'Upsert')
+      throw new Error('PostgreSQL running aggregation requires Upsert output.');
+  }
 }
 
 export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[] {
@@ -332,6 +375,20 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
         const sourceEnvironment = (block.getFieldValue('SOURCE_ENVIRONMENT') as string).trim();
         if (!sourcePipelineId || !sourceEnvironment) throw new Error('Select a source pipeline and environment for every completion trigger.');
         return [{ id: block.id, type: 'pipeline', sourcePipelineId, sourceEnvironment, result: block.getFieldValue('RESULT') as 'Success' | 'Error', environments: targetEnvironment(block) }];
+      }
+      if (block.type === 'trigger_rabbitmqStart' || block.type === 'trigger_rabbitmqStop') {
+        const providerBlock = block.getInputTargetBlock('PROVIDER');
+        if (!providerBlock || providerBlock.type !== 'provider_rabbitmq')
+          throw new Error('Connect a RabbitMQ provider to every RabbitMQ trigger.');
+        const provider = compileProvider(providerBlock, block.type === 'trigger_rabbitmqStop' ? 'write' : 'read');
+        if (provider.providerType !== 'rabbitmq') throw new Error('RabbitMQ triggers require a RabbitMQ provider.');
+        if (block.type === 'trigger_rabbitmqStart' && !provider.queue)
+          throw new Error('Set the control queue on the RabbitMQ provider for every Start trigger.');
+        if (block.type === 'trigger_rabbitmqStop' && (!provider.exchange || !provider.routingKey))
+          throw new Error('Set the exchange and routing key on the RabbitMQ provider for every Stop trigger.');
+        return [block.type === 'trigger_rabbitmqStart'
+          ? { id: block.id, type: 'rabbitmqStart', provider, environments: targetEnvironment(block) }
+          : { id: block.id, type: 'rabbitmqStop', provider, environments: targetEnvironment(block) }];
       }
       return [];
     });
@@ -425,10 +482,6 @@ function variableName(block: Blockly.Block): string {
   return variable.getName();
 }
 
-function isVariableReference(value: string): boolean {
-  return /\$\{(?:(?:var|env|secret)\.)?[A-Za-z_][A-Za-z0-9_]*\}/.test(value);
-}
-
 export function compileEnvironments(workspace: Blockly.Workspace): Record<string, Record<string, string>> {
   const result: Record<string, Record<string, string>> = Object.create(null);
   for (const block of workspace.getTopBlocks(false).filter(b => b.type === 'define_environment')) {
@@ -472,80 +525,18 @@ export function restoreEnvironmentBlocks(
 }
 
 const knownBlockTypes = new Set<string>([
-  'trigger_schedule', 'trigger_file', 'trigger_pipeline',
-  'pipeline_read', 'pipeline_write', 'provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres',
+  'trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop',
+  'pipeline_read', 'pipeline_write', 'provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres', 'provider_rabbitmq',
   'pipeline_csv', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate',
   'pipeline_lookup', 'pipeline_join', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
   'pipeline_csvOutput', 'pipeline_excelOutput', 'pipeline_apiInput', 'pipeline_postgresInput',
-  'predicate_compare', 'predicate_null', 'predicate_logic', 'predicate_not',
+  'predicate_compare', 'predicate_null', 'predicate_logic', 'predicate_not', 'criteria_end_of_input', 'criteria_manual_stop',
   'value_literal', 'value_concat', 'value_utc', 'value_environment', 'value_current_environment',
   'variables_get', 'variables_set', 'define_environment',
 ]);
 
 export function compileProvider(block: Blockly.Block, action: 'read' | 'write' | 'reference' = 'read'): DataProvider {
-  const data = getBlockData(block);
-  const path = () => {
-    const managedPath = data.managedInputPath;
-    return managedPath
-      ? { path: 'expression', pathExpression: { kind: 'literal' as const, id: `${block.id}-managed-path`, value: managedPath } }
-      : { path: 'expression', pathExpression: compileText(block.getInputTargetBlock('PATH')) };
-  };
-  const schema = data.schema ?? [];
-  if (block.type === 'provider_csv') {
-    if (action !== 'write' && (!schema.length || !schema.every(validColumn))) throw new Error('Define or discover the CSV schema first.');
-    return { providerType: 'csv', id: block.id, ...path(), schema, delimiter: String(block.getFieldValue('DELIMITER')), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(data.hasHeaderVariable ? { hasHeaderVariable: data.hasHeaderVariable } : {}) };
-  }
-  if (block.type === 'provider_excel')
-    return { providerType: 'excel', id: block.id, ...path(), ...(action !== 'write' && schema.length ? { schema } : {}), sheet: String(block.getFieldValue('SHEET')), hasHeader: block.getFieldValue('HEADER') === 'TRUE', ...(data.hasHeaderVariable ? { hasHeaderVariable: data.hasHeaderVariable } : {}) };
-  if (block.type === 'provider_parquet') return { providerType: 'parquet', id: block.id, ...path(), ...(action === 'write' ? {} : { schema }) };
-  if (block.type === 'provider_api') {
-    const api = data.api ?? {};
-    const writeMethod = String(api.writeMethod ?? 'POST');
-    const batchSize = Number(api.batchSize ?? 0);
-    if (action !== 'write' && (!schema.length || !schema.every(validColumn))) throw new Error('Define or discover the API schema first.');
-    if (action === 'write' && !['POST', 'PUT', 'PATCH'].includes(writeMethod)) throw new Error('Choose POST, PUT or PATCH for the API write method.');
-    if (action === 'write' && (!Number.isInteger(batchSize) || batchSize < 0 || batchSize > 1024))
-      throw new Error('API batch size must be a whole number from 0 to 1024.');
-    return {
-      providerType: 'api', id: block.id, schema: action === 'write' ? [] : schema, url: String(api.url ?? ''), dataPath: action === 'write' ? '' : String(api.dataPath ?? ''),
-      method: action === 'write' ? writeMethod : String(api.methodVariable || api.method || 'GET'), format: action === 'write' ? 'json' : String(api.formatVariable || api.format || 'auto'),
-      authentication: String(api.authenticationVariable || api.authentication || 'none'), username: String(api.username ?? ''),
-      password: String(api.password ?? ''), token: String(api.token ?? ''), apiKeyName: String(api.apiKeyName ?? ''),
-      apiKey: String(api.apiKey ?? ''), oauthTokenUrl: String(api.oauthTokenUrl ?? ''), clientId: String(api.clientId ?? ''),
-      clientSecret: String(api.clientSecret ?? ''), scope: String(api.scope ?? ''), nextPath: action === 'write' ? '' : String(api.nextPath ?? ''),
-      useLinkHeader: action === 'write' ? false : Boolean(api.useLinkHeader),
-      ...(action !== 'write' && api.useLinkHeaderVariable ? { useLinkHeaderVariable: String(api.useLinkHeaderVariable) } : {}),
-      body: action === 'write' ? '' : String(api.body ?? ''), headers: api.headers as Record<string, string> ?? {},
-      ...(action === 'write' ? { batchSize } : {}),
-    };
-  }
-  if (block.type === 'provider_postgres') {
-    const postgres = data.postgres ?? {};
-    if (action !== 'write' && (!schema.length || !schema.every(validColumn))) throw new Error('Discover or define the PostgreSQL schema first.');
-    const writeMode = String(postgres.writeMode ?? 'Insert');
-    const destination = String(postgres.destination ?? 'Direct');
-    const conflictColumns = Array.isArray(postgres.conflictColumns) ? postgres.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
-    const targetSchema = String(postgres.targetSchemaVariable ? postgres.targetSchemaVariable : postgres.targetSchema ?? 'public');
-    const targetTable = String(postgres.targetTableVariable ? postgres.targetTableVariable : postgres.targetTable ?? '');
-    const outputSchema = action === 'write' ? schemaBefore(block) : schema;
-    if (action === 'write' && (!targetSchema.trim() || !targetTable.trim())) throw new Error('Set a PostgreSQL target schema and table.');
-    if (action === 'write' && writeMode === 'Upsert' && (!conflictColumns.length ||
-        new Set(conflictColumns).size !== conflictColumns.length ||
-        !conflictColumns.every(name => outputSchema.some(column => column.name === name && !column.nullable))))
-      throw new Error('Select one or more output columns for the PostgreSQL upsert conflict key.');
-    if (action === 'write' && !['Insert', 'Upsert'].includes(writeMode)) throw new Error('Choose Insert or Upsert for the PostgreSQL write mode.');
-    if (action === 'write' && !['Direct', 'Staging'].includes(destination)) throw new Error('Choose Direct or Staging for the PostgreSQL destination.');
-    return {
-      providerType: 'postgres', id: block.id, schema: action === 'write' ? [] : schema,
-      host: String(postgres.hostVariable || postgres.host || ''), port: String(postgres.portVariable || postgres.port || '5432'),
-      database: String(postgres.databaseVariable || postgres.database || ''), username: String(postgres.usernameVariable || postgres.username || ''),
-      password: String(postgres.passwordVariable || postgres.password || ''), sslMode: String(postgres.sslModeVariable || postgres.sslMode || 'Prefer'),
-      query: action === 'write' ? '' : String(postgres.queryVariable || postgres.query || ''),
-      ...(action === 'write' ? { writeMode: writeMode as 'Insert' | 'Upsert', destination: destination as 'Direct' | 'Staging',
-        targetSchema, targetTable, conflictColumns: writeMode === 'Upsert' ? conflictColumns : [] } : {}),
-    };
-  }
-  throw new Error('Connect a supported data provider.');
+  return compileDataProvider(block, action, { compileText, schemaBefore });
 }
 
 function removeUnknownBlocks(blocks: unknown[]): unknown[] {
@@ -595,21 +586,46 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
   const existing = new Set(blocks.map(block => block.id).filter((id): id is string => typeof id === 'string'));
   for (const trigger of triggers ?? []) {
     if (existing.has(trigger.id)) continue;
-    const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: trigger.environments[0] ?? '' }
-      : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: trigger.environments[0] ?? '' }
-        : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: trigger.environments[0] ?? '' };
+    const environment = trigger.environments[0] ?? '';
+    const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: environment }
+      : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: environment }
+        : trigger.type === 'rabbitmqStart' || trigger.type === 'rabbitmqStop' ? { ENVIRONMENT: environment }
+          : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: environment };
     const existingBlock = blocks.find(block => block.id === trigger.id);
-    const type = trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file' : 'trigger_pipeline';
+    const type = trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file'
+      : trigger.type === 'rabbitmqStart' ? 'trigger_rabbitmqStart' : trigger.type === 'rabbitmqStop' ? 'trigger_rabbitmqStop'
+        : 'trigger_pipeline';
+    const provider = trigger.type === 'rabbitmqStart' || trigger.type === 'rabbitmqStop'
+      ? { block: serializeProvider(trigger.provider, () => ({ block: { type: 'value_literal', fields: { VALUE: '' } } })) }
+      : null;
+    const inputs = provider ? { PROVIDER: provider } : {};
     if (existingBlock) {
       existingBlock.type = type;
       existingBlock.fields = fields;
+      if (provider) existingBlock.inputs = inputs;
       continue;
     }
     blocks.push({ type,
-      id: trigger.id, x: 30 + blocks.length * 30, y: 360 + blocks.length * 30, fields });
+      id: trigger.id, x: 30 + blocks.length * 30, y: 360 + blocks.length * 30, fields, ...(provider ? { inputs } : {}) });
     existing.add(trigger.id);
   }
   return restored;
+}
+
+function compileCriteria(block: Blockly.Block | null, depth: number): ReadCriterion {
+  if (!block) return { kind: 'endOfInput' };
+  if (depth >= 12) throw new Error('Read criteria cannot exceed 12 levels.');
+  if (block.type === 'criteria_end_of_input') return { kind: 'endOfInput' };
+  if (block.type === 'criteria_manual_stop') return { kind: 'manualStop' };
+  if (block.type === 'predicate_logic') {
+    return { kind: 'logical', operator: block.getFieldValue('OP') as 'and' | 'or', children: [
+      compileCriteria(block.getInputTargetBlock('LEFT'), depth + 1),
+      compileCriteria(block.getInputTargetBlock('RIGHT'), depth + 1),
+    ] };
+  }
+  if (block.type === 'predicate_not')
+    return { kind: 'logical', operator: 'not', children: [compileCriteria(block.getInputTargetBlock('VALUE'), depth + 1)] };
+  return { kind: 'row', predicate: compilePredicate(block, depth) };
 }
 
 function compilePredicate(block: Blockly.Block | null, depth: number): Predicate {
@@ -678,62 +694,57 @@ export function definitionToWorkspace(source: Definition, previousWorkspace?: Re
       default: throw new Error('Unsupported predicate in definition.');
     }
   };
-  const providerBlock = (provider: DataProvider, action: 'read' | 'write' = 'read'): Record<string, unknown> => {
-    const pathInput = 'path' in provider ? { PATH: { block: textBlock(provider.pathExpression ?? { kind: 'literal', id: `${provider.id}-path`, value: provider.path }) } } : {};
-    if (provider.providerType === 'csv') return { type: 'provider_csv', id: provider.id, fields: { DELIMITER: provider.delimiter, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' }, inputs: pathInput,
-      data: JSON.stringify({ schema: provider.schema, hasHeaderVariable: provider.hasHeaderVariable ?? '' }) };
-    if (provider.providerType === 'excel') return { type: 'provider_excel', id: provider.id, fields: { SHEET: provider.sheet, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' }, inputs: pathInput,
-      data: JSON.stringify({ schema: provider.schema ?? [], hasHeaderVariable: provider.hasHeaderVariable ?? '' }) };
-    if (provider.providerType === 'parquet') return { type: 'provider_parquet', id: provider.id, inputs: pathInput, data: JSON.stringify({ schema: provider.schema ?? [] }) };
-    if (provider.providerType === 'api') {
-      const output = action === 'write';
-      return { type: 'provider_api', id: provider.id, data: JSON.stringify({ schema: provider.schema, api: {
-        url: provider.url, dataPath: output ? '' : provider.dataPath, method: output || isVariableReference(provider.method) ? 'GET' : provider.method,
-        methodVariable: !output && isVariableReference(provider.method) ? provider.method : '', writeMethod: output ? provider.method : 'POST',
-        batchSize: output ? provider.batchSize ?? 0 : 0,
-        format: output || isVariableReference(provider.format) ? 'auto' : provider.format,
-        formatVariable: !output && isVariableReference(provider.format) ? provider.format : '',
-        authentication: isVariableReference(provider.authentication) ? 'none' : provider.authentication,
-        authenticationVariable: isVariableReference(provider.authentication) ? provider.authentication : '', username: provider.username, password: provider.password,
-        token: provider.token, apiKeyName: provider.apiKeyName, apiKey: provider.apiKey, oauthTokenUrl: provider.oauthTokenUrl,
-        clientId: provider.clientId, clientSecret: provider.clientSecret, scope: provider.scope, nextPath: output ? '' : provider.nextPath,
-        useLinkHeader: output ? false : provider.useLinkHeader, useLinkHeaderVariable: output ? '' : provider.useLinkHeaderVariable,
-        body: output ? '' : provider.body, headers: provider.headers,
-      } }) };
+  const criteriaBlock = (criterion: ReadCriterion): Record<string, unknown> => {
+    const id = () => {
+      let candidate: string;
+      do { candidate = `criteria-${++nextId}`; } while (ids.has(candidate));
+      ids.add(candidate);
+      return candidate;
+    };
+    switch (criterion.kind) {
+      case 'endOfInput': return { type: 'criteria_end_of_input', id: id() };
+      case 'manualStop': return { type: 'criteria_manual_stop', id: id() };
+      case 'row': return predicateBlock(criterion.predicate);
+      case 'logical':
+        if (criterion.operator === 'not' && criterion.children.length === 1)
+          return { type: 'predicate_not', id: id(), inputs: { VALUE: { block: criteriaBlock(criterion.children[0]) } } };
+        if ((criterion.operator === 'and' || criterion.operator === 'or') && criterion.children.length === 2)
+          return { type: 'predicate_logic', id: id(), fields: { OP: criterion.operator }, inputs: {
+            LEFT: { block: criteriaBlock(criterion.children[0]) }, RIGHT: { block: criteriaBlock(criterion.children[1]) },
+          } };
+        throw new Error('Invalid logical Read criterion.');
     }
-    const property = (value: string) => isVariableReference(value) ? { value: '', variable: value } : { value, variable: '' };
-    const host = property(provider.host), port = property(provider.port), database = property(provider.database);
-    const username = property(provider.username), password = property(provider.password), sslMode = property(provider.sslMode), query = property(provider.query);
-    const targetSchema = property(provider.targetSchema ?? 'public'), targetTable = property(provider.targetTable ?? '');
-    return { type: 'provider_postgres', id: provider.id, data: JSON.stringify({ schema: provider.schema, postgres: {
-      host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
-      database: database.value, databaseVariable: database.variable, username: username.value, usernameVariable: username.variable,
-      password: password.value, passwordVariable: password.variable, sslMode: sslMode.value, sslModeVariable: sslMode.variable,
-      query: query.value, queryVariable: query.variable,
-      targetSchema: targetSchema.value, targetSchemaVariable: targetSchema.variable,
-      targetTable: targetTable.value, targetTableVariable: targetTable.variable,
-      writeMode: provider.writeMode ?? 'Insert', destination: provider.destination ?? 'Direct', conflictColumns: provider.conflictColumns ?? [],
-    } }) };
   };
   const blocks = definition.steps.map((step, index): Record<string, unknown> => {
     const block: Record<string, unknown> = { type: `pipeline_${step.type}`, id: step.id };
     if (index === 0) { block.x = 30; block.y = 30; }
-    if (step.type === 'read' || step.type === 'write') block.inputs = { PROVIDER: { block: providerBlock(step.provider, step.type) } };
+    if (step.type === 'read') {
+      block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock, step.type) },
+        CRITERIA: { block: criteriaBlock(step.criteria ?? { kind: 'endOfInput' }) } };
+      block.data = JSON.stringify({
+        ...(step.maxRecords ? { maxRecords: step.maxRecords } : {}),
+        ...(step.batchSize ? { batchSize: step.batchSize } : {}),
+        ...(step.maxBatchIntervalMilliseconds && step.maxBatchIntervalMilliseconds !== 1000
+          ? { maxBatchIntervalMilliseconds: step.maxBatchIntervalMilliseconds } : {}),
+      });
+    }
+    else if (step.type === 'write') block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock, step.type) } };
     else if (step.type === 'map') block.data = JSON.stringify({ mappings: step.mappings });
     else if (step.type === 'filter') block.inputs = { CRITERIA: { block: predicateBlock(step.criteria) } };
     else if (step.type === 'validateRows') {
       block.inputs = { CRITERIA: { block: predicateBlock(step.rules[0].criteria) } };
       block.data = JSON.stringify({ ruleName: step.rules[0].name, onInvalid: step.onInvalid });
     }
-    else if (step.type === 'groupAggregate') block.data = JSON.stringify({ groupBy: step.groupBy, aggregations: step.aggregations, maxGroups: step.maxGroups });
+    else if (step.type === 'groupAggregate') block.data = JSON.stringify({ groupBy: step.groupBy, aggregations: step.aggregations, maxGroups: step.maxGroups,
+      ...(step.mode === 'running' ? { aggregateMode: 'running' } : {}) });
     else if (step.type === 'lookup') {
       if (!step.provider) throw new Error('Lookup is missing its provider.');
-      block.inputs = { PROVIDER: { block: providerBlock(step.provider) } };
+      block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock) } };
       block.data = JSON.stringify({ key: step.key, lookupKey: step.lookupKey, columns: step.columns, onMissing: step.onMissing });
     }
     else if (step.type === 'join') {
       if (!step.provider) throw new Error('Join is missing its provider.');
-      block.inputs = { PROVIDER: { block: providerBlock(step.provider) } };
+      block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock) } };
       block.data = JSON.stringify({ keys: step.keys, joinColumns: step.columns, joinType: step.joinType });
     }
     return block;

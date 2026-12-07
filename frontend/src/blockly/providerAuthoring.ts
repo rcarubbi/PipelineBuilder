@@ -1,0 +1,292 @@
+import type { Block } from 'blockly/core';
+import { api } from '../pipeline/api';
+import type { Column, DataProvider, TextExpression } from '../pipeline/types';
+import { getBlockData, updateBlockData, validColumn } from './blockData';
+
+export function providerRole(block: Block) {
+  if (block.type === 'pipeline_write') return 'write';
+  switch (block.getParent()?.type) {
+    case 'pipeline_read':
+    case 'trigger_rabbitmqStart': return 'read';
+    case 'pipeline_join':
+    case 'pipeline_lookup': return 'reference';
+    case 'pipeline_write':
+    case 'trigger_rabbitmqStop': return 'write';
+    default: return undefined;
+  }
+}
+
+export function fileProviderFormat(block: Block) {
+  switch (block.type) {
+    case 'provider_csv':
+    case 'pipeline_csv': return 'csv';
+    case 'provider_parquet':
+    case 'pipeline_parquetInput': return 'parquet';
+    case 'provider_excel':
+    case 'pipeline_excelInput': return 'excel';
+    default: return undefined;
+  }
+}
+
+export function selectManagedInput(block: Block, file: { id: string; name: string; pipelineId: string | null }) {
+  const input = block.getInput('PATH');
+  if (!input) return;
+  const current = block.getInputTargetBlock('PATH');
+  if (current?.type === 'value_literal') current.setFieldValue(file.name, 'VALUE');
+  else {
+    current?.dispose();
+    const literal = block.workspace.newBlock('value_literal');
+    literal.setFieldValue(file.name, 'VALUE');
+    if (input.connection && literal.outputConnection) input.connection.connect(literal.outputConnection);
+  }
+  const extension = file.name.slice(file.name.lastIndexOf('.'));
+  updateBlockData(block, {
+    managedInputPath: `managed:${file.pipelineId ?? 'shared'}:${file.id}${extension}`,
+    managedInputName: file.name,
+    managedInputId: file.id,
+    ...(block.type.startsWith('provider_') && fileProviderFormat(block) ? { schema: [] } : {}),
+  });
+}
+
+export function clearManagedInput(block: Block) {
+  updateBlockData(block, { managedInputPath: '', managedInputName: '', managedInputId: '' });
+}
+
+function fileProviderSettings(block: Block) {
+  const format = fileProviderFormat(block);
+  return {
+    format,
+    delimiter: format === 'csv' ? block.getFieldValue('DELIMITER') : ',',
+    hasHeader: format !== 'parquet' && block.getFieldValue('HEADER') === 'TRUE',
+    sheet: format === 'excel' ? block.getFieldValue('SHEET') : undefined,
+  };
+}
+
+export function readProviderSettings(block: Block, kind: 'api' | 'postgres' | 'rabbitmq') {
+  return getBlockData(block)[kind] ?? {};
+}
+
+export function updateProviderSetting(block: Block, kind: 'api' | 'postgres' | 'rabbitmq', name: string, value: unknown) {
+  updateBlockData(block, { [kind]: { ...readProviderSettings(block, kind), [name]: value } });
+}
+
+export const apiReadDefaults = { method: 'GET', format: 'auto', authentication: 'none' } as const;
+
+function postgresConnection(settings: Record<string, unknown>, defaultHost: string) {
+  const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+  return {
+    host: value('host', defaultHost), port: value('port', '5432'), database: value('database'),
+    username: value('username'), password: value('password'), sslMode: value('sslMode', 'Prefer'),
+    query: value('query'),
+  };
+}
+
+type ProviderRole = 'read' | 'write' | 'reference';
+
+export function compileDataProvider(block: Block, action: ProviderRole, workspace: {
+  compileText: (block: Block | null) => TextExpression;
+  schemaBefore: (block: Block) => Column[];
+}): DataProvider {
+  const data = getBlockData(block);
+  if (action === 'write' && data.managedInputPath)
+    throw new Error('Clear the uploaded input selection before using this provider as a destination.');
+  const path = () => ({
+    path: 'expression',
+    pathExpression: data.managedInputPath
+      ? { kind: 'literal' as const, id: `${block.id}-managed-path`, value: data.managedInputPath }
+      : workspace.compileText(block.getInputTargetBlock('PATH')),
+  });
+  const schema = data.schema ?? [];
+  const hasSchema = () => schema.length > 0 && schema.every(validColumn);
+  const headerOverride = data.hasHeaderVariable ? { hasHeaderVariable: data.hasHeaderVariable } : {};
+  if (block.type === 'provider_csv') {
+    const { delimiter, hasHeader } = fileProviderSettings(block);
+    if (action !== 'write' && !hasSchema()) throw new Error('Define or discover the CSV schema first.');
+    return { providerType: 'csv', id: block.id, ...path(), schema, delimiter: String(delimiter), hasHeader, ...headerOverride };
+  }
+  if (block.type === 'provider_excel') {
+    const { sheet, hasHeader } = fileProviderSettings(block);
+    return { providerType: 'excel', id: block.id, ...path(), ...(action !== 'write' && schema.length ? { schema } : {}),
+      sheet: String(sheet), hasHeader, ...headerOverride };
+  }
+  if (block.type === 'provider_parquet') {
+    return { providerType: 'parquet', id: block.id, ...path(), ...(action === 'write' ? {} : { schema }) };
+  }
+  if (block.type === 'provider_api') {
+    const settings = data.api ?? {};
+    const writing = action === 'write';
+    const writeMethod = String(settings.writeMethod ?? 'POST');
+    const batchSize = Number(settings.batchSize ?? 0);
+    if (!writing && !hasSchema()) throw new Error('Define or discover the API schema first.');
+    if (writing && !['POST', 'PUT', 'PATCH'].includes(writeMethod)) throw new Error('Choose POST, PUT or PATCH for the API write method.');
+    if (writing && (!Number.isInteger(batchSize) || batchSize < 0 || batchSize > 1024))
+      throw new Error('API batch size must be a whole number from 0 to 1024.');
+    return {
+      providerType: 'api', id: block.id, schema: writing ? [] : schema,
+      url: String(settings.url ?? ''), dataPath: writing ? '' : String(settings.dataPath ?? ''),
+      method: writing ? writeMethod : String(settings.methodVariable || settings.method || apiReadDefaults.method),
+      format: writing ? 'json' : String(settings.formatVariable || settings.format || apiReadDefaults.format),
+      authentication: String(settings.authenticationVariable || settings.authentication || apiReadDefaults.authentication),
+      username: String(settings.username ?? ''), password: String(settings.password ?? ''),
+      token: String(settings.token ?? ''), apiKeyName: String(settings.apiKeyName ?? ''), apiKey: String(settings.apiKey ?? ''),
+      oauthTokenUrl: String(settings.oauthTokenUrl ?? ''), clientId: String(settings.clientId ?? ''),
+      clientSecret: String(settings.clientSecret ?? ''), scope: String(settings.scope ?? ''),
+      nextPath: writing ? '' : String(settings.nextPath ?? ''), useLinkHeader: !writing && Boolean(settings.useLinkHeader),
+      ...(!writing && settings.useLinkHeaderVariable ? { useLinkHeaderVariable: String(settings.useLinkHeaderVariable) } : {}),
+      body: writing ? '' : String(settings.body ?? ''), headers: settings.headers as Record<string, string> ?? {},
+      ...(writing ? { batchSize } : {}),
+    };
+  }
+  if (block.type === 'provider_postgres') {
+    const settings = data.postgres ?? {};
+    const writing = action === 'write';
+    if (!writing && !hasSchema()) throw new Error('Discover or define the PostgreSQL schema first.');
+    const connection = postgresConnection(settings, '');
+    const read = { providerType: 'postgres' as const, id: block.id, schema, ...connection };
+    if (!writing) return read;
+    const writeMode = String(settings.writeMode ?? 'Insert');
+    const destination = String(settings.destination ?? 'Direct');
+    const conflictColumns = Array.isArray(settings.conflictColumns) ? settings.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
+    const targetSchema = String(settings.targetSchemaVariable ? settings.targetSchemaVariable : settings.targetSchema ?? 'public');
+    const targetTable = String(settings.targetTableVariable ? settings.targetTableVariable : settings.targetTable ?? '');
+    const outputSchema = workspace.schemaBefore(block);
+    if (!targetSchema.trim() || !targetTable.trim()) throw new Error('Set a PostgreSQL target schema and table.');
+    if (writeMode === 'Upsert' && (!conflictColumns.length || new Set(conflictColumns).size !== conflictColumns.length ||
+        !conflictColumns.every(name => outputSchema.some(column => column.name === name && !column.nullable))))
+      throw new Error('Select one or more output columns for the PostgreSQL upsert conflict key.');
+    if (writeMode !== 'Insert' && writeMode !== 'Upsert') throw new Error('Choose Insert or Upsert for the PostgreSQL write mode.');
+    if (destination !== 'Direct' && destination !== 'Staging') throw new Error('Choose Direct or Staging for the PostgreSQL destination.');
+    return { ...read, schema: [], query: '', writeMode, destination, targetSchema, targetTable,
+      conflictColumns: writeMode === 'Upsert' ? conflictColumns : [] };
+  }
+  if (block.type === 'provider_rabbitmq') {
+    const settings = data.rabbitmq ?? {};
+    const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+    const control = ['trigger_rabbitmqStart', 'trigger_rabbitmqStop'].includes(block.getParent()?.type ?? '');
+    if (action !== 'write' && !control && !hasSchema()) throw new Error('Define the RabbitMQ message schema first.');
+    return {
+      providerType: 'rabbitmq', id: block.id, schema: action === 'write' ? [] : schema,
+      host: value('host'), port: value('port', '5672'), username: value('username'),
+      password: value('password'), virtualHost: value('virtualHost', '/'),
+      queue: value('queue'), exchange: value('exchange'), routingKey: value('routingKey'),
+      idleTimeoutMilliseconds: Number(settings.idleTimeoutMilliseconds ?? 5000),
+      acknowledgmentMode: String(settings.acknowledgmentMode ?? 'AfterDownstreamCommit') as 'AfterDownstreamCommit' | 'OnReceipt',
+      invalidMessageBehavior: String(settings.invalidMessageBehavior ?? 'Fail') as 'Fail' | 'WarnAndSkip',
+      sslEnabled: Boolean(settings.sslEnabled),
+      publishUpdateEvents: action === 'write' && Boolean(settings.publishUpdateEvents),
+    };
+  }
+  throw new Error('Connect a supported data provider.');
+}
+
+function isVariableReference(value: string): boolean {
+  return /\$\{(?:(?:var|env|secret)\.)?[A-Za-z_][A-Za-z0-9_]*\}/.test(value);
+}
+
+export function serializeProvider(
+  provider: DataProvider,
+  textBlock: (expression: TextExpression) => Record<string, unknown>,
+  action: 'read' | 'write' = 'read',
+): Record<string, unknown> {
+  const pathInput = 'path' in provider
+    ? { PATH: { block: textBlock(provider.pathExpression ?? { kind: 'literal', id: `${provider.id}-path`, value: provider.path }) } }
+    : {};
+  if (provider.providerType === 'csv') return {
+    type: 'provider_csv', id: provider.id, fields: { DELIMITER: provider.delimiter, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' },
+    inputs: pathInput, data: JSON.stringify({ schema: provider.schema, hasHeaderVariable: provider.hasHeaderVariable ?? '' }),
+  };
+  if (provider.providerType === 'excel') return {
+    type: 'provider_excel', id: provider.id, fields: { SHEET: provider.sheet, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' },
+    inputs: pathInput, data: JSON.stringify({ schema: provider.schema ?? [], hasHeaderVariable: provider.hasHeaderVariable ?? '' }),
+  };
+  if (provider.providerType === 'parquet') return {
+    type: 'provider_parquet', id: provider.id, inputs: pathInput, data: JSON.stringify({ schema: provider.schema ?? [] }),
+  };
+  if (provider.providerType === 'api') {
+    const output = action === 'write';
+    return { type: 'provider_api', id: provider.id, data: JSON.stringify({ schema: provider.schema, api: {
+      url: provider.url, dataPath: output ? '' : provider.dataPath,
+      method: output || isVariableReference(provider.method) ? apiReadDefaults.method : provider.method,
+      methodVariable: !output && isVariableReference(provider.method) ? provider.method : '', writeMethod: output ? provider.method : 'POST',
+      batchSize: output ? provider.batchSize ?? 0 : 0,
+      format: output || isVariableReference(provider.format) ? apiReadDefaults.format : provider.format,
+      formatVariable: !output && isVariableReference(provider.format) ? provider.format : '',
+      authentication: isVariableReference(provider.authentication) ? apiReadDefaults.authentication : provider.authentication,
+      authenticationVariable: isVariableReference(provider.authentication) ? provider.authentication : '',
+      username: provider.username, password: provider.password,
+      token: provider.token, apiKeyName: provider.apiKeyName, apiKey: provider.apiKey, oauthTokenUrl: provider.oauthTokenUrl,
+      clientId: provider.clientId, clientSecret: provider.clientSecret, scope: provider.scope, nextPath: output ? '' : provider.nextPath,
+      useLinkHeader: output ? false : provider.useLinkHeader, useLinkHeaderVariable: output ? '' : provider.useLinkHeaderVariable,
+      body: output ? '' : provider.body, headers: provider.headers,
+    } }) };
+  }
+  if (provider.providerType === 'rabbitmq') {
+    const property = (value: string) => isVariableReference(value) ? { value: '', variable: value } : { value, variable: '' };
+    const host = property(provider.host), port = property(provider.port), username = property(provider.username);
+    const password = property(provider.password), virtualHost = property(provider.virtualHost);
+    const queue = property(provider.queue), exchange = property(provider.exchange), routingKey = property(provider.routingKey);
+    return { type: 'provider_rabbitmq', id: provider.id, data: JSON.stringify({ schema: provider.schema, rabbitmq: {
+      host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
+      username: username.value, usernameVariable: username.variable, password: password.value, passwordVariable: password.variable,
+      virtualHost: virtualHost.value, virtualHostVariable: virtualHost.variable,
+      queue: queue.value, queueVariable: queue.variable, exchange: exchange.value, exchangeVariable: exchange.variable,
+      routingKey: routingKey.value, routingKeyVariable: routingKey.variable,
+      idleTimeoutMilliseconds: provider.idleTimeoutMilliseconds ?? 5000,
+      acknowledgmentMode: provider.acknowledgmentMode ?? 'AfterDownstreamCommit',
+      invalidMessageBehavior: provider.invalidMessageBehavior ?? 'Fail',
+      sslEnabled: provider.sslEnabled ?? false,
+      publishUpdateEvents: provider.publishUpdateEvents ?? false,
+    } }) };
+  }
+  const property = (value: string) => isVariableReference(value) ? { value: '', variable: value } : { value, variable: '' };
+  const host = property(provider.host), port = property(provider.port), database = property(provider.database);
+  const username = property(provider.username), password = property(provider.password), sslMode = property(provider.sslMode), query = property(provider.query);
+  const targetSchema = property(provider.targetSchema ?? 'public'), targetTable = property(provider.targetTable ?? '');
+  return { type: 'provider_postgres', id: provider.id, data: JSON.stringify({ schema: provider.schema, postgres: {
+    host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
+    database: database.value, databaseVariable: database.variable, username: username.value, usernameVariable: username.variable,
+    password: password.value, passwordVariable: password.variable, sslMode: sslMode.value, sslModeVariable: sslMode.variable,
+    query: query.value, queryVariable: query.variable,
+    targetSchema: targetSchema.value, targetSchemaVariable: targetSchema.variable,
+    targetTable: targetTable.value, targetTableVariable: targetTable.variable,
+    writeMode: provider.writeMode ?? 'Insert', destination: provider.destination ?? 'Direct', conflictColumns: provider.conflictColumns ?? [],
+  } }) };
+}
+
+export async function discoverProvider(block: Block, resolveText: (value: string) => string) {
+  if (block.type === 'provider_postgres') {
+    const { host, port, database, username, password, sslMode, query } = postgresConnection(readProviderSettings(block, 'postgres'), 'localhost');
+    const { schema } = await api.discover('', ',', true, 'postgres', undefined, undefined, {
+      type: 'postgresInput', id: block.id, host: resolveText(host), port: resolveText(port),
+      database: resolveText(database), username: resolveText(username), password: resolveText(password),
+      sslMode: resolveText(sslMode), query: resolveText(query), schema: [],
+    });
+    updateBlockData(block, { schema });
+    return 'PostgreSQL schema discovered. Review the columns and save the pipeline.';
+  }
+  if (block.type === 'provider_api') {
+    const settings = readProviderSettings(block, 'api');
+    // Sampling uses literal HTTP choices; only the executable definition carries overrides.
+    const result = await api.discover('', ',', true, 'api', undefined, {
+      type: 'apiInput', id: block.id, url: String(settings.url ?? ''), schema: [], dataPath: String(settings.dataPath ?? ''),
+      method: settings.method ?? apiReadDefaults.method, format: settings.format ?? apiReadDefaults.format,
+      authentication: settings.authentication ?? apiReadDefaults.authentication,
+      username: settings.username, password: settings.password, token: settings.token,
+      apiKeyName: settings.apiKeyName, apiKey: settings.apiKey, oauthTokenUrl: settings.oauthTokenUrl,
+      clientId: settings.clientId, clientSecret: settings.clientSecret, scope: settings.scope, nextPath: settings.nextPath,
+      useLinkHeader: Boolean(settings.useLinkHeader), body: settings.body, headers: settings.headers,
+    });
+    const current = readProviderSettings(block, 'api');
+    const dataPaths = result.dataPaths ?? [];
+    updateBlockData(block, { schema: result.schema, api: { ...current, dataPaths, dataPath: current.dataPath || dataPaths[0] || '' } });
+    return 'Sampled API response. Review and save the proposed schema.';
+  }
+  const { format, delimiter, hasHeader, sheet } = fileProviderSettings(block);
+  if (!block.type.startsWith('provider_') || !format) return undefined;
+  const path = block.getInputTargetBlock('PATH');
+  const selectedPath = getBlockData(block).managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
+  if (!selectedPath) throw new Error('Choose an uploaded input file first.');
+  const { schema, sampleLimit } = await api.discover(selectedPath, delimiter, hasHeader, format, sheet);
+  updateBlockData(block, { schema });
+  return format === 'parquet' ? 'Loaded Parquet metadata. Review the reference columns.' : `Sampled up to ${sampleLimit} records. Review the reference columns.`;
+}

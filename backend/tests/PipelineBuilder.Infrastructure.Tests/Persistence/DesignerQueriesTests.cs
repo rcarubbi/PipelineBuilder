@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Files;
 using PipelineBuilder.Infrastructure.Persistence;
@@ -73,7 +74,8 @@ public sealed class DesignerQueriesTests
         var repository = new PipelineRepository(_db);
         var pipelineId = Guid.NewGuid();
         var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]);
-        var document = new DocumentRecord("History test", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
+        var environment = Guid.NewGuid().ToString("N");
+        var document = new DocumentRecord("History test", definition, JsonSerializer.SerializeToElement(new { }), new() { [environment] = new() });
         List<Guid> ids = [];
         var createdAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
@@ -81,17 +83,26 @@ public sealed class DesignerQueriesTests
             await repository.Save(pipelineId, 0, document, _ct);
             for (var i = 0; i < 3; i++)
             {
-                var run = await repository.Enqueue(pipelineId, 1, new(definition, "test", new() { ["PRIVATE"] = "not-exposed-in-history" }, "1.0.0"), _ct);
+                var run = await repository.Enqueue(pipelineId, 1,
+                    new(definition, environment, new() { ["PRIVATE"] = "not-exposed-in-history" }, "1.0.0"), _ct);
+                run.IsError.ShouldBeFalse();
                 ids.Add(run.Value.Id);
                 var timestamp = createdAt.AddSeconds(i);
                 await _db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"Runs\" SET \"CreatedAt\" = {timestamp} WHERE \"Id\" = {run.Value.Id}", _ct);
             }
             await transaction.Commit(_ct);
         }
-        var successful = (await repository.ClaimNext(_ct))!;
-        await repository.Complete(successful.Id, "Succeeded", new(3, 2), null, null, _ct);
-        var failed = (await repository.ClaimNext(_ct))!;
-        await repository.Complete(failed.Id, "Failed", null, "Record 2 has an invalid age.", "csv", _ct);
+        var successful = ids[0];
+        await _db.Runs.Where(run => run.Id == successful)
+            .ExecuteUpdateAsync(set => set.SetProperty(run => run.Status, "Succeeded")
+                .SetProperty(run => run.FinishedAt, DateTimeOffset.UtcNow)
+                .SetProperty(run => run.RowsRead, 3L).SetProperty(run => run.RowsWritten, 2L), _ct);
+        var failed = ids[1];
+        await _db.Runs.Where(run => run.Id == failed)
+            .ExecuteUpdateAsync(set => set.SetProperty(run => run.Status, "Failed")
+                .SetProperty(run => run.FinishedAt, DateTimeOffset.UtcNow)
+                .SetProperty(run => run.Error, "Record 2 has an invalid age.")
+                .SetProperty(run => run.BlockId, "csv"), _ct);
 
         var firstPage = await _sut.GetRuns(0, 2, null, _ct);
         var secondPage = await _sut.GetRuns(2, 2, null, _ct);
@@ -121,39 +132,22 @@ public sealed class DesignerQueriesTests
     }
 
     [TestMethod]
-    public async Task GetRuns_When_OutputNameAlreadyExists_Then_PublishesUnderRunSpecificPath()
+    public async Task Execute_When_RunDirectoryContainsAnotherFile_Then_PublishesOnlyFinalizedOutput()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "test-data", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "input"));
         Directory.CreateDirectory(Path.Combine(root, "output"));
         try
         {
-            using var host = new HostBuilder().UseContentRoot(root).Build();
-            var paths = new ServerPaths(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }), host.Services.GetRequiredService<IHostEnvironment>());
-            using var apiHttpClient = new HttpClient();
-            var files = new PipelineFiles(paths, ResiliencePipeline.Empty,
-                new PipelineApiClient(apiHttpClient, Options.Create(new PipelineApiOptions())));
-            await File.WriteAllTextAsync(Path.Combine(root, "input/in.csv"), "age\n32\n", _ct);
             var existing = Path.Combine(root, "output/existing.parquet");
             await File.WriteAllTextAsync(existing, "preserve existing file", _ct);
-            var repository = new PipelineRepository(_db);
-            var pipelineId = Guid.NewGuid();
-            var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]);
-            var document = new DocumentRecord("Failed attempt", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
-            Guid runId;
-            await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
-            {
-                await repository.Save(pipelineId, 0, document, _ct);
-                var started = await new StartRunCommand(_sut, repository).Handle(new(pipelineId, 1, "test"), _ct);
-                started.IsError.ShouldBeFalse();
-                runId = started.Value.Run.Id;
-                started.Value.Run.Status.ShouldBe("Queued");
-                await transaction.Commit(_ct);
-            }
+            using var host = new HostBuilder().UseContentRoot(root).Build();
+            var paths = FilePaths(host);
+            var catalog = new ManagedFileCatalog(_db, paths);
+            var runId = await QueueFileRun(root);
+            await File.WriteAllTextAsync(paths.ManagedOutput(runId, "leftover.tmp"), "not a result", _ct);
 
-            await new ExecuteNextRunCommand(repository, _sut, files, new ManagedFileCatalog(_db, paths), new UnitOfWork(_db),
-                new RunFailureAlertService(_db, Options.Create(new PipelineAlertOptions()), new ConfigurationBuilder().Build()),
-                NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
+            await ExecuteFileRun(paths, catalog);
 
             var logged = (await _sut.GetRuns(0, 25, null, _ct)).Single();
             logged.Id.ShouldBe(runId);
@@ -162,10 +156,72 @@ public sealed class DesignerQueriesTests
             (await File.ReadAllTextAsync(existing, _ct)).ShouldBe("preserve existing file");
             var published = Path.Combine(root, "output", "runs", runId.ToString("N"), "existing.parquet");
             File.Exists(published).ShouldBeTrue();
-            var download = await new ManagedFileCatalog(_db, paths).GetOutput(runId, "existing.parquet", _ct);
-            download.ShouldNotBeNull();
-            (download ?? throw new AssertFailedException("Published output is missing.")).Path.ShouldBe(published);
+            var download = (await catalog.GetOutput(runId, "existing.parquet", _ct)).ShouldNotBeNull();
+            download.Path.ShouldBe(published);
+            var output = (await catalog.ListOutputs(_ct)).Single();
+            output.FileName.ShouldBe("existing.parquet");
+            output.Size.ShouldBe(new FileInfo(published).Length);
+            (await catalog.GetOutput(runId, "leftover.tmp", _ct)).ShouldBeNull();
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task Execute_When_CatalogInsertFails_Then_FinalizedFileStaysUnlistedAndRunFails()
+    {
+        var root = Directory.CreateTempSubdirectory("pipeline-output-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "input"));
+            using var host = new HostBuilder().UseContentRoot(root).Build();
+            var paths = FilePaths(host);
+            var catalog = new ManagedFileCatalog(_db, paths);
+            var runId = await QueueFileRun(root);
+            await _db.Database.ExecuteSqlRawAsync(
+                """ALTER TABLE "ManagedInputs" ADD CONSTRAINT "RejectRunOutput" CHECK ("RunId" IS NULL)""", _ct);
+
+            await ExecuteFileRun(paths, catalog);
+
+            (await _sut.GetRuns(0, 25, null, _ct)).Single().Status.ShouldBe("Failed");
+            File.Exists(paths.ManagedOutput(runId, "existing.parquet")).ShouldBeTrue();
+            (await catalog.ListOutputs(_ct)).ShouldBeEmpty();
+            (await catalog.GetOutput(runId, "existing.parquet", _ct)).ShouldBeNull();
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static ServerPaths FilePaths(IHost host) =>
+        new(Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" }), host.Services.GetRequiredService<IHostEnvironment>());
+
+    private async Task<Guid> QueueFileRun(string root)
+    {
+        await File.WriteAllTextAsync(Path.Combine(root, "input/in.csv"), "age\n32\n", _ct);
+        var repository = new PipelineRepository(_db);
+        var pipelineId = Guid.NewGuid();
+        var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]);
+        var document = new DocumentRecord("File output", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
+        await using var transaction = await new UnitOfWork(_db).Begin(_ct);
+        await repository.Save(pipelineId, 0, document, _ct);
+        var started = await new StartRunCommand(_sut, new RunAdmission(repository)).Handle(new(pipelineId, 1, "test"), _ct);
+        var run = started.Value.Run;
+        run.Status.ShouldBe("Queued");
+        await transaction.Commit(_ct);
+        return run.Id;
+    }
+
+    private sealed class NoStopSubscriptions : IRunStopSubscriptions
+    {
+        public Task Open(Guid runId, Guid pipelineId, string environment, CancellationToken ct) => Task.CompletedTask;
+        public Task Close(Guid runId) => Task.CompletedTask;
+    }
+
+    private async Task ExecuteFileRun(ServerPaths paths, ManagedFileCatalog catalog)
+    {
+        using var apiHttpClient = new HttpClient();
+        var files = new PipelineFiles(paths, ResiliencePipeline.Empty, new PipelineApiClient(apiHttpClient, Options.Create(new PipelineApiOptions())));
+        var repository = new PipelineRepository(_db);
+        await new ExecuteNextRunCommand(repository, new RunAdmission(repository), _sut, files, catalog, new UnitOfWork(_db),
+            new RunFailureAlertService(_db, Options.Create(new PipelineAlertOptions()), new ConfigurationBuilder().Build()),
+            new NoStopSubscriptions(), NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
     }
 }

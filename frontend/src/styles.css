@@ -952,6 +952,8 @@ legend { color: #526a66; }
 }
 :root[data-theme="dark"] .new-pipeline-dialog { max-width: 42rem; max-height: min(85vh, 52rem); overflow-y: auto; }
 .template-choices { display: grid; gap: .65rem; }
+.template-category { display: grid; gap: .5rem; }
+.template-category h3 { margin: .35rem 0 0; color: hsl(var(--muted-foreground)); font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; }
 .template-choice {
   display: grid; grid-template-columns: 2.5rem 1fr; align-items: start; gap: .85rem;
   width: 100%; padding: .9rem; border: 1px solid hsl(var(--border)); border-radius: 6px;

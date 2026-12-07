@@ -123,7 +123,8 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         }
     }
 
-    public async IAsyncEnumerable<Dictionary<string, object?>> Read(ApiInputStep api, [EnumeratorCancellation] CancellationToken ct)
+    public async IAsyncEnumerable<Dictionary<string, object?>> Read(ApiInputStep api, [EnumeratorCancellation] CancellationToken ct,
+        Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         totalTimeout.CancelAfter(TimeSpan.FromMinutes(10));
@@ -166,6 +167,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             }
             foreach (var row in records)
             {
+                if (stopRequested is not null && await stopRequested(ct)) yield break;
                 if (++rows > MaxRows) throw new PipelineDataException($"API exceeded the {MaxRows} row limit.", api.Id);
                 yield return row;
             }

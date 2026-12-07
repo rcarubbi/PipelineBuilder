@@ -33,7 +33,6 @@ public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvi
         Directory.CreateDirectory(directory);
         return Path.Combine(directory, name);
     }
-    public string OutputDirectory => Path.Combine(Root(options.Value.OutputRoot), "runs");
 
     private string Root(string configuredRoot) => Path.GetFullPath(configuredRoot, environment.ContentRootPath);
 

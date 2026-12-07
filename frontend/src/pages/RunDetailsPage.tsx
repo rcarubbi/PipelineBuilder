@@ -30,7 +30,8 @@ export function RunDetailsPage({ runId }: { runId: string }) {
         setError('');
         setFailedStep('');
         setPipelineName(result.pipelineName ?? '');
-        if (result.status === 'Succeeded') {
+        if (result.status !== 'Queued') {
+          // Committed parts stay listed after a later failure or Stop; unfinished files are never registered.
           try { setOutputs((await api.outputFiles()).filter(file => file.runId === result.id).map(file => ({ fileName: file.fileName, size: file.size }))); }
           catch { setOutputs([]); }
         }
@@ -60,6 +61,19 @@ export function RunDetailsPage({ runId }: { runId: string }) {
       setRun(await api.getRun(runId));
     } catch (ex) {
       setError(ex instanceof Error ? ex.message : 'Could not cancel this execution.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stop() {
+    setBusy(true);
+    setError('');
+    try {
+      await api.stop(runId);
+      setRun(await api.getRun(runId));
+    } catch (ex) {
+      setError(ex instanceof Error ? ex.message : 'Could not stop this execution.');
     } finally {
       setBusy(false);
     }
@@ -114,7 +128,9 @@ export function RunDetailsPage({ runId }: { runId: string }) {
         {(run.status === 'Failed' || run.status === 'Interrupted') &&
           <Button disabled={busy} onClick={() => void retry()}>{busy ? 'Queueing retry…' : 'Retry from beginning'}</Button>}
         {retryId && <p role="status">Retry queued: <a href={`/run/${encodeURIComponent(retryId)}`}><code>{retryId}</code></a></p>}
-        {activeStatuses.has(run.status) && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
+        {run.status === 'Queued' && <Button variant="destructive" disabled={busy} onClick={() => void cancel()}>{busy ? 'Cancelling…' : 'Cancel execution'}</Button>}
+        {run.status === 'Running' && <Button variant="destructive" disabled={busy || run.stopState === 'Requested'}
+          onClick={() => void stop()}>{busy ? 'Stopping…' : run.stopState === 'Requested' ? 'Stop requested' : 'Stop execution'}</Button>}
         {outputs.length > 0 && <section className="run-output-files" aria-label="Output files">
           <h3>Output files</h3>
           {outputs.map(file => <p key={file.fileName}><a href={`/api/v1/files/outputs/${run.id}/${encodeURIComponent(file.fileName)}`} download>{file.fileName}</a> · {formatBytes(file.size)}</p>)}
@@ -139,7 +155,8 @@ function stepLabel(step: Step) {
   };
   if (step.type === 'read' || step.type === 'write') {
     const provider = step.provider.providerType;
-    const name = provider === 'postgres' ? 'PostgreSQL' : provider === 'api' ? 'API' : provider[0].toUpperCase() + provider.slice(1);
+    const name = provider === 'postgres' ? 'PostgreSQL' : provider === 'api' ? 'API'
+      : provider === 'rabbitmq' ? 'RabbitMQ' : provider[0].toUpperCase() + provider.slice(1);
     return `${name} ${step.type === 'read' ? 'input' : 'output'}`;
   }
   return labels[step.type];
@@ -148,7 +165,8 @@ function stepLabel(step: Step) {
 function executionStepLabel(stepType: string) {
   const labels: Record<string, string> = {
     'Read (CSV)': 'Read CSV', 'Read (Excel)': 'Read Excel', 'Read (Parquet)': 'Read Parquet',
-    'Read (API)': 'Read from API', 'Read (PostgreSQL)': 'Read from PostgreSQL',
+    'Read (API)': 'Read from API', 'Read (PostgreSQL)': 'Read from PostgreSQL', 'Read (RabbitMQ)': 'Read from RabbitMQ',
+    'Write (RabbitMQ)': 'Write to RabbitMQ',
     'Write (CSV)': 'Write CSV', 'Write (Excel)': 'Write Excel', 'Write (Parquet)': 'Write Parquet',
     CsvStep: 'CSV input', ParquetInputStep: 'Parquet input', ExcelInputStep: 'Excel input', ApiInputStep: 'API input',
     PostgresInputStep: 'PostgreSQL input', MapStep: 'Map / convert', FilterStep: 'Filter', ValidateRowsStep: 'Validate rows',

@@ -1,11 +1,13 @@
 import type { Definition } from './types';
 import { upgradeDefinition } from './upgrade';
 
+export type TemplateCategory = 'Files' | 'Databases' | 'APIs' | 'Messaging';
 export interface PipelineTemplate {
   id: string;
   name: string;
   description: string;
   source: string;
+  category: TemplateCategory;
   definition: Definition;
 }
 
@@ -16,7 +18,7 @@ const legacyPipelineTemplates: PipelineTemplate[] = [
     id: 'postgres-region-sales',
     name: 'PostgreSQL sales by region',
     description: 'Read demo orders from the separate Compose database, then count orders and sum sales by region.',
-    source: 'PostgreSQL',
+    source: 'PostgreSQL', category: 'Databases',
     definition: { formatVersion: 1, steps: [
       { type: 'postgresInput', id: 'demo-postgres', host: 'demo-postgres', port: '5432', database: 'sales_demo',
         username: 'pipeline_reader', password: '${secret.DEMO_POSTGRES_PASSWORD}', sslMode: 'Disable',
@@ -37,7 +39,7 @@ const legacyPipelineTemplates: PipelineTemplate[] = [
     id: 'postgres-order-territories',
     name: 'PostgreSQL orders with territory names',
     description: 'Read demo orders and enrich each row from a unique-key reference CSV.',
-    source: 'PostgreSQL + Lookup',
+    source: 'PostgreSQL + Lookup', category: 'Databases',
     definition: { formatVersion: 1, steps: [
       { type: 'postgresInput', id: 'demo-postgres', host: 'demo-postgres', port: '5432', database: 'sales_demo',
         username: 'pipeline_reader', password: '${secret.DEMO_POSTGRES_PASSWORD}', sslMode: 'Disable',
@@ -60,7 +62,7 @@ const legacyPipelineTemplates: PipelineTemplate[] = [
     id: 'excel-inventory',
     name: 'Excel inventory by warehouse',
     description: 'Read the sample workbook and total stock by warehouse.',
-    source: 'Excel',
+    source: 'Excel', category: 'Files',
     definition: { formatVersion: 1, steps: [
       { type: 'excelInput', id: 'inventory-xlsx', path: 'inventory.xlsx', sheet: 'Inventory', hasHeader: true, schema: [
         { name: 'warehouse', type: 'string', nullable: false },
@@ -78,7 +80,7 @@ const legacyPipelineTemplates: PipelineTemplate[] = [
     id: 'api-open-orders',
     name: 'API open orders by territory',
     description: 'Fetch sample API orders, keep open orders, add territory names from CSV, and summarize sales.',
-    source: 'Sample API',
+    source: 'Sample API', category: 'APIs',
     definition: { formatVersion: 1, steps: [
       { type: 'apiInput', id: 'orders-api', url: 'http://sample-api:8081/orders', schema: [
         { name: 'order_id', type: 'int64', nullable: false },
@@ -104,7 +106,7 @@ const legacyPipelineTemplates: PipelineTemplate[] = [
     id: 'api-orders-territory-join',
     name: 'API orders enriched with territories (join)',
     description: 'Keep open API orders and enrich them with territory names from the sample CSV using a left join.',
-    source: 'Sample API + CSV join',
+    source: 'Sample API + CSV join', category: 'APIs',
     definition: { formatVersion: 1, steps: [
       { type: 'apiInput', id: 'orders-api', url: 'http://sample-api:8081/orders', schema: [
         { name: 'order_id', type: 'int64', nullable: false },
@@ -128,11 +130,11 @@ const postgresOutputTemplate: PipelineTemplate = {
   id: 'customers-to-postgres',
   name: 'Customers CSV to PostgreSQL',
   description: 'Load customers.csv into public.imported_customers on the Compose PostgreSQL demo instance. Upsert by customer ID; configure another writable database in the provider properties.',
-  source: 'CSV → PostgreSQL',
+  source: 'CSV → PostgreSQL', category: 'Databases',
   definition: {
     formatVersion: 2,
     steps: [
-      { type: 'read', id: 'customers-read', provider: {
+      { type: 'read', id: 'customers-read', criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'csv', id: 'customers-source', path: 'customers.csv', schema: [
           { name: 'id', type: 'int64', nullable: false },
           { name: 'name', type: 'string', nullable: false },
@@ -153,11 +155,11 @@ const apiOutputTemplate: PipelineTemplate = {
   id: 'customers-to-api',
   name: 'Customers CSV to API',
   description: 'Send sample customer rows to the Compose sample API’s in-memory /customers endpoint. It upserts by ID; each row is sent separately.',
-  source: 'CSV → HTTP API',
+  source: 'CSV → HTTP API', category: 'APIs',
   definition: {
     formatVersion: 2,
     steps: [
-      { type: 'read', id: 'customers-read', provider: {
+      { type: 'read', id: 'customers-read', criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'csv', id: 'customers-source', path: 'customers.csv', schema: [
           { name: 'id', type: 'int64', nullable: false },
           { name: 'name', type: 'string', nullable: false },
@@ -173,8 +175,79 @@ const apiOutputTemplate: PipelineTemplate = {
   },
 };
 
+const rabbitSchema = [
+  { name: 'id', type: 'int64' as const, nullable: false },
+  { name: 'message', type: 'string' as const, nullable: true },
+];
+
+const rabbitConnection = {
+  host: 'rabbitmq', port: '5672', username: 'pipelines', password: '${secret.RABBITMQ_PASSWORD}', virtualHost: '/',
+};
+
+const rabbitToCsvTemplate: PipelineTemplate = {
+  id: 'rabbitmq-to-csv',
+  name: 'RabbitMQ queue to CSV',
+  description: 'Drain the demo pipeline-in queue in batches of 100, acknowledging each batch only after the CSV part commits.',
+  source: 'RabbitMQ → CSV', category: 'Messaging',
+  definition: {
+    formatVersion: 2,
+    steps: [
+      { type: 'read', id: 'rabbit-read', criteria: { kind: 'endOfInput' }, batchSize: 100, maxBatchIntervalMilliseconds: 1000, provider: {
+        providerType: 'rabbitmq', id: 'rabbit-source', ...rabbitConnection, queue: 'pipeline-in', exchange: '', routingKey: '',
+        schema: rabbitSchema, idleTimeoutMilliseconds: 5000, acknowledgmentMode: 'AfterDownstreamCommit', invalidMessageBehavior: 'Fail',
+      } },
+      { type: 'write', id: 'csv-write', provider: {
+        providerType: 'csv', id: 'csv-destination', path: 'rabbit_messages.csv', schema: [], delimiter: ',', hasHeader: true,
+      } },
+    ],
+  },
+};
+
+const rabbitToRabbitTemplate: PipelineTemplate = {
+  id: 'rabbitmq-to-rabbitmq',
+  name: 'RabbitMQ queue to RabbitMQ exchange',
+  description: 'Consume pipeline-in and republish each validated message to the pipeline-events exchange with routing key processed.',
+  source: 'RabbitMQ → RabbitMQ', category: 'Messaging',
+  definition: {
+    formatVersion: 2,
+    steps: [
+      { type: 'read', id: 'rabbit-read', criteria: { kind: 'endOfInput' }, batchSize: 50, maxBatchIntervalMilliseconds: 500, provider: {
+        providerType: 'rabbitmq', id: 'rabbit-source', ...rabbitConnection, queue: 'pipeline-in', exchange: '', routingKey: '',
+        schema: rabbitSchema, idleTimeoutMilliseconds: 5000, acknowledgmentMode: 'AfterDownstreamCommit', invalidMessageBehavior: 'WarnAndSkip',
+      } },
+      { type: 'write', id: 'rabbit-write', provider: {
+        providerType: 'rabbitmq', id: 'rabbit-destination', ...rabbitConnection, queue: '', exchange: 'pipeline-events',
+        routingKey: 'processed', schema: [],
+      } },
+    ],
+  },
+};
+
+const rabbitContinuousTemplate: PipelineTemplate = {
+  id: 'rabbitmq-continuous',
+  name: 'RabbitMQ continuous capture',
+  description: 'Stay subscribed until stopped (or 1000 records), acknowledge on receipt, and skip malformed messages with a warning.',
+  source: 'RabbitMQ (continuous)', category: 'Messaging',
+  definition: {
+    formatVersion: 2,
+    steps: [
+      { type: 'read', id: 'rabbit-read', criteria: { kind: 'manualStop' }, maxRecords: 1000, batchSize: 25, maxBatchIntervalMilliseconds: 1000, provider: {
+        providerType: 'rabbitmq', id: 'rabbit-source', ...rabbitConnection, queue: 'pipeline-in', exchange: '', routingKey: '',
+        schema: rabbitSchema, idleTimeoutMilliseconds: 10000, acknowledgmentMode: 'OnReceipt', invalidMessageBehavior: 'WarnAndSkip',
+      } },
+      { type: 'filter', id: 'has-message', criteria: { kind: 'null', column: 'message', isNull: false } },
+      { type: 'write', id: 'csv-write', provider: {
+        providerType: 'csv', id: 'csv-destination', path: 'rabbit_continuous.csv', schema: [], delimiter: ',', hasHeader: true,
+      } },
+    ],
+  },
+};
+
 export const pipelineTemplates: PipelineTemplate[] = [
   ...legacyPipelineTemplates.map(template => ({ ...template, definition: upgradeDefinition(template.definition) })),
   postgresOutputTemplate,
   apiOutputTemplate,
+  rabbitToCsvTemplate,
+  rabbitToRabbitTemplate,
+  rabbitContinuousTemplate,
 ];

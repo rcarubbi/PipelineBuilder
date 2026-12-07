@@ -58,7 +58,7 @@ internal static class PostgresInputReader
     }
 
     public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PostgresInputStep postgres, ResiliencePipeline resilience,
-        [EnumeratorCancellation] CancellationToken ct)
+        [EnumeratorCancellation] CancellationToken ct, Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         await PostgresConnection.ValidateHost(postgres.Host, postgres.Id, ct);
         PostgresSession session;
@@ -84,6 +84,7 @@ internal static class PostgresInputReader
             while (hasRow)
             {
                 ct.ThrowIfCancellationRequested();
+                if (stopRequested is not null && await stopRequested(ct)) yield break;
                 rowNumber++;
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);
                 for (var index = 0; index < reader.FieldCount; index++)

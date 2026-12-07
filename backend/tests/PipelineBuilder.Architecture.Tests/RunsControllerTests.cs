@@ -21,7 +21,9 @@ public sealed class RunsControllerTests
         var start = new CapturingStartUseCase();
         var controller = new RunsController(start, new UnusedUseCase<GetRunInput, GetRunOutput>(),
             new UnusedUseCase<CancelRunInput, CancelRunOutput>(), new UnusedUseCase<GetRunHistoryInput, GetRunHistoryOutput>(),
-            new UnusedUseCase<RetryRunInput, RetryRunOutput>())
+            new UnusedUseCase<RetryRunInput, RetryRunOutput>(), new UnusedUseCase<StopRunInput, StopRunOutput>(),
+            new UnusedUseCase<GetPipelineWorkerSettingsInput, PipelineWorkerSettingsOutput>(),
+            new UnusedUseCase<UpdatePipelineWorkerSettingsInput, PipelineWorkerSettingsOutput>())
         {
             ControllerContext = new ControllerContext
             {
