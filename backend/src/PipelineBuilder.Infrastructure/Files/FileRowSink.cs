@@ -33,7 +33,7 @@ internal sealed class FileRowSink : IRowSink
         catch (PipelineDataException ex) { throw new PipelineDataException(ex.Message, request.Provider.Id, ex); }
     }
 
-    public async Task<SinkResult> Write(IAsyncEnumerable<PipelineFiles.PipelineRow> rows, CancellationToken ct)
+    public async Task<SinkResult> Write(IAsyncEnumerable<PipelineRow> rows, CancellationToken ct)
     {
         if (await _request.IsCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
         _file = new RunOutputFile(_outputPath);
@@ -55,10 +55,10 @@ internal sealed class FileRowSink : IRowSink
 
     public void Dispose() => _file?.Dispose();
 
-    private async Task<long> WriteBatched(IAsyncEnumerable<PipelineFiles.PipelineRow> rows, CancellationToken ct)
+    private async Task<long> WriteBatched(IAsyncEnumerable<PipelineRow> rows, CancellationToken ct)
     {
         long written = 0;
-        List<PipelineFiles.PipelineRow> inheritedBatch = [];
+        List<PipelineRow> inheritedBatch = [];
         long currentBatch = long.MinValue;
         var unbatchedPart = 1L;
         await foreach (var entry in rows.WithCancellation(ct))
@@ -113,7 +113,7 @@ internal sealed class FileRowSink : IRowSink
     }
 
     private static async IAsyncEnumerable<Dictionary<string, object?>> WithoutBoundaries(
-        IAsyncEnumerable<PipelineFiles.PipelineRow> rows, List<Func<CancellationToken, Task>> settlements,
+        IAsyncEnumerable<PipelineRow> rows, List<Func<CancellationToken, Task>> settlements,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
         await foreach (var row in rows.WithCancellation(ct))
@@ -134,7 +134,7 @@ internal sealed class FileRowSink : IRowSink
         var parquetSchema = _parquet ? new ParquetSchema(schema.Select(ParquetBatchWriter.CreateField)) : null;
         await using var writer = parquetSchema is null ? null : await ParquetWriter.CreateAsync(parquetSchema, stream, cancellationToken: ct);
         using var textWriter = _csv is not null ? new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true) : null;
-        using var csvWriter = _csv is not null ? new CsvWriter(textWriter!, PipelineFiles.Configuration(_csv.Delimiter, _csv.HasHeader)) : null;
+        using var csvWriter = _csv is not null ? new CsvWriter(textWriter!, SchemaDiscovery.Configuration(_csv.Delimiter, _csv.HasHeader)) : null;
         await using var excelWriter = _excel is not null
             ? new ExcelOutputWriter(stream, outputPath, _excel.Sheet, _request.StepId) : null;
         if (_excel?.HasHeader is true) excelWriter!.Write(schema.Select(column => (object?)column.Name));
@@ -156,7 +156,7 @@ internal sealed class FileRowSink : IRowSink
             else if (excelWriter is not null) excelWriter.Write(schema.Select(column => row[column.Name]));
             else batch.Add(row);
             written++;
-            if (batch.Count == PipelineFiles.BatchSize)
+            if (batch.Count == PipelineRow.BatchSize)
             {
                 await ParquetBatchWriter.Write(writer!, parquetSchema!, schema, batch, ct);
                 batch.Clear();

@@ -72,7 +72,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             }
         }
         var names = sample.SelectMany(row => row.Keys).Distinct(StringComparer.Ordinal);
-        var columns = names.Select(name => PipelineFiles.Infer(name, sample.Select(row => row.GetValueOrDefault(name)).ToArray())).ToArray();
+        var columns = names.Select(name => SchemaDiscovery.Infer(name, sample.Select(row => row.GetValueOrDefault(name)).ToArray())).ToArray();
         if (columns.Length is < 1 or > 200) throw new PipelineDataException("API sample needs 1 to 200 scalar columns.", api.Id);
         return new ApiSchemaDiscoveryRecord(columns, dataPaths.Order(StringComparer.Ordinal).ToArray());
     }
@@ -302,7 +302,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             foreach (var column in api.Schema)
             {
                 var value = item is JsonValue && column.Name == "value" ? item : Navigate(item, column.Name);
-                row[column.Name] = PipelineFiles.ConvertValue(value is null ? null : Scalar(value), column, null, 1, api.Id);
+                row[column.Name] = RowConversion.Convert(value is null ? null : Scalar(value), column, null, 1, api.Id);
             }
             yield return row;
         }
@@ -371,7 +371,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             foreach (var column in api.Schema)
             {
                 var field = XmlField(item, column.Name) ?? (column.Name == "value" ? item.Value : null);
-                row[column.Name] = PipelineFiles.ConvertValue(field, column, null, 1, api.Id);
+                row[column.Name] = RowConversion.Convert(field, column, null, 1, api.Id);
             }
             yield return row;
         }

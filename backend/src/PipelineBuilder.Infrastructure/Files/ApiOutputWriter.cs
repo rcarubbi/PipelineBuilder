@@ -10,7 +10,7 @@ internal static class ApiOutputWriter
     private const int MaximumBatchSize = 1024;
     private const int MaximumRequestBytes = 1_048_576;
 
-    public static async Task<long> Write(HttpDataProvider provider, IAsyncEnumerable<PipelineFiles.PipelineRow> rows,
+    public static async Task<long> Write(HttpDataProvider provider, IAsyncEnumerable<PipelineRow> rows,
         Column[] schema, int providerBatchSize, int inheritedBatchSize, PipelineApiClient client,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
@@ -82,7 +82,7 @@ internal static class ApiOutputWriter
                 inheritedRows++;
                 if (providerBatchSize > 0 && batch.Count >= providerBatchSize ||
                     inheritedBatchSize > 0 && inheritedRows >= inheritedBatchSize ||
-                    inheritedBatchSize == 0 && providerBatchSize == 0 && batch.Count >= PipelineFiles.BatchSize)
+                    inheritedBatchSize == 0 && providerBatchSize == 0 && batch.Count >= PipelineRow.BatchSize)
                     await Flush();
             }
 

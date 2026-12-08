@@ -11,7 +11,7 @@ internal static class PostgresOutputWriter
     private const int CancellationCheckInterval = 1024;
 
     public static async Task<long> Write(SqlDataProvider provider, Column[] schema,
-        IAsyncEnumerable<PipelineFiles.PipelineRow> rows, int batchSize,
+        IAsyncEnumerable<PipelineRow> rows, int batchSize,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         await PostgresConnection.ValidateHost(provider.Host, provider.Id, ct);
@@ -45,11 +45,11 @@ internal static class PostgresOutputWriter
         }
     }
 
-    private static async IAsyncEnumerable<List<PipelineFiles.PipelineRow>> RowsByBatch(
-        IAsyncEnumerable<PipelineFiles.PipelineRow> rows, int batchSize,
+    private static async IAsyncEnumerable<List<PipelineRow>> RowsByBatch(
+        IAsyncEnumerable<PipelineRow> rows, int batchSize,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        List<PipelineFiles.PipelineRow> batch = [];
+        List<PipelineRow> batch = [];
         long? batchNumber = null;
         await foreach (var row in rows.WithCancellation(ct))
         {
@@ -68,7 +68,7 @@ internal static class PostgresOutputWriter
             }
             batchNumber = row.BatchNumber;
             batch.Add(row);
-            if (batchSize == 0 && row.BatchNumber == 0 && batch.Count >= PipelineFiles.BatchSize)
+            if (batchSize == 0 && row.BatchNumber == 0 && batch.Count >= PipelineRow.BatchSize)
             {
                 yield return batch;
                 batch = [];
@@ -77,7 +77,7 @@ internal static class PostgresOutputWriter
         if (batch.Count > 0) yield return batch;
     }
 
-    private static async IAsyncEnumerable<Dictionary<string, object?>> ToRows(IEnumerable<PipelineFiles.PipelineRow> rows)
+    private static async IAsyncEnumerable<Dictionary<string, object?>> ToRows(IEnumerable<PipelineRow> rows)
     {
         foreach (var row in rows)
             if (!row.IsBoundary)

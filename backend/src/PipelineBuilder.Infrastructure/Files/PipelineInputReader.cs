@@ -65,7 +65,7 @@ internal static class PipelineInputReader
                 for (var i = 0; i < csvInput.Schema.Length; i++)
                 {
                     var column = csvInput.Schema[i];
-                    row[column.Name] = PipelineFiles.ConvertValue(csvInput.HasHeader ? csv.GetField(column.Name) : csv.GetField(i), column, null, rowNumber, input.Id);
+                    row[column.Name] = RowConversion.Convert(csvInput.HasHeader ? csv.GetField(column.Name) : csv.GetField(i), column, null, rowNumber, input.Id);
                 }
                 yield return row;
             }
@@ -99,7 +99,7 @@ internal static class PipelineInputReader
                         text = column.Type == ColumnType.Date ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
                             : DateTime.SpecifyKind(date, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);
                     }
-                    row[column.Name] = PipelineFiles.ConvertValue(text, column, null, rowNumber, input.Id);
+                    row[column.Name] = RowConversion.Convert(text, column, null, rowNumber, input.Id);
                 }
                 yield return row;
             }
@@ -132,7 +132,7 @@ internal static class PipelineInputReader
                             text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                         else if (value is DateTime timestamp && column.Type == ColumnType.Timestamp)
                             text = DateTime.SpecifyKind(timestamp, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);
-                        row[column.Name] = PipelineFiles.ConvertValue(text, column, null, i + 1, input.Id);
+                        row[column.Name] = RowConversion.Convert(text, column, null, i + 1, input.Id);
                     }
                     yield return row;
                 }

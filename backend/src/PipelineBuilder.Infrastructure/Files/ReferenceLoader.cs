@@ -7,12 +7,12 @@ using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-public sealed partial class PipelineFiles
+internal sealed class ReferenceLoader(ServerPaths paths, IRowEndpoints endpoints)
 {
     private const long MaxReferenceBytes = 50 * 1024 * 1024;
     private const int MaxReferenceRows = 100_000;
 
-    private sealed record ReferenceMatching(string[] InputKeys, string[] ReferenceKeys, JoinColumnMapping[] Columns,
+    internal sealed record ReferenceMatching(string[] InputKeys, string[] ReferenceKeys, JoinColumnMapping[] Columns,
         Func<IReadOnlyDictionary<string, object?>, string[], object?> ReadKey)
     {
         public static ReferenceMatching Create(ReferenceStep step) => step switch
@@ -26,7 +26,7 @@ public sealed partial class PipelineFiles
         };
     }
 
-    private async Task<Dictionary<object, object?[]>> LoadReference(ReferenceStep step, ReferenceMatching matching,
+    public async Task<Dictionary<object, object?[]>> Load(ReferenceStep step, ReferenceMatching matching,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         var provider = step.Reference.Provider;
@@ -47,10 +47,13 @@ public sealed partial class PipelineFiles
         var rowNumber = 0;
         try
         {
-            await foreach (var row in PipelineInputReader.Read(provider, path, apiClient, postgresResilience, ct))
+            await using var source = endpoints.CreateSource(provider, null);
+            await source.Open(ct);
+            await foreach (var input in source.Read(ct))
             {
+                var row = input.Values!;
                 ct.ThrowIfCancellationRequested();
-                if (++rowNumber % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
+                if (++rowNumber % PipelineRow.BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.", ct);
                 if (rowNumber > MaxReferenceRows)
                     throw new PipelineDataException($"{operation} reference exceeds the {MaxReferenceRows} row limit.", provider.Id);
                 var key = matching.ReadKey(row, matching.ReferenceKeys);
@@ -99,7 +102,7 @@ public sealed partial class PipelineFiles
             throw new PipelineDataException($"Parquet {operation.ToLowerInvariant()} reference exceeds the row or decoded-size limit.", blockId);
     }
 
-    private static async IAsyncEnumerable<PipelineRow> ApplyReference(IAsyncEnumerable<PipelineRow> rows, ReferenceStep step,
+    public static async IAsyncEnumerable<PipelineRow> Apply(IAsyncEnumerable<PipelineRow> rows, ReferenceStep step,
         ReferenceMatching matching, Dictionary<object, object?[]> index, Func<CancellationToken, Task<bool>> isCancelled,
         [EnumeratorCancellation] CancellationToken ct)
     {
@@ -108,7 +111,7 @@ public sealed partial class PipelineFiles
         {
             ct.ThrowIfCancellationRequested();
             if (entry.IsBoundary) { yield return entry; continue; }
-            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            if (++processed % PipelineRow.BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             var key = matching.ReadKey(entry.Values, matching.InputKeys);
             object?[]? matched = null;
             if (key is null || !index.TryGetValue(key, out matched))
@@ -124,7 +127,7 @@ public sealed partial class PipelineFiles
                 var target = matching.Columns[i].Target;
                 var value = matched?[i];
                 result[target.Name] = step is LookupStep ? value :
-                    ConvertValue(ValueConversion.Format(value), target, null, entry.RecordNumber, step.Id);
+                    RowConversion.Convert(ValueConversion.Format(value), target, null, entry.RecordNumber, step.Id);
             }
             yield return new(result, entry.RecordNumber, entry.BatchNumber);
         }

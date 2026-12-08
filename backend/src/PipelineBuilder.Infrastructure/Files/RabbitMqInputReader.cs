@@ -159,7 +159,7 @@ internal static class RabbitMqInputReader
                     JsonValueKind.False => "false",
                     _ => value.GetRawText()
                 };
-                row[column.Name] = PipelineFiles.ConvertValue(text, column, null, record, blockId);
+                row[column.Name] = RowConversion.Convert(text, column, null, record, blockId);
             }
             return row;
         }

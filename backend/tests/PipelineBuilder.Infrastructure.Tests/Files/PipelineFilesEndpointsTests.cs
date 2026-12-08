@@ -86,7 +86,7 @@ public sealed class PipelineFilesEndpointsTests
 
     private sealed class MemorySink(List<Dictionary<string, object?>> written, Action disposed) : IRowSink
     {
-        public async Task<SinkResult> Write(IAsyncEnumerable<PipelineFiles.PipelineRow> rows, CancellationToken ct)
+        public async Task<SinkResult> Write(IAsyncEnumerable<PipelineRow> rows, CancellationToken ct)
         {
             await foreach (var row in rows.WithCancellation(ct))
                 if (!row.IsBoundary) written.Add(row.Values);

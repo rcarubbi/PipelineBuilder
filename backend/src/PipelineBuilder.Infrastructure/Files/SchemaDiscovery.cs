@@ -4,13 +4,14 @@ using CsvHelper;
 using CsvHelper.Configuration;
 using ExcelReader.Core.Reader;
 using Parquet;
+using Polly;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-public sealed partial class PipelineFiles
+internal sealed class SchemaDiscovery(ServerPaths paths, PipelineApiClient apiClient, ResiliencePipeline postgresResilience)
 {
     public async Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct)
     {

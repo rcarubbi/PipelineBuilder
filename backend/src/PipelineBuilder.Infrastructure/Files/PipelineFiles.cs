@@ -10,10 +10,9 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 public sealed partial class PipelineFiles : IPipelineFiles
 {
-    private readonly ServerPaths paths;
-    private readonly ResiliencePipeline postgresResilience;
-    private readonly PipelineApiClient apiClient;
     private readonly IRowEndpoints endpoints;
+    private readonly SchemaDiscovery discovery;
+    private readonly ReferenceLoader references;
 
     public PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
         IManagedFileCatalog? catalog = null, ILogger<PipelineFiles>? logger = null)
@@ -24,12 +23,22 @@ public sealed partial class PipelineFiles : IPipelineFiles
     internal PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
         IRowEndpoints endpoints)
     {
-        this.paths = paths;
-        this.postgresResilience = postgresResilience;
-        this.apiClient = apiClient;
         this.endpoints = endpoints;
+        discovery = new SchemaDiscovery(paths, apiClient, postgresResilience);
+        references = new ReferenceLoader(paths, endpoints);
     }
-    internal const int BatchSize = 1024;
+
+    public Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct) =>
+        discovery.Discover(path, delimiter, hasHeader, ct);
+
+    public Task<ColumnRecord[]> DiscoverParquet(string path, CancellationToken ct) => discovery.DiscoverParquet(path, ct);
+
+    public Task<ColumnRecord[]> DiscoverExcel(string path, string sheetName, bool hasHeader, CancellationToken ct) =>
+        discovery.DiscoverExcel(path, sheetName, hasHeader, ct);
+
+    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, CancellationToken ct) => discovery.DiscoverApi(api, ct);
+
+    public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, CancellationToken ct) => discovery.DiscoverPostgres(postgres, ct);
 
     public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
@@ -59,8 +68,8 @@ public sealed partial class PipelineFiles : IPipelineFiles
                 pipeline.Steps.Length >= 2 && pipeline.Steps[^2] is GroupAggregateStep { Mode: AggregateMode.Running }, isCancelled));
             await source.Open(ct);
             var state = new RunState();
-            IAsyncEnumerable<PipelineRow> rows = TrackStep(ReadSource(source, readStep, (inputProvider as IProviderSchema)?.Schema ?? [], state,
-                () => (activeBlock, activeErrorBlock) = (input.Id, inputProvider.Id), isCancelled, isStopRequested, ct), input, stepLogs, ct);
+            IAsyncEnumerable<PipelineRow> rows = stepLogs.Track(RowSourceReader.Read(source, readStep, (inputProvider as IProviderSchema)?.Schema ?? [], state,
+                () => (activeBlock, activeErrorBlock) = (input.Id, inputProvider.Id), isCancelled, isStopRequested, ct), input, ct);
             for (var i = 1; i < pipeline.Steps.Length - 1; i++)
             {
                 var step = pipeline.Steps[i];
@@ -69,15 +78,15 @@ public sealed partial class PipelineFiles : IPipelineFiles
                 if (step is ReferenceStep referenceStep)
                 {
                     await stepLogs.Start(step, ct);
-                    var matching = ReferenceMatching.Create(referenceStep);
-                    var reference = await LoadReference(referenceStep, matching, isCancelled, ct);
-                    rows = ApplyReference(rows, referenceStep, matching, reference, isCancelled, ct);
+                    var matching = ReferenceLoader.ReferenceMatching.Create(referenceStep);
+                    var reference = await references.Load(referenceStep, matching, isCancelled, ct);
+                    rows = ReferenceLoader.Apply(rows, referenceStep, matching, reference, isCancelled, ct);
                 }
                 else if (step is GroupAggregateStep aggregate)
-                    rows = ApplyAggregate(rows, aggregate, isCancelled, ct, aggregate.Mode == AggregateMode.Running);
+                    rows = RowTransforms.ApplyAggregate(rows, aggregate, isCancelled, ct, aggregate.Mode == AggregateMode.Running);
                 else
-                    rows = ApplyRowTransform(rows, step, analysis.Schemas[i].Input, state, isCancelled, ct);
-                rows = TrackStep(rows, step, stepLogs, ct);
+                    rows = RowTransforms.ApplyRowTransform(rows, step, analysis.Schemas[i].Input, state, isCancelled, ct);
+                rows = stepLogs.Track(rows, step, ct);
             }
             activeBlock = output.Id;
             activeErrorBlock = outputProvider.Id;
@@ -131,12 +140,4 @@ public sealed partial class PipelineFiles : IPipelineFiles
         }
 
     }
-
-    internal sealed record PipelineRow(Dictionary<string, object?> Values, long RecordNumber, long BatchNumber = 0,
-        bool IsBoundary = false, Func<CancellationToken, Task>? Settlement = null, string? GroupKey = null)
-    {
-        public static PipelineRow Boundary(long batchNumber, Func<CancellationToken, Task>? settlement = null) =>
-            new([], 0, batchNumber, true, settlement);
-    }
-    private sealed class RunState { public long Read; public long Rejected; }
 }

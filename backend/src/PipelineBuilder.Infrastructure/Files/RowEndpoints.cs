@@ -20,7 +20,7 @@ internal sealed record SinkResult(long Written, FinalizedRunOutput? Finalized = 
 
 internal interface IRowSink : IDisposable
 {
-    Task<SinkResult> Write(IAsyncEnumerable<PipelineFiles.PipelineRow> rows, CancellationToken ct);
+    Task<SinkResult> Write(IAsyncEnumerable<PipelineRow> rows, CancellationToken ct);
 }
 
 internal interface IRowEndpoints
@@ -100,9 +100,9 @@ internal sealed class RabbitMqRowSource(MessageDataProvider provider, ReadStep? 
     }
 }
 
-internal sealed class DelegateRowSink(Func<IAsyncEnumerable<PipelineFiles.PipelineRow>, CancellationToken, Task<long>> write) : IRowSink
+internal sealed class DelegateRowSink(Func<IAsyncEnumerable<PipelineRow>, CancellationToken, Task<long>> write) : IRowSink
 {
-    public async Task<SinkResult> Write(IAsyncEnumerable<PipelineFiles.PipelineRow> rows, CancellationToken ct) =>
+    public async Task<SinkResult> Write(IAsyncEnumerable<PipelineRow> rows, CancellationToken ct) =>
         new(await write(rows, ct));
 
     public void Dispose() { }

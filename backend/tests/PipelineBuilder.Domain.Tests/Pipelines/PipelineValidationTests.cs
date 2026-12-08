@@ -247,6 +247,22 @@ public sealed class PipelineValidationTests
     }
 
     [TestMethod]
+    public void Analyze_When_ValidationRuleNamesDuplicateOrAreBlank_Then_RejectsDefinition()
+    {
+        _sut = new(1, [
+            DomainSteps.CsvIn("csv", "in.csv", [new("age", ColumnType.Int64)]),
+            new ValidateRowsStep("validate", [
+                new("adult", new NullPredicate("age", false)),
+                new("ADULT", new NullPredicate("age", false)),
+                new(" ", new NullPredicate("age", false))
+            ]),
+            DomainSteps.ParquetOut("out", "out.parquet")
+        ]);
+
+        PipelineValidation.Analyze(_sut).Issues.ShouldContain(issue => issue.BlockId == "validate" && issue.Message.Contains("rule names"));
+    }
+
+    [TestMethod]
     public void Analyze_When_AggregateIsValid_Then_EmitsGroupedOutputSchema()
     {
         _sut = new(1, [

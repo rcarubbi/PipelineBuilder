@@ -91,7 +91,7 @@ internal static class PostgresInputReader
                 {
                     var column = postgres.Schema.Single(item => item.Name == names[index]);
                     var value = reader.IsDBNull(index) ? null : ToText(reader.GetValue(index), column.Type);
-                    row[column.Name] = PipelineFiles.ConvertValue(value, column, null, rowNumber, postgres.Id);
+                    row[column.Name] = RowConversion.Convert(value, column, null, rowNumber, postgres.Id);
                 }
                 // shortcut: failures after rows stream abort this run rather than retrying from row one and duplicating output; restart the run to replay it.
                 yield return row;

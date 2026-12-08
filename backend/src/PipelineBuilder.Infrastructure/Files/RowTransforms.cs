@@ -4,7 +4,7 @@ using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-public sealed partial class PipelineFiles
+internal static class RowTransforms
 {
     private sealed class AggregateGroup(object?[] keys, long rows, object?[] values)
     {
@@ -12,7 +12,7 @@ public sealed partial class PipelineFiles
         public long Rows { get; set; } = rows;
         public object?[] Values { get; } = values;
     }
-    private static async IAsyncEnumerable<PipelineRow> ApplyRowTransform(IAsyncEnumerable<PipelineRow> rows, PipelineStep step,
+    internal static async IAsyncEnumerable<PipelineRow> ApplyRowTransform(IAsyncEnumerable<PipelineRow> rows, PipelineStep step,
         Column[] schema, RunState state, Func<CancellationToken, Task<bool>> isCancelled,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
@@ -21,13 +21,13 @@ public sealed partial class PipelineFiles
         {
             ct.ThrowIfCancellationRequested();
             if (entry.IsBoundary) { yield return entry; continue; }
-            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            if (++processed % PipelineRow.BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             var row = entry.Values;
             switch (step)
             {
                 case MapStep map:
                     row = map.Mappings.ToDictionary(m => m.Target.Name,
-                        m => ConvertValue(ValueConversion.Format(row[m.Source]), m.Target, m.Format, entry.RecordNumber, map.Id),
+                        m => RowConversion.Convert(ValueConversion.Format(row[m.Source]), m.Target, m.Format, entry.RecordNumber, map.Id),
                         StringComparer.Ordinal);
                     break;
                 case FilterStep filter when !filter.Criteria.Evaluate(row, schema):
@@ -47,7 +47,7 @@ public sealed partial class PipelineFiles
         }
     }
 
-    private static async IAsyncEnumerable<PipelineRow> ApplyAggregate(IAsyncEnumerable<PipelineRow> rows, GroupAggregateStep step,
+    internal static async IAsyncEnumerable<PipelineRow> ApplyAggregate(IAsyncEnumerable<PipelineRow> rows, GroupAggregateStep step,
         Func<CancellationToken, Task<bool>> isCancelled,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct, bool batchMode)
     {
@@ -74,7 +74,7 @@ public sealed partial class PipelineFiles
                 continue;
             }
             lastBatch = entry.BatchNumber;
-            if (++processed % BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
+            if (++processed % PipelineRow.BatchSize == 0 && await isCancelled(ct)) throw new OperationCanceledException("Run cancelled.");
             try
             {
                 var values = entry.Values;
@@ -129,7 +129,7 @@ public sealed partial class PipelineFiles
         foreach (var group in groups)
         {
             ct.ThrowIfCancellationRequested();
-            if (++outputRecord % BatchSize == 0 && await isCancelled(ct))
+            if (++outputRecord % PipelineRow.BatchSize == 0 && await isCancelled(ct))
                 throw new OperationCanceledException("Run cancelled.", ct);
             var values = new Dictionary<string, object?>(StringComparer.Ordinal);
             for (var i = 0; i < step.GroupBy.Length; i++) values[step.GroupBy[i]] = group.Keys[i];
@@ -137,7 +137,7 @@ public sealed partial class PipelineFiles
             {
                 var aggregate = step.Aggregations[i];
                 var value = aggregate.Operation == AggregateOperation.Count ? group.Rows : group.Values[i];
-                values[aggregate.Target.Name] = ConvertValue(ValueConversion.Format(value), aggregate.Target, null, outputRecord, step.Id);
+                values[aggregate.Target.Name] = RowConversion.Convert(ValueConversion.Format(value), aggregate.Target, null, outputRecord, step.Id);
             }
             resultRows.Add(new(values, outputRecord, GroupKey:
                 string.Join("|", group.Keys.Select(value => ValueConversion.Format(value) ?? ""))));
@@ -159,13 +159,4 @@ public sealed partial class PipelineFiles
         (IComparable a, _) => a.CompareTo(right),
         _ => throw new InvalidOperationException("Unsupported Min/Max type.")
     };
-
-    internal static object? ConvertValue(string? text, Column column, string? format, long row, string blockId)
-    {
-        try { return ValueConversion.Convert(text, column, format); }
-        catch (Exception ex) when (ex is FormatException or OverflowException)
-        {
-            throw new PipelineDataException($"Record {row}, column '{column.Name}' cannot be converted to {column.Type}; check nullability, format, precision and scale.", blockId);
-        }
-    }
 }

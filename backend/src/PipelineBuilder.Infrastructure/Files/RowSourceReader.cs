@@ -3,9 +3,9 @@ using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
-public sealed partial class PipelineFiles
+internal static class RowSourceReader
 {
-    private static async IAsyncEnumerable<PipelineRow> ReadSource(IRowSource source, ReadStep? readStep, Column[] schema,
+    internal static async IAsyncEnumerable<PipelineRow> Read(IRowSource source, ReadStep? readStep, Column[] schema,
         RunState state, Action onStart, Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
@@ -70,7 +70,7 @@ public sealed partial class PipelineFiles
                 if (readStep is null)
                 {
                     state.Read++;
-                    if (state.Read % BatchSize == 0 && await isCancelled(token))
+                    if (state.Read % PipelineRow.BatchSize == 0 && await isCancelled(token))
                         throw new OperationCanceledException("Run cancelled.");
                     yield return new(row!, state.Read, batchNumber);
                     continue;
