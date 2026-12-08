@@ -22,6 +22,6 @@ public sealed class DefinitionValidator : AbstractValidator<DefinitionRecord>
                 context.AddFailure("Action and provider block IDs must be unique.");
         });
         RuleForEach(definition => definition.Steps).Custom((step, context) =>
-            DefinitionStepRouter.Validate(step, context.AddFailure));
+            DefinitionStepRules.Validate(step, context.AddFailure));
     }
 }

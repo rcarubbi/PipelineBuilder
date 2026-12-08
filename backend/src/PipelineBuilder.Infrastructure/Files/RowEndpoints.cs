@@ -39,20 +39,28 @@ internal sealed class RowEndpoints : IRowEndpoints
     public RowEndpoints(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
         IManagedFileCatalog? catalog, ILogger? logger)
     {
-        IRowSource Plain(DataProvider provider, ReadStep? _) =>
-            new ProviderRowSource(provider, provider is IFilePath file ? paths.Input(file.Path) : null, apiClient, postgresResilience);
+        IRowSource Csv(DataProvider provider, ReadStep? _) =>
+            new ProviderRowSource(ct => CsvInputReader.Read((CsvDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
+        IRowSource Excel(DataProvider provider, ReadStep? _) =>
+            new ProviderRowSource(ct => ExcelInputReader.Read((ExcelDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
+        IRowSource Parquet(DataProvider provider, ReadStep? _) =>
+            new ProviderRowSource(ct => ParquetInputReader.Read((ParquetDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
+        IRowSource Http(DataProvider provider, ReadStep? _) =>
+            new ProviderRowSource(ct => apiClient.Read((HttpDataProvider)provider, ct, null));
+        IRowSource Sql(DataProvider provider, ReadStep? _) =>
+            new ProviderRowSource(ct => PostgresInputReader.Read((SqlDataProvider)provider, postgresResilience, ct, null));
         IRowSink FileSink(SinkRequest request) => new FileRowSink(request, paths, catalog);
         _endpoints = new Dictionary<Type, Endpoint>
         {
-            [typeof(CsvDataProvider)] = new(Plain, FileSink),
-            [typeof(ExcelDataProvider)] = new(Plain, FileSink),
-            [typeof(ParquetDataProvider)] = new(Plain, FileSink),
-            [typeof(HttpDataProvider)] = new(Plain, request => new DelegateRowSink((rows, ct) =>
+            [typeof(CsvDataProvider)] = new(Csv, FileSink),
+            [typeof(ExcelDataProvider)] = new(Excel, FileSink),
+            [typeof(ParquetDataProvider)] = new(Parquet, FileSink),
+            [typeof(HttpDataProvider)] = new(Http, request => new DelegateRowSink((rows, ct) =>
             {
                 var api = (HttpDataProvider)request.Provider;
                 return ApiOutputWriter.Write(api, rows, request.Schema, api.BatchSize, request.ReadBatchSize, apiClient, request.IsCancelled, ct);
             })),
-            [typeof(SqlDataProvider)] = new(Plain, request => new DelegateRowSink((rows, ct) =>
+            [typeof(SqlDataProvider)] = new(Sql, request => new DelegateRowSink((rows, ct) =>
                 PostgresOutputWriter.Write((SqlDataProvider)request.Provider, request.Schema, rows, request.ReadBatchSize, request.IsCancelled, ct))),
             [typeof(MessageDataProvider)] = new((provider, read) => new RabbitMqRowSource((MessageDataProvider)provider, read, logger),
                 request => new DelegateRowSink((rows, ct) =>
@@ -69,19 +77,17 @@ internal sealed class RowEndpoints : IRowEndpoints
 
 }
 
-internal sealed class ProviderRowSource(DataProvider provider, string? path, PipelineApiClient apiClient,
-    ResiliencePipeline postgresResilience) : IRowSource
+internal sealed class ProviderRowSource(Func<CancellationToken, IAsyncEnumerable<Dictionary<string, object?>>> read) : IRowSource
 {
     public Task Open(CancellationToken ct) => Task.CompletedTask;
 
     public async IAsyncEnumerable<InputRow> Read([EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var row in PipelineInputReader.Read(provider, path, apiClient, postgresResilience, ct)) yield return new(row);
+        await foreach (var row in read(ct)) yield return new(row);
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
-
 internal sealed class RabbitMqRowSource(MessageDataProvider provider, ReadStep? read, ILogger? logger) : IRowSource
 {
     private RabbitMqInputSession? _session;
