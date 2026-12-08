@@ -1,3 +1,4 @@
+import { providerLabel } from '../pipeline/providers';
 import { useEffect, useState } from 'react';
 import { api } from '../pipeline/api';
 import type { Run } from '../pipeline/types';
@@ -157,9 +158,7 @@ function stepLabel(step: Step) {
   };
   if (step.type === 'read' || step.type === 'write') {
     const provider = step.provider.providerType;
-    const name = provider === 'postgres' ? 'PostgreSQL' : provider === 'api' ? 'API'
-      : provider === 'rabbitmq' ? 'RabbitMQ' : provider[0].toUpperCase() + provider.slice(1);
-    return `${name} ${step.type === 'read' ? 'input' : 'output'}`;
+    return `${providerLabel(provider)} ${step.type === 'read' ? 'input' : 'output'}`;
   }
   return labels[step.type];
 }

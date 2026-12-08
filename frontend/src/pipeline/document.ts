@@ -1,3 +1,4 @@
+import { isProviderType } from './providers';
 import type { Workspace } from 'blockly/core';
 import type { Column, DataProvider, Definition, PipelineDocument, PipelineTrigger, Step } from './types';
 import { upgradeDefinition } from './upgrade';
@@ -67,7 +68,7 @@ function normalizeDefinition(value: unknown): Definition {
       if (typeof provider.sslEnabled !== 'boolean') provider.sslEnabled = false;
       if (typeof provider.publishUpdateEvents !== 'boolean') provider.publishUpdateEvents = false;
     }
-    if (typeof provider.providerType !== 'string' || !['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq'].includes(provider.providerType)) throw new Error('Definition contains an unsupported data provider.');
+    if (!isProviderType(provider.providerType)) throw new Error('Definition contains an unsupported data provider.');
     return provider as unknown as DataProvider;
   };
   const steps = value.steps.map((raw): Step => {

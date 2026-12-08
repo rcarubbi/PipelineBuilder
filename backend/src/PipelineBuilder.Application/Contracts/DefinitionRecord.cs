@@ -210,6 +210,7 @@ public sealed record PipelineCompletionTriggerRecord(string Id, string SourcePip
     string Result, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record RabbitMqStartTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record RabbitMqStopTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
+public sealed record UnsupportedTriggerRecord(string Id) : PipelineTriggerRecord(Id);
 public sealed record SavedPipelineRecord(Guid Id, int Revision, DocumentRecord Document);
 public sealed record PipelineSummaryRecord(Guid Id, string Name, int Revision, string[] Environments);
 public static class RunStatuses

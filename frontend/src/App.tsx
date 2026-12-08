@@ -1,3 +1,4 @@
+import { isProviderBlockType } from './pipeline/providers';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import type { EditorHandle } from './blockly/BlockEditor';
 import { Icon, IconButton, IconLink } from './components/Icon';
@@ -152,7 +153,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   const schemas = definition ? (analysis?.schemas ?? inferSchemas(definition)) : [];
   const selectedSchema = schemas.find(s => s.blockId === selectedId) ?? (selected ? {
     input: workspaceTools.current?.schemaBefore(selected) ?? [],
-    output: ['provider_csv', 'provider_parquet', 'provider_excel', 'provider_api', 'provider_postgres', 'provider_rabbitmq'].includes(selected.type) ? workspaceTools.current?.getBlockData(selected).schema ?? []
+    output: isProviderBlockType(selected.type) ? workspaceTools.current?.getBlockData(selected).schema ?? []
       : selected.type === 'pipeline_read' ? workspaceTools.current?.getBlockData(selected.getInputTargetBlock('PROVIDER') ?? selected).schema ?? []
       : selected.type === 'pipeline_map' ? (workspaceTools.current?.getBlockData(selected).mappings ?? []).map(m => m.target)
         : ['pipeline_write', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].includes(selected.type) ? [] : workspaceTools.current?.schemaBefore(selected) ?? [],

@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Providers;
 
 namespace PipelineBuilder.Infrastructure.Persistence;
 
@@ -202,6 +203,8 @@ internal sealed class ScheduleEntity
 
 internal static class StoredJson
 {
+    private static readonly HashSet<string> StepKinds = ContractDiscriminators.Of<StepRecord>();
+
     public static JsonSerializerOptions Options { get; } = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
@@ -313,14 +316,12 @@ internal static class StoredJson
         if (type.GetString() is "lookup" or "join")
             return !step.TryGetProperty("provider", out var referenceProvider) ||
                    referenceProvider.ValueKind == JsonValueKind.Null || IsSupportedProvider(referenceProvider);
-        return type.GetString() is "csv" or "map" or "filter" or "validateRows" or "groupAggregate" or
-            "lookup" or "join" or "parquet" or "csvOutput" or "parquetInput" or "excelInput" or "excelOutput" or
-            "apiInput" or "postgresInput";
+        return StepKinds.Contains(type.GetString()!);
     }
 
     private static bool IsSupportedProvider(JsonElement provider) => provider.ValueKind == JsonValueKind.Object &&
         provider.TryGetProperty("providerType", out var type) && type.ValueKind == JsonValueKind.String &&
-        type.GetString() is "csv" or "excel" or "parquet" or "api" or "postgres" or "rabbitmq";
+        DataProviderModules.All.Any(module => module.Kind == type.GetString());
 
     private static bool IsSupportedTrigger(JsonElement trigger)
     {
@@ -336,23 +337,11 @@ internal static class StoredJson
             "pipeline" => HasString(trigger, "id") && HasString(trigger, "sourcePipelineId") &&
                           HasString(trigger, "sourceEnvironment") && HasString(trigger, "result") &&
                           HasStringArray(trigger, "environments"),
-            "rabbitmqStart" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
-                               trigger.TryGetProperty("provider", out var startProvider) &&
-                               HasRabbitMqProvider(startProvider, requireQueue: true),
-            "rabbitmqStop" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
-                              trigger.TryGetProperty("provider", out var stopProvider) &&
-                              HasRabbitMqProvider(stopProvider, requireQueue: false),
+            "rabbitmqStart" or "rabbitmqStop" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
+                trigger.TryGetProperty("provider", out var messageProvider) && IsSupportedProvider(messageProvider),
             _ => false,
         };
     }
-
-    private static bool HasRabbitMqProvider(JsonElement provider, bool requireQueue) =>
-        provider.ValueKind == JsonValueKind.Object && IsSupportedProvider(provider) &&
-        HasString(provider, "host") && HasString(provider, "port") && HasString(provider, "username") &&
-        HasString(provider, "virtualHost") &&
-        (requireQueue
-            ? HasString(provider, "queue")
-            : HasString(provider, "exchange") && HasString(provider, "routingKey"));
 
     private static bool HasString(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String;

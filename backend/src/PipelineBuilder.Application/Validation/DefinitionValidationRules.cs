@@ -1,95 +1,20 @@
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Application.Validation;
 
 internal static class DataProviderRecordRules
 {
-    private static readonly IReadOnlyDictionary<Type, Func<DataProviderRecord, bool>> SchemaRules =
-        new Dictionary<Type, Func<DataProviderRecord, bool>>
-        {
-            [typeof(CsvProviderRecord)] = provider =>
-            {
-                var csv = (CsvProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(csv.Path) && ValidColumns(csv.Schema) && ValidDelimiter(csv.Delimiter);
-            },
-            [typeof(ExcelProviderRecord)] = provider =>
-            {
-                var excel = (ExcelProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(excel.Path) && !string.IsNullOrWhiteSpace(excel.Sheet) && ValidColumns(excel.Schema);
-            },
-            [typeof(ParquetProviderRecord)] = provider =>
-            {
-                var parquet = (ParquetProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(parquet.Path) && ValidColumns(parquet.Schema);
-            },
-            [typeof(ApiProviderRecord)] = provider =>
-            {
-                var http = (ApiProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(http.Url) && ValidColumns(http.Schema);
-            },
-            [typeof(PostgresProviderRecord)] = provider =>
-            {
-                var sql = (PostgresProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(sql.Host) && !string.IsNullOrWhiteSpace(sql.Query) && ValidColumns(sql.Schema);
-            },
-            [typeof(RabbitMqProviderRecord)] = provider =>
-            {
-                var message = (RabbitMqProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(message.Host) && !string.IsNullOrWhiteSpace(message.Queue) && ValidColumns(message.Schema);
-            }
-        };
+    public static bool ValidProvider(DataProviderRecord? provider) => provider is not null &&
+        !string.IsNullOrWhiteSpace(provider.Id) && DataProviderModules.Find(provider) is not null;
 
-    private static readonly IReadOnlyDictionary<Type, Func<DataProviderRecord, bool>> SettingsRules =
-        new Dictionary<Type, Func<DataProviderRecord, bool>>
-        {
-            [typeof(CsvProviderRecord)] = provider =>
-            {
-                var csv = (CsvProviderRecord)provider;
-                return ValidOutputPath(csv.Path) && ValidDelimiter(csv.Delimiter);
-            },
-            [typeof(ExcelProviderRecord)] = provider =>
-            {
-                var excel = (ExcelProviderRecord)provider;
-                return ValidOutputPath(excel.Path) && !string.IsNullOrWhiteSpace(excel.Sheet);
-            },
-            [typeof(ParquetProviderRecord)] = provider => ValidOutputPath(((ParquetProviderRecord)provider).Path),
-            [typeof(ApiProviderRecord)] = provider =>
-            {
-                var http = (ApiProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(http.Url) &&
-                    (http.Method is ProviderSettings.HttpPost or ProviderSettings.HttpPut or ProviderSettings.HttpPatch) &&
-                    http.BatchSize is >= 0 and <= 1024;
-            },
-            [typeof(PostgresProviderRecord)] = provider =>
-            {
-                var sql = (PostgresProviderRecord)provider;
-                var writeMode = sql.WriteMode ?? ProviderSettings.SqlWriteInsert;
-                return !string.IsNullOrWhiteSpace(sql.Host) && !string.IsNullOrWhiteSpace(sql.Database) &&
-                    !string.IsNullOrWhiteSpace(sql.Username) &&
-                    !string.IsNullOrWhiteSpace(sql.TargetSchema ?? ProviderSettings.SqlDefaultSchema) &&
-                    !string.IsNullOrWhiteSpace(sql.TargetTable) &&
-                    (writeMode is ProviderSettings.SqlWriteInsert or ProviderSettings.SqlWriteUpsert) &&
-                    ((sql.Destination ?? ProviderSettings.SqlDestinationDirect) is ProviderSettings.SqlDestinationDirect or ProviderSettings.SqlDestinationStaging) &&
-                    (writeMode != ProviderSettings.SqlWriteUpsert || sql.ConflictColumns is { Length: > 0 });
-            },
-            [typeof(RabbitMqProviderRecord)] = provider =>
-            {
-                var message = (RabbitMqProviderRecord)provider;
-                return !string.IsNullOrWhiteSpace(message.Host) && !string.IsNullOrWhiteSpace(message.Exchange) &&
-                    !string.IsNullOrWhiteSpace(message.RoutingKey) && ValidPort(message.Port);
-            }
-        };
+    public static bool ValidReferenceProvider(DataProviderRecord? provider) => ValidProvider(provider) &&
+        DataProviderModules.Find(provider)!.CanBeReference;
 
-    public static bool ValidProvider(DataProviderRecord? provider, params string[] allowed) => provider is not null &&
-        !string.IsNullOrWhiteSpace(provider.Id) && allowed.Contains(provider.Kind, StringComparer.Ordinal);
+    public static bool ValidSchema(DataProviderRecord provider) => DataProviderModules.Find(provider)?.IsValidSource(provider) == true;
 
-    public static bool ValidSchema(DataProviderRecord provider) =>
-        SchemaRules.TryGetValue(provider.GetType(), out var validate) && validate(provider);
-
-    public static bool ValidSettings(DataProviderRecord provider) =>
-        SettingsRules.TryGetValue(provider.GetType(), out var validate) && validate(provider);
-
+    public static bool ValidSettings(DataProviderRecord provider) => DataProviderModules.Find(provider)?.IsValidDestination(provider) == true;
     public static bool ValidColumns(ColumnRecord[]? columns) =>
         columns is { Length: >= 1 and <= 200 } && columns.All(column => column is not null && column.Name is not null && Enum.IsDefined(column.Type));
 

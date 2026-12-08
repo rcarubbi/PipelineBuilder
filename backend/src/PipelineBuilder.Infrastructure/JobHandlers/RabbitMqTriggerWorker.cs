@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Infrastructure.Files;
 using RabbitMQ.Client;
@@ -54,14 +55,14 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
                     if (!pipeline.Document.Environments.TryGetValue(environment, out var variables)) continue;
                     try
                     {
-                        if (trigger.Provider is not RabbitMqProviderRecord provider)
+                        if (trigger.Provider is not RabbitMqProviderRecord)
                         {
                             Log.InvalidSettings(logger, pipeline.Id, trigger.Id, environment, "Connect a RabbitMQ provider.");
                             continue;
                         }
+                        var provider = (RabbitMqProviderRecord)DataProviderModules.Resolve(trigger.Provider, new TextResolver(environment, variables));
                         desired[$"{pipeline.Id:D}|{trigger.Id}|{environment}"] = new(pipeline.Id, trigger.Id, environment,
-                            Resolve(provider.Host, variables), Resolve(provider.Port, variables), Resolve(provider.Username, variables),
-                            provider.Password, Resolve(provider.VirtualHost, variables), Resolve(provider.Queue, variables),
+                            provider.Host, provider.Port, provider.Username, provider.Password, provider.VirtualHost, provider.Queue,
                             provider.SslEnabled);
                     }
                     catch (PipelineDataException exception)
@@ -173,9 +174,6 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
         }
         catch (Exception exception) { Log.UnsubscribeFailed(logger, key, exception); }
     }
-
-    private static string Resolve(string value, Dictionary<string, string> variables) =>
-        RabbitMqTriggerSettings.ResolveEnvironment(value, variables);
 
     private sealed record Desired(Guid PipelineId, string TriggerId, string Environment, string Host, string Port,
         string Username, string Password, string VirtualHost, string Queue, bool SslEnabled);

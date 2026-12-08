@@ -1,8 +1,8 @@
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Files;
 using RabbitMQ.Client;
@@ -38,7 +38,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
         var subscriptions = new List<Subscription>();
         foreach (var trigger in triggers)
         {
-            try { subscriptions.Add(await Subscribe(run.Id, trigger, run.Snapshot.Variables, ct)); }
+            try { subscriptions.Add(await Subscribe(run.Id, trigger, new TextResolver(run.Snapshot.Environment, run.Snapshot.Variables), ct)); }
             catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 Log.SubscribeFailed(logger, run.Id, trigger.Id, exception);
@@ -51,16 +51,12 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
     }
 
     private async Task<Subscription> Subscribe(Guid runId, RabbitMqStopTriggerRecord trigger,
-        Dictionary<string, string> variables, CancellationToken ct)
+        TextResolver resolver, CancellationToken ct)
     {
-        if (trigger.Provider.MapToDomain() is not MessageDataProvider provider)
+        if (DataProviderModules.Resolve(trigger.Provider, resolver).MapToDomain() is not MessageDataProvider provider)
             throw new PipelineDataException("Connect a RabbitMQ provider to the Stop trigger.", trigger.Id);
-        var host = RabbitMqTriggerSettings.ResolveEnvironment(provider.Host, variables);
-        var port = RabbitMqTriggerSettings.ResolveEnvironment(provider.Port, variables);
-        var username = RabbitMqTriggerSettings.ResolveEnvironment(provider.Username, variables);
-        var virtualHost = RabbitMqTriggerSettings.ResolveEnvironment(provider.VirtualHost, variables);
-        var exchange = RabbitMqTriggerSettings.ResolveEnvironment(provider.Exchange, variables);
-        var routingKey = RabbitMqTriggerSettings.ResolveEnvironment(provider.RoutingKey, variables);
+        var (host, port, username, virtualHost, exchange, routingKey) =
+            (provider.Host, provider.Port, provider.Username, provider.VirtualHost, provider.Exchange, provider.RoutingKey);
         await RabbitMqConnection.ValidateHost(host, trigger.Id, ct);
         var connection = await RabbitMqConnection.Create(trigger.Id, host, port, username, provider.Password,
             virtualHost, provider.SslEnabled).CreateConnectionAsync(ct);
@@ -159,14 +155,4 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
         [LoggerMessage(Level = LogLevel.Error, Message = "Could not close the RabbitMQ Stop subscription for run {RunId}.")]
         public static partial void CloseFailed(ILogger logger, Guid runId, Exception exception);
     }
-}
-
-internal static partial class RabbitMqTriggerSettings
-{
-    public static string ResolveEnvironment(string value, Dictionary<string, string> variables) =>
-        EnvironmentPattern().Replace(value, match => variables.TryGetValue(match.Groups[1].Value, out var resolved)
-            ? resolved : throw new PipelineDataException($"Environment variable '{match.Groups[1].Value}' is not defined."));
-
-    [GeneratedRegex(@"\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.CultureInvariant)]
-    private static partial Regex EnvironmentPattern();
 }

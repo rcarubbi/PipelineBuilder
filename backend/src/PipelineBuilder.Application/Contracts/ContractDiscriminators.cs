@@ -1,4 +1,13 @@
+using System.Reflection;
+using System.Text.Json.Serialization;
+
 namespace PipelineBuilder.Application.Contracts;
+
+public static class ContractDiscriminators
+{
+    public static HashSet<string> Of<T>() => typeof(T).GetCustomAttributes<JsonDerivedTypeAttribute>()
+        .Select(attribute => (string)attribute.TypeDiscriminator!).ToHashSet(StringComparer.Ordinal);
+}
 
 public static class ProviderTypes
 {

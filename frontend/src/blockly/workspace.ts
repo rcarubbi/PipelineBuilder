@@ -1,9 +1,12 @@
+import { providerBlockTypes } from '../pipeline/providers';
+import { validateRabbitTrigger, validateRunningAggregation } from '../pipeline/rules';
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
 import { type Column, type DataProvider, type Definition, type DefinitionV2, type Mapping, type Predicate, type ReadCriterion, type V2Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
+import { stepCompilers } from './stepCompilers';
 import { upgradeDefinition } from '../pipeline/upgrade';
-import { getBlockData, validColumn } from './blockData';
+import { getBlockData } from './blockData';
 import { compileDataProvider, serializeProvider } from './providerAuthoring';
 export { upgradeDefinition } from '../pipeline/upgrade';
 export { getBlockData } from './blockData';
@@ -152,7 +155,7 @@ export const toolbox = {
   kind: 'categoryToolbox', contents: [
     { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Data providers', colour: '165', contents: ['provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres', 'provider_rabbitmq'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Data providers', colour: '165', contents: [...providerBlockTypes].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null', 'criteria_end_of_input', 'criteria_manual_stop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
@@ -229,125 +232,15 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
   const steps: V2Step[] = [];
   let block: Blockly.Block | null = pipelines[0];
   while (block) {
-    switch (block.type) {
-      case 'pipeline_read': {
-        const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock) throw new Error('Connect a data provider to Read.');
-        const data = getBlockData(block);
-        steps.push({
-          type: 'read', id: block.id, provider: compileProvider(providerBlock, 'read'),
-          criteria: compileCriteria(block.getInputTargetBlock('CRITERIA'), 0),
-          ...(Number(data.maxRecords) > 0 ? { maxRecords: Number(data.maxRecords) } : {}),
-          ...(Number(data.batchSize) > 0 ? { batchSize: Number(data.batchSize) } : {}),
-          ...(Number(data.maxBatchIntervalMilliseconds) > 0 && Number(data.maxBatchIntervalMilliseconds) !== 1000
-            ? { maxBatchIntervalMilliseconds: Number(data.maxBatchIntervalMilliseconds) } : {}),
-        });
-        break;
-      }
-      case 'pipeline_write': {
-        const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock) throw new Error('Connect a destination provider to Write.');
-        const provider = compileProvider(providerBlock, 'write');
-        if (!['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq'].includes(provider.providerType)) throw new Error('Write supports CSV, Excel, Parquet, API, PostgreSQL, or RabbitMQ providers.');
-        steps.push({ type: 'write', id: block.id, provider });
-        break;
-      }
-      case 'pipeline_map': {
-        const mappings = getBlockData(block).mappings;
-        if (!mappings?.length || !mappings.every(m => m && typeof m.source === 'string' && validColumn(m.target))) throw new Error('Configure at least one valid mapping.');
-        steps.push({ type: 'map', id: block.id, mappings });
-        break;
-      }
-      case 'pipeline_filter': steps.push({ type: 'filter', id: block.id, criteria: compilePredicate(block.getInputTargetBlock('CRITERIA'), 0) }); break;
-      case 'pipeline_validateRows': {
-        const data = getBlockData(block);
-        steps.push({ type: 'validateRows', id: block.id, rules: [{ name: String(data.ruleName || 'Valid row'), criteria: compilePredicate(block.getInputTargetBlock('CRITERIA'), 0) }],
-          onInvalid: data.onInvalid === 'Skip' ? 'Skip' : 'Fail' });
-        break;
-      }
-      case 'pipeline_groupAggregate': {
-        const data = getBlockData(block);
-        const groupBy = data.groupBy ?? [];
-        const aggregations = data.aggregations ?? [];
-        if (!Array.isArray(groupBy) || !Array.isArray(aggregations) || !aggregations.length ||
-            !aggregations.every((item: Aggregation) => item && ['Count', 'Sum', 'Min', 'Max'].includes(item.operation) && validColumn(item.target)))
-          throw new Error('Configure at least one valid aggregation.');
-        steps.push({ type: 'groupAggregate', id: block.id, groupBy, aggregations, maxGroups: Number(data.maxGroups ?? 10000),
-          ...(data.aggregateMode === 'running' ? { mode: 'running' as const } : {}) });
-        break;
-      }
-      case 'pipeline_lookup': {
-        const data = getBlockData(block);
-        const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock) throw new Error('Connect a reference provider to Lookup.');
-        const provider = compileProvider(providerBlock, 'reference');
-        const schema = provider.schema;
-        const columns = data.columns;
-        if (!schema?.length || !schema.every(validColumn) || !columns?.length ||
-            !columns.every((m: Mapping) => m && typeof m.source === 'string' && validColumn(m.target)))
-          throw new Error('Configure a reference schema and at least one lookup output column.');
-        steps.push({ type: 'lookup', id: block.id, provider, key: String(data.key ?? ''), lookupKey: String(data.lookupKey ?? ''), columns,
-          onMissing: data.onMissing === 'Keep' || data.onMissing === 'Skip' ? data.onMissing : 'Fail' });
-        break;
-      }
-      case 'pipeline_join': {
-        const data = getBlockData(block);
-        const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock) throw new Error('Connect a reference provider to Join.');
-        const provider = compileProvider(providerBlock, 'reference');
-        const rightSchema = provider.schema ?? [];
-        const keys = data.keys ?? [];
-        const columns = data.joinColumns ?? [];
-        if (!rightSchema.length || !rightSchema.every(validColumn) || !keys.length || !columns.length ||
-            !columns.every(column => column && typeof column.source === 'string' && validColumn(column.target)))
-          throw new Error('Discover a join schema and select join keys and output columns.');
-        steps.push({ type: 'join', id: block.id, provider, keys, columns,
-          joinType: data.joinType === 'Inner' ? 'Inner' : 'Left' });
-        break;
-      }
-       case 'variables_set': break;
-      default: throw new Error(`Unsupported block '${block.type}'.`);
-    }
+    const compile = stepCompilers[block.type];
+    if (!compile) throw new Error(`Unsupported block '${block.type}'.`);
+    compile(block, steps, { compileProvider, compileCriteria, compilePredicate });
     block = block.getNextBlock();
   }
   const variables = compileVariables(workspace);
   if (steps.length > 100 || steps.at(-1)?.type !== 'write') throw new Error('Finish the chain with an output (maximum 100 steps).');
   validateRunningAggregation(steps);
   return { formatVersion: 2, steps, variables };
-}
-
-function validateRunningAggregation(steps: V2Step[]) {
-  const read = steps[0];
-  const write = steps.at(-1);
-  const has = (candidate: ReadCriterion | undefined, kind: ReadCriterion['kind']): boolean =>
-    candidate !== undefined && (candidate.kind === kind ||
-      (candidate.kind === 'logical' && candidate.children.some(child => has(child, kind))));
-  const continuous = (criterion: ReadCriterion | undefined): boolean => has(criterion, 'manualStop') && !has(criterion, 'endOfInput');
-  if (read.type === 'read' && has(read.criteria, 'manualStop') && read.provider.providerType !== 'rabbitmq')
-    throw new Error('Manual stop is valid only for messaging providers such as RabbitMQ.');
-  const readIsContinuous = read.type === 'read' && continuous(read.criteria);
-  if (steps.some(step => step.type === 'groupAggregate') && read.type === 'read' && read.provider.providerType === 'rabbitmq') {
-    if (!read.maxRecords) throw new Error('RabbitMQ grouping requires a hard source record limit.');
-    if (readIsContinuous) throw new Error('RabbitMQ grouping cannot use a manual-stop-only read.');
-  }
-  for (const [index, step] of steps.entries()) {
-    if (step.type !== 'groupAggregate') continue;
-    if (step.mode !== 'running') {
-      if (readIsContinuous)
-        throw new Error('Whole-run aggregation cannot finish on a manual-stop-only read; choose Running aggregation.');
-      if (read.type === 'read' && read.provider.providerType === 'rabbitmq' && read.provider.acknowledgmentMode !== 'OnReceipt')
-        throw new Error('Whole-run aggregation on RabbitMQ requires On receipt acknowledgments.');
-      continue;
-    }
-    if (read.type !== 'read' || !read.batchSize) throw new Error('Running aggregation requires Read batching.');
-    if (index !== steps.length - 2 || write?.type !== 'write') throw new Error('Running aggregation must feed Write directly.');
-    const provider = write.provider;
-    if (provider.providerType === 'api') throw new Error('Running aggregation does not support API output.');
-    if (provider.providerType === 'rabbitmq' && !provider.publishUpdateEvents)
-      throw new Error('Enable Publish update events for RabbitMQ running aggregation.');
-    if (provider.providerType === 'postgres' && provider.writeMode !== 'Upsert')
-      throw new Error('PostgreSQL running aggregation requires Upsert output.');
-  }
 }
 
 export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[] {
@@ -379,11 +272,7 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
         if (!providerBlock || providerBlock.type !== 'provider_rabbitmq')
           throw new Error('Connect a RabbitMQ provider to every RabbitMQ trigger.');
         const provider = compileProvider(providerBlock, block.type === 'trigger_rabbitmqStop' ? 'write' : 'read');
-        if (provider.providerType !== 'rabbitmq') throw new Error('RabbitMQ triggers require a RabbitMQ provider.');
-        if (block.type === 'trigger_rabbitmqStart' && !provider.queue)
-          throw new Error('Set the control queue on the RabbitMQ provider for every Start trigger.');
-        if (block.type === 'trigger_rabbitmqStop' && (!provider.exchange || !provider.routingKey))
-          throw new Error('Set the exchange and routing key on the RabbitMQ provider for every Stop trigger.');
+        validateRabbitTrigger(block.type === 'trigger_rabbitmqStart' ? 'start' : 'stop', provider);
         return [block.type === 'trigger_rabbitmqStart'
           ? { id: block.id, type: 'rabbitmqStart', provider, environments: targetEnvironment(block) }
           : { id: block.id, type: 'rabbitmqStop', provider, environments: targetEnvironment(block) }];
@@ -524,7 +413,7 @@ export function restoreEnvironmentBlocks(
 
 const knownBlockTypes = new Set<string>([
   'trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop',
-  'pipeline_read', 'pipeline_write', 'provider_csv', 'provider_excel', 'provider_parquet', 'provider_api', 'provider_postgres', 'provider_rabbitmq',
+  'pipeline_read', 'pipeline_write', ...providerBlockTypes,
   'pipeline_csv', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate',
   'pipeline_lookup', 'pipeline_join', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
   'pipeline_csvOutput', 'pipeline_excelOutput', 'pipeline_apiInput', 'pipeline_postgresInput',

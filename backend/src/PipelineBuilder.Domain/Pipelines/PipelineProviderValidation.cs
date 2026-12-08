@@ -2,40 +2,33 @@ namespace PipelineBuilder.Domain.Pipelines;
 
 internal static class PipelineProviderValidation
 {
-    private static readonly IReadOnlyDictionary<Type, Action<DataProvider, List<PipelineIssue>>> Sources =
-        new Dictionary<Type, Action<DataProvider, List<PipelineIssue>>>
-        {
-            [typeof(CsvDataProvider)] = (provider, issues) => PipelineProviderRules.ValidateCsvSource((CsvDataProvider)provider, issues),
-            [typeof(ExcelDataProvider)] = (provider, issues) => PipelineProviderRules.ValidateExcelSource((ExcelDataProvider)provider, issues),
-            [typeof(ParquetDataProvider)] = (provider, issues) => PipelineProviderRules.ValidateParquetSource((ParquetDataProvider)provider, issues),
-            [typeof(HttpDataProvider)] = (provider, issues) => PipelineProviderRules.ValidateHttpSource((HttpDataProvider)provider, issues),
-            [typeof(SqlDataProvider)] = (provider, issues) => PipelineProviderRules.ValidateSqlSource((SqlDataProvider)provider, issues),
-            [typeof(MessageDataProvider)] = (provider, issues) => PipelineProviderRules.ValidateMessageSource((MessageDataProvider)provider, issues)
-        };
+    private sealed record Rules(Action<DataProvider, List<PipelineIssue>> Source, Action<DataProvider, Column[], List<PipelineIssue>> Destination);
 
-    private static readonly IReadOnlyDictionary<Type, Action<DataProvider, Column[], List<PipelineIssue>>> Destinations =
-        new Dictionary<Type, Action<DataProvider, Column[], List<PipelineIssue>>>
-        {
-            [typeof(CsvDataProvider)] = (provider, _, issues) => PipelineProviderRules.ValidateCsvDestination((CsvDataProvider)provider, issues),
-            [typeof(ExcelDataProvider)] = (provider, _, issues) => PipelineProviderRules.ValidateExcelDestination((ExcelDataProvider)provider, issues),
-            [typeof(ParquetDataProvider)] = (provider, _, issues) => PipelineProviderRules.ValidateParquetDestination((ParquetDataProvider)provider, issues),
-            [typeof(HttpDataProvider)] = (provider, _, issues) => PipelineProviderRules.ValidateHttpDestination((HttpDataProvider)provider, issues),
-            [typeof(SqlDataProvider)] = (provider, columns, issues) => PipelineProviderRules.ValidateSqlDestination((SqlDataProvider)provider, columns, issues),
-            [typeof(MessageDataProvider)] = (provider, _, issues) => PipelineProviderRules.ValidateMessageDestination((MessageDataProvider)provider, issues)
-        };
+    private static readonly IReadOnlyDictionary<Type, Rules> ByType = new Dictionary<Type, Rules>
+    {
+        [typeof(CsvDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateCsvSource((CsvDataProvider)provider, issues),
+            (provider, _, issues) => PipelineProviderRules.ValidateCsvDestination((CsvDataProvider)provider, issues)),
+        [typeof(ExcelDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateExcelSource((ExcelDataProvider)provider, issues),
+            (provider, _, issues) => PipelineProviderRules.ValidateExcelDestination((ExcelDataProvider)provider, issues)),
+        [typeof(ParquetDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateParquetSource((ParquetDataProvider)provider, issues),
+            (provider, _, issues) => PipelineProviderRules.ValidateParquetDestination((ParquetDataProvider)provider, issues)),
+        [typeof(HttpDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateHttpSource((HttpDataProvider)provider, issues),
+            (provider, _, issues) => PipelineProviderRules.ValidateHttpDestination((HttpDataProvider)provider, issues)),
+        [typeof(SqlDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateSqlSource((SqlDataProvider)provider, issues),
+            (provider, columns, issues) => PipelineProviderRules.ValidateSqlDestination((SqlDataProvider)provider, columns, issues)),
+        [typeof(MessageDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateMessageSource((MessageDataProvider)provider, issues),
+            (provider, _, issues) => PipelineProviderRules.ValidateMessageDestination((MessageDataProvider)provider, issues))
+    };
 
     public static Column[] GetSchema(DataProvider provider) => (provider as IProviderSchema)?.Schema ?? [];
 
-    public static void ValidateSource(DataProvider provider, List<PipelineIssue> issues)
-    {
-        if (Sources.TryGetValue(provider.GetType(), out var validate)) validate(provider, issues);
-    }
+    public static void ValidateSource(DataProvider provider, List<PipelineIssue> issues) => RulesFor(provider).Source(provider, issues);
 
-    public static void ValidateDestination(DataProvider provider, Column[] output, List<PipelineIssue> issues)
-    {
-        if (Destinations.TryGetValue(provider.GetType(), out var validate)) validate(provider, output, issues);
-    }
+    public static void ValidateDestination(DataProvider provider, Column[] output, List<PipelineIssue> issues) =>
+        RulesFor(provider).Destination(provider, output, issues);
 
+    private static Rules RulesFor(DataProvider provider) => ByType.TryGetValue(provider.GetType(), out var rules)
+        ? rules : throw new InvalidOperationException($"No validation rules are registered for {provider.GetType().Name}.");
     public static bool HasVariable(string? value) => value?.Contains("${", StringComparison.Ordinal) == true;
 
     public static bool IsSecretReference(string? value) =>

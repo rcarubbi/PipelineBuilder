@@ -99,7 +99,7 @@ public sealed partial class PipelineFiles
 
     public Task<ColumnRecord[]> DiscoverPostgres(SqlInputStep postgres, CancellationToken ct) => PostgresInputReader.Discover(postgres, postgresResilience, ct);
 
-    private static CsvConfiguration Configuration(string delimiter, bool hasHeader) => new(CultureInfo.InvariantCulture)
+    internal static CsvConfiguration Configuration(string delimiter, bool hasHeader) => new(CultureInfo.InvariantCulture)
     {
         Delimiter = delimiter, HasHeaderRecord = hasHeader, MaxFieldSize = 1_048_576,
         ExceptionMessagesContainRawData = false, DetectColumnCountChanges = true

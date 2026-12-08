@@ -7,8 +7,7 @@ internal static class DefinitionStepRules
 {
     public static void ValidateRead(ReadRecord read, Action<string> report)
     {
-        if (!DataProviderRecordRules.ValidProvider(read.Provider, ProviderTypes.Csv, ProviderTypes.Excel, ProviderTypes.Parquet,
-                ProviderTypes.Http, ProviderTypes.Sql, ProviderTypes.Message) ||
+        if (!DataProviderRecordRules.ValidProvider(read.Provider) ||
             !DataProviderRecordRules.ValidSchema(read.Provider) ||
             read.Criteria is not null && !ReadCriteriaRecordRules.IsValid(read.Criteria, 0))
             report("Read needs a supported provider with a valid schema and criteria.");
@@ -16,8 +15,7 @@ internal static class DefinitionStepRules
 
     public static void ValidateWrite(WriteRecord write, Action<string> report)
     {
-        if (!DataProviderRecordRules.ValidProvider(write.Provider, ProviderTypes.Csv, ProviderTypes.Excel, ProviderTypes.Parquet,
-                ProviderTypes.Http, ProviderTypes.Sql, ProviderTypes.Message) ||
+        if (!DataProviderRecordRules.ValidProvider(write.Provider) ||
             !DataProviderRecordRules.ValidSettings(write.Provider))
             report("Write needs a supported destination provider and valid settings.");
     }
@@ -104,8 +102,7 @@ internal static class DefinitionStepRules
     }
 
     private static bool ValidReference(DataProviderRecord provider) =>
-        DataProviderRecordRules.ValidProvider(provider, ProviderTypes.Csv, ProviderTypes.Excel, ProviderTypes.Parquet,
-            ProviderTypes.Http, ProviderTypes.Sql) && DataProviderRecordRules.ValidSchema(provider);
+        DataProviderRecordRules.ValidReferenceProvider(provider) && DataProviderRecordRules.ValidSchema(provider);
 
     public static void ValidateParquet(ParquetRecord parquet, Action<string> report)
     {

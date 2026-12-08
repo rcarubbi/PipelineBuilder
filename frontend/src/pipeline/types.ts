@@ -24,6 +24,7 @@ export type TextExpression =
   | { kind: 'concat'; id: string; left: TextExpression; right: TextExpression }
   | { kind: 'variable' | 'environment'; id: string; name: string }
   | { kind: 'utc'; id: string; format: string; formatExpression?: TextExpression };
+import type { ProviderType } from './providers';
 export type DataProvider =
   | { providerType: 'csv'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
   | { providerType: 'excel'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[]; sheet: string; hasHeader: boolean; hasHeaderVariable?: string }
@@ -31,6 +32,8 @@ export type DataProvider =
   | { providerType: 'api'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string>; batchSize?: number }
   | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[]; writeMode?: 'Insert' | 'Upsert'; destination?: 'Direct' | 'Staging'; targetSchema?: string; targetTable?: string; conflictColumns?: string[] }
   | { providerType: 'rabbitmq'; id: string; host: string; port: string; username: string; password: string; virtualHost: string; queue: string; exchange: string; routingKey: string; schema: Column[]; idleTimeoutMilliseconds?: number; acknowledgmentMode?: 'AfterDownstreamCommit' | 'OnReceipt'; invalidMessageBehavior?: 'Fail' | 'WarnAndSkip'; sslEnabled?: boolean; publishUpdateEvents?: boolean };
+type _ProviderTypesMatch = [Exclude<ProviderType, DataProvider['providerType']>, Exclude<DataProvider['providerType'], ProviderType>] extends [never, never] ? true : never;
+export const providerTypesMatch: _ProviderTypesMatch = true;
 export type Step =
   | { type: 'read'; id: string; provider: DataProvider; criteria?: ReadCriterion; maxRecords?: number; batchSize?: number; maxBatchIntervalMilliseconds?: number }
   | { type: 'write'; id: string; provider: DataProvider }

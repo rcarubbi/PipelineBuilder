@@ -5,36 +5,20 @@ namespace PipelineBuilder.Infrastructure.Files;
 
 public sealed partial class PipelineFiles
 {
-    private async IAsyncEnumerable<PipelineRow> ReadSource(PipelineStep input, string? inputPath,
-        RabbitMqInputSession? rabbitInput, RunState state, Action onStart, Func<CancellationToken, Task<bool>> isCancelled,
+    private static async IAsyncEnumerable<PipelineRow> ReadSource(IRowSource source, ReadStep? readStep, Column[] schema,
+        RunState state, Action onStart, Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
     {
         onStart();
-        var inputProvider = input.ConnectedProvider;
-        var readStep = input as ReadStep;
-        var schema = (inputProvider as IProviderSchema)?.Schema ?? [];
         var rowsReadByStep = 0L;
         var batchNumber = 1L;
         var batchCount = 0;
         long batchStarted = 0;
         List<Func<CancellationToken, Task>> batchSettlements = [];
         using var sourceCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        async IAsyncEnumerable<InputRow> ReadRows([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken readToken)
-        {
-            if (inputProvider is MessageDataProvider)
-            {
-                await foreach (var delivery in rabbitInput!.Read(readStep!.EffectiveCriteria.IsContinuous, readToken, logger))
-                    yield return new(delivery.Values, delivery.Settle, delivery.Rejected);
-                yield break;
-            }
-            var source = inputProvider is null
-                ? PipelineInputReader.Read(input, inputPath, apiClient, postgresResilience, readToken)
-                : PipelineInputReader.Read(inputProvider, inputPath, apiClient, postgresResilience, readToken);
-            await foreach (var row in source) yield return new(row);
-        }
         var acceptedRows = new Queue<Dictionary<string, object?>>();
-        await using var enumerator = ReadRows(sourceCancellation.Token).GetAsyncEnumerator(sourceCancellation.Token);
+        await using var enumerator = source.Read(sourceCancellation.Token).GetAsyncEnumerator(sourceCancellation.Token);
         Task<bool>? pending = null;
         try
         {

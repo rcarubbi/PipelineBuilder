@@ -1,13 +1,12 @@
-using System.Text.RegularExpressions;
-using System.Globalization;
 using ErrorOr;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Application.UseCases.Runs;
 
-public static partial class RunSnapshotFactory
+public static class RunSnapshotFactory
 {
     public const string EngineVersion = "1.0.0";
 
@@ -17,7 +16,6 @@ public static partial class RunSnapshotFactory
             return Error.Validation(ConfigurationErrorCodes.Environment, "Select an existing environment.");
         try
         {
-            var now = DateTimeOffset.UtcNow;
             var configuredVariables = pipeline.Document.Definition.Variables ?? [];
             var validVariables = configuredVariables.OfType<VariableRecord>()
                 .Where(variable => !string.IsNullOrWhiteSpace(variable.Name) && variable.Value is not null)
@@ -26,56 +24,12 @@ public static partial class RunSnapshotFactory
                 validVariables.Select(variable => variable.Name).Distinct(StringComparer.Ordinal).Count() != validVariables.Length)
                 throw new PipelineDataException("Variable names must be nonempty and unique.");
             var declarations = validVariables.ToDictionary(variable => variable.Name, variable => variable.Value, StringComparer.Ordinal);
-            var active = new HashSet<string>(StringComparer.Ordinal);
-            string Evaluate(TextExpressionRecord? expression, int depth)
-            {
-                if (expression is null || depth >= 32) throw new PipelineDataException("Invalid or excessively nested text expression.", expression?.Id);
-                switch (expression)
-                {
-                    case TextLiteralRecord literal when literal.Value is not null: return literal.Value;
-                    case TextConcatRecord concat:
-                        var left = Evaluate(concat.Left, depth + 1);
-                        var right = Evaluate(concat.Right, depth + 1);
-                        if (left.Length + (long)right.Length > 4096) throw new PipelineDataException("Text expression exceeds 4096 characters.", concat.Id);
-                        return left + right;
-                    case TextEnvironmentRecord { Name: "CURRENT_ENVIRONMENT" }: return environment;
-                    case TextEnvironmentRecord env when env.Name is not null && variables.TryGetValue(env.Name, out var value): return value;
-                    case TextVariableRecord variable when variable.Name is not null && declarations.TryGetValue(variable.Name, out var definition):
-                        if (!active.Add(variable.Name)) throw new PipelineDataException($"Circular variable reference '{variable.Name}'.", variable.Id);
-                        try { return Evaluate(definition, depth + 1); }
-                        finally { active.Remove(variable.Name); }
-                    case TextUtcRecord utc:
-                        var format = utc.FormatExpression is null ? utc.Format : Evaluate(utc.FormatExpression, depth + 1);
-                        if (string.IsNullOrEmpty(format)) throw new PipelineDataException("UTC date format is required.", utc.Id);
-                        try { return now.ToString(format, CultureInfo.InvariantCulture); }
-                        catch (FormatException ex) { throw new PipelineDataException("Invalid UTC date format.", utc.Id, ex); }
-                    default: throw new PipelineDataException("Missing variable or invalid text expression.", expression.Id);
-                }
-            }
-            string Resolve(string path) => VariablePattern().Replace(path, match =>
-            {
-                var scope = match.Groups[1].Value;
-                var name = match.Groups[2].Value;
-                if (scope == "secret") return match.Value;
-                if (scope == "var")
-                {
-                    if (!declarations.TryGetValue(name, out var declaration)) throw new PipelineDataException($"Missing pipeline variable '{name}'.");
-                    if (!active.Add(name)) throw new PipelineDataException($"Circular variable reference '{name}'.");
-                    try { return Evaluate(declaration, 0); }
-                    finally { active.Remove(name); }
-                }
-                if (scope == "env") return variables.TryGetValue(name, out var scopedValue)
-                    ? scopedValue : throw new PipelineDataException($"Missing environment variable '{name}'.");
-                if (name == "CURRENT_ENVIRONMENT") return environment;
-                return variables.TryGetValue(name, out var value) ? value
-                    : throw new PipelineDataException($"Missing environment variable '{name}'.");
-            });
-            bool ResolveBoolean(bool value, string? expression)
-            {
-                if (expression is null) return value;
-                if (bool.TryParse(Resolve(expression), out var resolved)) return resolved;
-                throw new PipelineDataException("Boolean property variable must resolve to 'true' or 'false'.");
-            }
+            var resolver = new TextResolver(environment, variables, declarations);
+            string Evaluate(TextExpressionRecord? expression, int depth) => resolver.Expression(expression, depth);
+            string Resolve(string path) => resolver.Text(path);
+            bool ResolveBoolean(bool value, string? expression) => resolver.Boolean(value, expression);
+            ColumnRecord ResolveColumn(ColumnRecord column) => resolver.Column(column);
+            DataProviderRecord ResolveProvider(DataProviderRecord provider) => DataProviderModules.Resolve(provider, resolver);
             PredicateRecord ResolvePredicate(PredicateRecord predicate)
             {
                 switch (predicate)
@@ -114,73 +68,6 @@ public static partial class RunSnapshotFactory
                 RowReadCriteriaRecord row => row with { Predicate = ResolvePredicate(row.Predicate) },
                 LogicalReadCriteriaRecord logical => logical with { Children = logical.Children.Select(ResolveCriteria).ToArray() },
                 _ => criteria
-            };
-            ColumnRecord ResolveColumn(ColumnRecord column)
-            {
-                var type = column.Type;
-                if (column.TypeVariable is not null &&
-                    (!Enum.TryParse(Resolve(column.TypeVariable), true, out type) || !Enum.IsDefined(type)))
-                    throw new PipelineDataException("Column type variable did not resolve to a supported type.");
-                var nullable = ResolveBoolean(column.Nullable, column.NullableVariable);
-                var precision = ResolveInteger(column.Precision, column.PrecisionVariable);
-                var scale = ResolveInteger(column.Scale, column.ScaleVariable);
-                return column with
-                {
-                    Name = Resolve(column.Name), Type = type, Nullable = nullable, Precision = precision, Scale = scale,
-                    TypeVariable = null, NullableVariable = null, PrecisionVariable = null, ScaleVariable = null
-                };
-            }
-            int ResolveInteger(int value, string? expression)
-            {
-                if (expression is null) return value;
-                if (int.TryParse(Resolve(expression), NumberStyles.Integer, CultureInfo.InvariantCulture, out var resolved)) return resolved;
-                throw new PipelineDataException("Integer property variable did not resolve to a whole number.");
-            }
-            DataProviderRecord ResolveProvider(DataProviderRecord provider) => provider switch
-            {
-                CsvProviderRecord csv => csv with
-                {
-                    Path = csv.PathExpression is null ? Resolve(csv.Path) : Evaluate(csv.PathExpression, 0),
-                    PathExpression = null, Delimiter = Resolve(csv.Delimiter), HasHeader = ResolveBoolean(csv.HasHeader, csv.HasHeaderVariable),
-                    HasHeaderVariable = null, Schema = csv.Schema.Select(ResolveColumn).ToArray()
-                },
-                ExcelProviderRecord excel => excel with
-                {
-                    Path = excel.PathExpression is null ? Resolve(excel.Path) : Evaluate(excel.PathExpression, 0),
-                    PathExpression = null, Sheet = Resolve(excel.Sheet), HasHeader = ResolveBoolean(excel.HasHeader, excel.HasHeaderVariable),
-                    HasHeaderVariable = null, Schema = excel.Schema?.Select(ResolveColumn).ToArray()
-                },
-                ParquetProviderRecord parquet => parquet with
-                {
-                    Path = parquet.PathExpression is null ? Resolve(parquet.Path) : Evaluate(parquet.PathExpression, 0),
-                    PathExpression = null, Schema = parquet.Schema?.Select(ResolveColumn).ToArray()
-                },
-                ApiProviderRecord api => api with
-                {
-                    Url = Resolve(api.Url), Method = Resolve(api.Method), Format = Resolve(api.Format), Authentication = Resolve(api.Authentication),
-                    DataPath = Resolve(api.DataPath), Username = Resolve(api.Username ?? ""), Password = Resolve(api.Password ?? ""),
-                    Token = Resolve(api.Token ?? ""), ApiKeyName = Resolve(api.ApiKeyName ?? ""), ApiKey = Resolve(api.ApiKey ?? ""),
-                    OAuthTokenUrl = Resolve(api.OAuthTokenUrl ?? ""), ClientId = Resolve(api.ClientId ?? ""),
-                    ClientSecret = Resolve(api.ClientSecret ?? ""), Scope = Resolve(api.Scope ?? ""), NextPath = Resolve(api.NextPath ?? ""),
-                    UseLinkHeader = ResolveBoolean(api.UseLinkHeader, api.UseLinkHeaderVariable), UseLinkHeaderVariable = null,
-                    Body = Resolve(api.Body ?? ""), Headers = api.Headers?.ToDictionary(p => Resolve(p.Key), p => Resolve(p.Value), StringComparer.OrdinalIgnoreCase),
-                    Schema = api.Schema.Select(ResolveColumn).ToArray()
-                },
-                PostgresProviderRecord postgres => postgres with
-                {
-                    Host = Resolve(postgres.Host), Port = Resolve(postgres.Port), Database = Resolve(postgres.Database),
-                    Username = Resolve(postgres.Username), Password = Resolve(postgres.Password), SslMode = Resolve(postgres.SslMode),
-                    Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray(),
-                    TargetSchema = Resolve(postgres.TargetSchema ?? "public"), TargetTable = Resolve(postgres.TargetTable ?? "")
-                },
-                RabbitMqProviderRecord rabbit => rabbit with
-                {
-                    Host = Resolve(rabbit.Host), Port = Resolve(rabbit.Port), Username = Resolve(rabbit.Username),
-                    Password = Resolve(rabbit.Password), VirtualHost = Resolve(rabbit.VirtualHost),
-                    Queue = Resolve(rabbit.Queue), Exchange = Resolve(rabbit.Exchange), RoutingKey = Resolve(rabbit.RoutingKey),
-                    Schema = rabbit.Schema.Select(ResolveColumn).ToArray()
-                },
-                _ => throw new PipelineDataException("Unsupported data provider.", provider.Id)
             };
             var definition = pipeline.Document.Definition with
             {
@@ -283,6 +170,4 @@ public static partial class RunSnapshotFactory
         catch (PipelineDataException ex) { return Error.Validation(ex.BlockId ?? "Run.Configuration", ex.Message); }
     }
 
-    [GeneratedRegex(@"\$\{(?:(var|env|secret)\.)?([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.CultureInvariant)]
-    private static partial Regex VariablePattern();
 }

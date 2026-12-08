@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Validation;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Presentation.Models;
 using Shouldly;
@@ -81,7 +82,7 @@ public sealed class PipelineModelsTests
     }
 
     [TestMethod]
-    public void DocumentModel_When_UnknownAndMalformedTriggersAreSubmitted_Then_KeepsValidOnes()
+    public void DocumentModel_When_UnknownTriggerIsSubmitted_Then_KeepsItForValidationToReport()
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
@@ -107,7 +108,12 @@ public sealed class PipelineModelsTests
 
         var restored = JsonSerializer.Deserialize<DocumentModel>(json, options)!;
 
-        restored.Triggers.ShouldHaveSingleItem().ShouldBeOfType<FileTriggerRecord>().Id.ShouldBe("watch");
+        restored.Triggers!.Length.ShouldBe(3);
+        restored.Triggers[0].ShouldBeOfType<UnsupportedTriggerRecord>().Id.ShouldBe("unknown");
+        restored.Triggers[2].ShouldBeOfType<FileTriggerRecord>().Id.ShouldBe("watch");
+        var normalized = PipelineTriggerValidation.Normalize(restored.MapTo());
+        normalized.IsError.ShouldBeTrue();
+        normalized.FirstError.Code.ShouldBe("unknown");
     }
 
     [TestMethod]
@@ -135,7 +141,7 @@ public sealed class PipelineModelsTests
     }
 
     [TestMethod]
-    public void DocumentModel_WhenMalformedTriggerIsOnlyTrigger_Then_TreatsItAsNoConfiguredTriggers()
+    public void DocumentModel_WhenTriggerHasInvalidValue_Then_ValidationReportsIt()
     {
         const string json = """
             {
@@ -155,7 +161,9 @@ public sealed class PipelineModelsTests
 
         var restored = JsonSerializer.Deserialize<DocumentModel>(json, options)!;
 
-        restored.Triggers.ShouldBeEmpty();
-        restored.MapTo().Triggers.ShouldBeEmpty();
+        restored.Triggers.ShouldHaveSingleItem().ShouldBeOfType<FileTriggerRecord>().Id.ShouldBe("bad");
+        var normalized = PipelineTriggerValidation.Normalize(restored.MapTo());
+        normalized.IsError.ShouldBeTrue();
+        normalized.FirstError.Code.ShouldBe("bad");
     }
 }

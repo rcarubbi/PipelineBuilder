@@ -179,71 +179,22 @@ public sealed record DocumentModel(string Name, DefinitionModel Definition, [pro
             AllowOutOfOrderMetadataProperties = true,
         };
 
-        private static readonly IReadOnlyDictionary<string, Func<JsonElement, PipelineTriggerRecord?>> Parsers =
-            new Dictionary<string, Func<JsonElement, PipelineTriggerRecord?>>(StringComparer.Ordinal)
-            {
-                [PipelineTriggerTypes.Schedule] = ParseSchedule,
-                [PipelineTriggerTypes.File] = ParseFile,
-                [PipelineTriggerTypes.Pipeline] = ParsePipeline,
-                [PipelineTriggerTypes.MessageStart] = ParseMessageStart,
-                [PipelineTriggerTypes.MessageStop] = ParseMessageStop
-            };
+        public static PipelineTriggerRecord[] Deserialize(JsonElement payload) =>
+            payload.ValueKind != JsonValueKind.Array ? [] : payload.EnumerateArray().Select(Parse).ToArray();
 
-        public static PipelineTriggerRecord[] Deserialize(JsonElement payload)
+        // Unreadable triggers are kept as UnsupportedTriggerRecord so the trigger validator reports them instead of dropping them.
+        private static PipelineTriggerRecord Parse(JsonElement item)
         {
-            if (payload.ValueKind != JsonValueKind.Array) return [];
-            var triggers = new List<PipelineTriggerRecord>();
-            foreach (var item in payload.EnumerateArray())
+            try { return item.Deserialize<PipelineTriggerRecord>(Options) ?? new UnsupportedTriggerRecord(""); }
+            catch (Exception exception) when (exception is JsonException or NotSupportedException)
             {
-                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(PipelineJsonProperties.Type, out var discriminator) ||
-                    discriminator.ValueKind != JsonValueKind.String ||
-                    !Parsers.TryGetValue(discriminator.GetString()!, out var parse))
-                    continue;
-                try
-                {
-                    if (parse(item) is { } trigger) triggers.Add(trigger);
-                }
-                catch (JsonException)
-                {
-                    // Ignore this malformed trigger while retaining the rest of the request.
-                }
+                var id = item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var value) &&
+                    value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+                return new UnsupportedTriggerRecord(id);
             }
-            return triggers.ToArray();
         }
-
-        private static PipelineTriggerRecord? ParseSchedule(JsonElement item) =>
-            item.Deserialize<ScheduleTriggerRecord>(Options) is { } schedule &&
-            !string.IsNullOrWhiteSpace(schedule.Id) && !string.IsNullOrWhiteSpace(schedule.Schedule) &&
-            HasEnvironments(schedule.Environments) ? schedule : null;
-
-        private static PipelineTriggerRecord? ParseFile(JsonElement item) =>
-            item.Deserialize<FileTriggerRecord>(Options) is { } file &&
-            !string.IsNullOrWhiteSpace(file.Id) && !string.IsNullOrWhiteSpace(file.Path) &&
-            file.Change is (FileChangeTypes.Added or FileChangeTypes.Updated) && HasEnvironments(file.Environments) ? file : null;
-
-        private static PipelineTriggerRecord? ParsePipeline(JsonElement item) =>
-            item.Deserialize<PipelineCompletionTriggerRecord>(Options) is { } pipeline &&
-            !string.IsNullOrWhiteSpace(pipeline.Id) && Guid.TryParse(pipeline.SourcePipelineId, out _) &&
-            !string.IsNullOrWhiteSpace(pipeline.SourceEnvironment) &&
-            pipeline.Result is (PipelineTriggerValues.Success or PipelineTriggerValues.Error) &&
-            HasEnvironments(pipeline.Environments) ? pipeline : null;
-
-        private static PipelineTriggerRecord? ParseMessageStart(JsonElement item) =>
-            item.Deserialize<RabbitMqStartTriggerRecord>(Options) is { Provider: RabbitMqProviderRecord provider } trigger &&
-            !string.IsNullOrWhiteSpace(trigger.Id) && !string.IsNullOrWhiteSpace(provider.Host) &&
-            !string.IsNullOrWhiteSpace(provider.Queue) && HasEnvironments(trigger.Environments) ? trigger : null;
-
-        private static PipelineTriggerRecord? ParseMessageStop(JsonElement item) =>
-            item.Deserialize<RabbitMqStopTriggerRecord>(Options) is { Provider: RabbitMqProviderRecord provider } trigger &&
-            !string.IsNullOrWhiteSpace(trigger.Id) && !string.IsNullOrWhiteSpace(provider.Host) &&
-            !string.IsNullOrWhiteSpace(provider.Exchange) && !string.IsNullOrWhiteSpace(provider.RoutingKey) &&
-            HasEnvironments(trigger.Environments) ? trigger : null;
-
-        private static bool HasEnvironments(string[]? environments) => environments is { Length: > 0 } &&
-            environments.All(environment => !string.IsNullOrWhiteSpace(environment));
     }
-}
-public sealed record SavePipelineRequest([property: JsonRequired] int ExpectedRevision, DocumentModel Document);
+}public sealed record SavePipelineRequest([property: JsonRequired] int ExpectedRevision, DocumentModel Document);
 public sealed record PipelineResponse(Guid Id, int Revision, DocumentModel Document)
 {
     public static PipelineResponse MapFrom(SavedPipelineRecord pipeline) => new(pipeline.Id, pipeline.Revision, DocumentModel.MapFrom(pipeline.Document));
