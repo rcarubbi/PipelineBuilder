@@ -65,6 +65,10 @@ public static class DependencyInjection
         services.AddScoped<IManagedFileCatalog, ManagedFileCatalog>();
         services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString(PipelineDbContext.ConnectionStringName)
             ?? throw new InvalidOperationException("Configure ConnectionStrings:Pipelines using user-secrets or environment variables.")));
+        services.AddOptions<PipelineSecretsOptions>().BindConfiguration(PipelineSecretsOptions.SectionName)
+            .Validate(options => IsValidEncryptionKey(options.EncryptionKey), "PipelineSecrets:EncryptionKey must be Base64 for exactly 32 random bytes.")
+            .ValidateOnStart();
+        services.AddSingleton<PipelineSecretProtector>();
         services.AddSingleton<PipelineWorkerSettings>();
         services.AddSingleton<IPipelineWorkerSettings>(provider => provider.GetRequiredService<PipelineWorkerSettings>());
         services.AddIdentityCore<PipelineUser>(options =>
@@ -84,6 +88,7 @@ public static class DependencyInjection
         services.AddScoped<IRunFailureAlerts, RunFailureAlertPublisher>();
         services.AddScoped<IAuditLogRepository, AuditLogRepository>();
         services.AddScoped<IPipelineRepository, PipelineRepository>();
+        services.AddScoped<IPipelineSecretRepository, PipelineSecretRepository>();
         services.AddScoped<IWorkerSettingsPersistence, WorkerSettingsPersistence>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<IDesignerQueries, DesignerQueries>();
@@ -131,5 +136,12 @@ public static class DependencyInjection
             .WithMethods("GET", "POST", "PUT", "DELETE").WithHeaders("Authorization", "Content-Type", "X-CSRF-TOKEN")));
         services.AddHealthChecks().AddCheck<WorkerHealthCheck>("worker", tags: ["ready"]).AddCheck<PostgresHealthCheck>("postgres", tags: ["ready"]);
         return services;
+    }
+
+    private static bool IsValidEncryptionKey(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        try { return Convert.FromBase64String(value).Length == 32; }
+        catch (FormatException) { return false; }
     }
 }

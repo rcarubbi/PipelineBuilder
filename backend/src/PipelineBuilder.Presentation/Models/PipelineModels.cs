@@ -190,8 +190,17 @@ public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, s
 public sealed record ValidateEnvironmentRequest(DocumentModel Document, string Environment);
 public sealed record ValidateEnvironmentResponse(bool Valid);
 public sealed record DiscoverSchemaRequest(string Path = "", string Delimiter = ",", bool HasHeader = true, string Format = "csv", string? Sheet = null,
-    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null);
+    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null, Guid? PipelineId = null, string? Environment = null);
 public sealed record DiscoverSchemaResponse(ColumnModel[] Schema, int SampleLimit, string[]? DataPaths = null);
+public sealed record SetPipelineSecretRequest([property: JsonRequired] string Value);
+public sealed record SetPipelineSecretResponse(bool Saved);
+public sealed record DeletePipelineSecretResponse(bool Deleted);
+public sealed record PipelineSecretResponse(string Name, bool Configured, string[] ReferencedBy)
+{
+    public static PipelineSecretResponse MapFrom(PipelineSecretRecord secret) =>
+        new(secret.Name, secret.Configured, secret.ReferencedBy);
+}
+public sealed record PipelineSecretListResponse(PipelineSecretResponse[] Secrets);
 public sealed record StartRunRequest([property: JsonRequired] Guid PipelineId, [property: JsonRequired] int Revision, string Environment);
 public sealed record RunHistoryResponse(RunResponse[] Runs, int Page, bool HasMore, int TotalCount, string? PipelineName = null);
 public sealed record StepExecutionLogResponse(string StepId, string StepType, string Status, DateTimeOffset StartedAt,

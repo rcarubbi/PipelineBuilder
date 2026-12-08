@@ -1,0 +1,128 @@
+using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Domain.Pipelines;
+
+namespace PipelineBuilder.Application.Providers;
+
+public sealed record PipelineSecretReference(string Name, string BlockId);
+
+public static class PipelineSecretReferences
+{
+    public static IEnumerable<PipelineSecretReference> InProvider(DataProviderRecord provider)
+    {
+        IEnumerable<string?> values = provider switch
+        {
+            PostgresProviderRecord postgres => [postgres.Username, postgres.Password],
+            RabbitMqProviderRecord rabbit => [rabbit.Password],
+            ApiProviderRecord api => ActiveApiValues(api.Authentication, api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl,
+                api.ClientId, api.ClientSecret, api.Scope, api.Headers),
+            _ => []
+        };
+
+        return FromValues(provider.Id, values);
+    }
+
+    public static IEnumerable<PipelineSecretReference> InProvider(ApiDiscoveryRecord api) =>
+        FromValues(api.Id, ActiveApiValues(api.Authentication, api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl,
+            api.ClientId, api.ClientSecret, api.Scope, api.Headers));
+
+    public static IEnumerable<PipelineSecretReference> InProvider(PostgresDiscoveryRecord postgres) =>
+        FromValues(postgres.Id, [postgres.Username, postgres.Password]);
+
+    private static IEnumerable<PipelineSecretReference> FromValues(string blockId, IEnumerable<string?> values) =>
+        values.Select(value => TryParse(value, out var name) ? new PipelineSecretReference(name, blockId) : null)
+            .OfType<PipelineSecretReference>();
+
+    public static IEnumerable<PipelineSecretReference> InDocument(DocumentRecord document, string? environment = null)
+    {
+        var steps = document.Definition.Steps.Select(step => step.ConnectedProvider).OfType<DataProviderRecord>();
+        var triggers = (document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>().Select(trigger => trigger.Provider)
+            .Concat((document.Triggers ?? []).OfType<RabbitMqStopTriggerRecord>().Select(trigger => trigger.Provider));
+        if (environment is null)
+            return steps.Concat(triggers).SelectMany(InProviderDocument).Distinct();
+        if (!document.Environments.TryGetValue(environment, out var variables)) return [];
+
+        var resolver = new TextResolver(environment, variables, VariableDeclarations(document.Definition));
+        var selectedTriggers = (document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>()
+            .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal)).Select(trigger => trigger.Provider)
+            .Concat((document.Triggers ?? []).OfType<RabbitMqStopTriggerRecord>()
+                .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal)).Select(trigger => trigger.Provider));
+        return steps.Concat(selectedTriggers).SelectMany(provider => InProvider(provider, resolver)).Distinct();
+    }
+
+    public static IEnumerable<PipelineSecretReference> InExecution(DefinitionRecord definition,
+        IEnumerable<RabbitMqStopTriggerRecord>? stopTriggers)
+    {
+        var providers = definition.Steps.Select(step => step.ConnectedProvider).OfType<DataProviderRecord>()
+            .Concat((stopTriggers ?? []).Select(trigger => trigger.Provider));
+        return providers.SelectMany(InProvider).Distinct();
+    }
+
+    public static bool TryParse(string? value, out string name)
+    {
+        name = "";
+        if (value is null || !value.StartsWith(PipelineValues.SecretReferencePrefix, StringComparison.Ordinal) || !value.EndsWith('}'))
+            return false;
+        var candidate = value[PipelineValues.SecretReferencePrefix.Length..^1];
+        if (candidate.Length is < 1 or > 128 || candidate.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '_')) return false;
+        name = candidate;
+        return true;
+    }
+
+    private static IEnumerable<PipelineSecretReference> InProviderDocument(DataProviderRecord provider) =>
+        provider is ApiProviderRecord api ? FromValues(api.Id, AllApiValues(api)) : InProvider(provider);
+
+    private static IEnumerable<PipelineSecretReference> InProvider(DataProviderRecord provider, TextResolver resolver)
+    {
+        IEnumerable<string?> values = provider switch
+        {
+            PostgresProviderRecord postgres => [Resolve(postgres.Username, resolver), Resolve(postgres.Password, resolver)],
+            RabbitMqProviderRecord rabbit => [Resolve(rabbit.Password, resolver)],
+            ApiProviderRecord api => ResolvedApiValues(api, resolver),
+            _ => []
+        };
+        return FromValues(provider.Id, values);
+    }
+
+    private static IEnumerable<string?> ResolvedApiValues(ApiProviderRecord api, TextResolver resolver)
+    {
+        var authentication = Resolve(api.Authentication, resolver) ?? "";
+        var credentials = authentication switch
+        {
+            ProviderSettings.AuthenticationBasic => new string?[] { Resolve(api.Username, resolver), Resolve(api.Password, resolver) },
+            ProviderSettings.AuthenticationBearer => [Resolve(api.Token, resolver)],
+            ProviderSettings.AuthenticationApiKey => [Resolve(api.ApiKey, resolver)],
+            ProviderSettings.AuthenticationOAuth2 => [Resolve(api.OAuthTokenUrl, resolver), Resolve(api.ClientId, resolver),
+                Resolve(api.ClientSecret, resolver), Resolve(api.Scope, resolver)],
+            _ => []
+        };
+        return credentials.Concat(api.Headers is null ? Enumerable.Empty<string>() : api.Headers.Values.Select(value => Resolve(value, resolver)));
+    }
+
+    private static string? Resolve(string? value, TextResolver resolver)
+    {
+        if (value is null) return null;
+        try { return resolver.Text(value); }
+        catch (PipelineDataException) { return value; }
+    }
+
+    private static Dictionary<string, TextExpressionRecord> VariableDeclarations(DefinitionRecord definition)
+        => (definition.Variables ?? []).Where(variable => !string.IsNullOrWhiteSpace(variable.Name) && variable.Value is not null)
+            .GroupBy(variable => variable.Name, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.Ordinal);
+
+    private static IEnumerable<string?> ActiveApiValues(string authentication, string? username, string? password, string? token, string? apiKey,
+        string? oauthTokenUrl, string? clientId, string? clientSecret, string? scope, Dictionary<string, string>? headers) =>
+        (authentication switch
+        {
+            ProviderSettings.AuthenticationBasic => new string?[] { username, password },
+            ProviderSettings.AuthenticationBearer => [token],
+            ProviderSettings.AuthenticationApiKey => [apiKey],
+            ProviderSettings.AuthenticationOAuth2 => [oauthTokenUrl, clientId, clientSecret, scope],
+            _ => []
+        }).Concat(headers is null ? Enumerable.Empty<string>() : headers.Values);
+
+    private static IEnumerable<string?> AllApiValues(ApiProviderRecord api) =>
+        new string?[] { api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope }
+            .Concat(api.Headers is null ? Enumerable.Empty<string>() : api.Headers.Values);
+}

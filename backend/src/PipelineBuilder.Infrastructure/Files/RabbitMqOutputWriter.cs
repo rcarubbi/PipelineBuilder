@@ -8,11 +8,11 @@ namespace PipelineBuilder.Infrastructure.Files;
 internal static class RabbitMqOutputWriter
 {
     public static async Task<long> Write(MessageDataProvider provider, Column[] schema,
-        IAsyncEnumerable<PipelineRow> rows, Guid runId, Func<CancellationToken, Task<bool>> isCancelled,
-        CancellationToken ct)
+        IAsyncEnumerable<PipelineRow> rows, Guid runId, IReadOnlyDictionary<string, string> secrets,
+        Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         await RabbitMqConnection.ValidateHost(provider.Host, provider.Id, ct);
-        await using var connection = await RabbitMqConnection.Create(provider).CreateConnectionAsync(ct);
+        await using var connection = await RabbitMqConnection.Create(provider, secrets).CreateConnectionAsync(ct);
         await using var channel = await connection.CreateChannelAsync(
             new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
             ct);

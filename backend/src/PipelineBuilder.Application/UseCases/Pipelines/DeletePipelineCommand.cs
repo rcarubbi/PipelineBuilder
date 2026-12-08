@@ -7,7 +7,8 @@ namespace PipelineBuilder.Application.UseCases.Pipelines;
 
 public sealed record DeletePipelineInput(Guid Id, int ExpectedRevision) : ITransactionalInput;
 public sealed record DeletePipelineOutput(bool Deleted);
-public sealed class DeletePipelineCommand(IPipelineRepository repository, IDesignerQueries queries) : IUseCase<DeletePipelineInput, DeletePipelineOutput>
+public sealed class DeletePipelineCommand(IPipelineRepository repository, IDesignerQueries queries, IPipelineSecretRepository secrets)
+    : IUseCase<DeletePipelineInput, DeletePipelineOutput>
 {
     public async Task<ErrorOr<DeletePipelineOutput>> Handle(DeletePipelineInput input, CancellationToken ct)
     {
@@ -17,6 +18,7 @@ public sealed class DeletePipelineCommand(IPipelineRepository repository, IDesig
                 .Any(trigger => Guid.TryParse(trigger.SourcePipelineId, out var sourceId) && sourceId == input.Id) == true)
                 return Error.Conflict(PipelineErrorCodes.HasTriggers, $"Remove completion trigger blocks in '{pipeline.Document.Name}' before deleting this pipeline.");
         var result = await repository.Delete(input.Id, input.ExpectedRevision, ct);
+        if (!result.IsError) await secrets.DeleteAll(input.Id, ct);
         return result.IsError ? result.Errors : new DeletePipelineOutput(result.Value);
     }
 }

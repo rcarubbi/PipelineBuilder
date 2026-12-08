@@ -47,6 +47,7 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var queries = scope.ServiceProvider.GetRequiredService<IDesignerQueries>();
+        var secrets = scope.ServiceProvider.GetRequiredService<IPipelineSecretRepository>();
         var desired = new Dictionary<string, Desired>(StringComparer.Ordinal);
         foreach (var pipeline in await queries.GetAllPipelines(ct))
             foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>())
@@ -60,9 +61,20 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
                             Log.InvalidSettings(logger, pipeline.Id, trigger.Id, environment, "Connect a RabbitMQ provider.");
                             continue;
                         }
+                        var references = PipelineSecretReferences.InProvider(trigger.Provider).ToArray();
+                        var values = await secrets.GetValues(pipeline.Id, environment,
+                            references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
+                        var missing = references.Where(reference => !values.ContainsKey(reference.Name)).ToArray();
+                        if (missing.Length > 0)
+                        {
+                            Log.InvalidSettings(logger, pipeline.Id, trigger.Id, environment,
+                                $"Missing pipeline secrets: {string.Join(", ", missing.Select(item => item.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}.");
+                            continue;
+                        }
                         var provider = (RabbitMqProviderRecord)DataProviderModules.Resolve(trigger.Provider, new TextResolver(environment, variables));
+                        var password = PipelineSecretResolver.Resolve(provider.Password, values, trigger.Id) ?? "";
                         desired[$"{pipeline.Id:D}|{trigger.Id}|{environment}"] = new(pipeline.Id, trigger.Id, environment,
-                            provider.Host, provider.Port, provider.Username, provider.Password, provider.VirtualHost, provider.Queue,
+                            provider.Host, provider.Port, provider.Username, password, provider.VirtualHost, provider.Queue,
                             provider.SslEnabled);
                     }
                     catch (PipelineDataException exception)

@@ -21,7 +21,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
     private readonly Dictionary<Guid, Subscription[]> _active = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public async Task Open(ClaimedRunRecord run, CancellationToken ct)
+    public async Task Open(ClaimedRunRecord run, IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         var triggers = run.Snapshot.StopTriggers ?? [];
         if (triggers.Length == 0) return;
@@ -29,7 +29,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
         var subscriptions = new List<Subscription>();
         foreach (var trigger in triggers)
         {
-            try { subscriptions.Add(await Subscribe(run.Id, trigger, new TextResolver(run.Snapshot.Environment, run.Snapshot.Variables), ct)); }
+            try { subscriptions.Add(await Subscribe(run.Id, trigger, new TextResolver(run.Snapshot.Environment, run.Snapshot.Variables), secrets, ct)); }
             catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 Log.SubscribeFailed(logger, run.Id, trigger.Id, exception);
@@ -42,14 +42,15 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
     }
 
     private async Task<Subscription> Subscribe(Guid runId, RabbitMqStopTriggerRecord trigger,
-        TextResolver resolver, CancellationToken ct)
+        TextResolver resolver, IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         if (DataProviderModules.Resolve(trigger.Provider, resolver).MapToDomain() is not MessageDataProvider provider)
             throw new PipelineDataException("Connect a RabbitMQ provider to the Stop trigger.", trigger.Id);
         var (host, port, username, virtualHost, exchange, routingKey) =
             (provider.Host, provider.Port, provider.Username, provider.VirtualHost, provider.Exchange, provider.RoutingKey);
+        var password = PipelineSecretResolver.Resolve(provider.Password, secrets, trigger.Id) ?? "";
         await RabbitMqConnection.ValidateHost(host, trigger.Id, ct);
-        var connection = await RabbitMqConnection.Create(trigger.Id, host, port, username, provider.Password,
+        var connection = await RabbitMqConnection.Create(trigger.Id, host, port, username, password,
             virtualHost, provider.SslEnabled).CreateConnectionAsync(ct);
         IChannel? channel = null;
         try

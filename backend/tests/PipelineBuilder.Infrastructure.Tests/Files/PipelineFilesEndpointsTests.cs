@@ -54,7 +54,7 @@ public sealed class PipelineFilesEndpointsTests
         public DataProvider? SourceProvider { get; private set; }
         public DataProvider? SinkProvider { get; private set; }
 
-        public IRowSource CreateSource(DataProvider provider, ReadStep? read)
+        public IRowSource CreateSource(DataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets)
         {
             SourceProvider = provider;
             return new MemorySource(ids, () => Disposed.Add("source"));

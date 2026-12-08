@@ -13,15 +13,17 @@ public sealed class DeletePipelineCommandTests
 {
     private readonly Mock<IPipelineRepository> _repository = new();
     private readonly Mock<IDesignerQueries> _queries = new();
+    private readonly Mock<IPipelineSecretRepository> _secrets = new();
     private DeletePipelineCommand _sut = null!;
     private readonly CancellationToken _ct = new CancellationTokenSource().Token;
     public DeletePipelineCommandTests() => CreateSut();
 
     private void CreateSut()
     {
-        _repository.Reset(); _queries.Reset();
+        _repository.Reset(); _queries.Reset(); _secrets.Reset();
         _queries.Setup(q => q.GetAllPipelines(_ct)).ReturnsAsync([]);
-        _sut = new(_repository.Object, _queries.Object);
+        _secrets.Setup(repository => repository.DeleteAll(It.IsAny<Guid>(), _ct)).Returns(Task.CompletedTask);
+        _sut = new(_repository.Object, _queries.Object, _secrets.Object);
     }
 
     [TestMethod]
@@ -44,6 +46,7 @@ public sealed class DeletePipelineCommandTests
         var result = await _sut.Handle(new(id, 3), _ct);
 
         result.Value.Deleted.ShouldBeTrue();
+        _secrets.Verify(repository => repository.DeleteAll(id, _ct), Times.Once);
     }
 
     [TestMethod]

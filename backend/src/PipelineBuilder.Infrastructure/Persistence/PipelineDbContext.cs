@@ -18,6 +18,7 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
     internal DbSet<RunStepEntity> RunSteps => Set<RunStepEntity>();
     internal DbSet<ScheduleEntity> Schedules => Set<ScheduleEntity>();
     internal DbSet<AuditEventEntity> AuditEvents => Set<AuditEventEntity>();
+    internal DbSet<PipelineSecretEntity> PipelineSecrets => Set<PipelineSecretEntity>();
     internal DbSet<EmailOutboxEntity> EmailOutbox => Set<EmailOutboxEntity>();
     internal DbSet<FileTriggerObservationEntity> FileTriggerObservations => Set<FileTriggerObservationEntity>();
     public DbSet<ManagedInputEntity> ManagedInputs => Set<ManagedInputEntity>();
@@ -77,6 +78,13 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         managedInput.HasKey(entry => entry.Id);
         managedInput.HasIndex(entry => new { entry.PipelineId, entry.CreatedAt });
         managedInput.Property(entry => entry.Name).HasMaxLength(255);
+        var pipelineSecret = modelBuilder.Entity<PipelineSecretEntity>();
+        pipelineSecret.ToTable("PipelineSecrets");
+        pipelineSecret.HasKey(secret => new { secret.PipelineId, secret.Environment, secret.Name });
+        pipelineSecret.Property(secret => secret.Environment).HasMaxLength(128);
+        pipelineSecret.Property(secret => secret.Name).HasMaxLength(128);
+        pipelineSecret.Property(secret => secret.EncryptedValue).HasColumnType("bytea");
+        pipelineSecret.HasOne<PipelineEntity>().WithMany().HasForeignKey(secret => secret.PipelineId).OnDelete(DeleteBehavior.Cascade);
         var runnerSettings = modelBuilder.Entity<RunnerSettingsEntity>();
         runnerSettings.ToTable("RunnerSettings");
         runnerSettings.HasKey(settings => settings.Id);
@@ -93,6 +101,14 @@ public sealed class ManagedInputEntity
     public long Size { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public Guid? RunId { get; set; }
+}
+
+internal sealed class PipelineSecretEntity
+{
+    public Guid PipelineId { get; set; }
+    public string Environment { get; set; } = "";
+    public string Name { get; set; } = "";
+    public byte[] EncryptedValue { get; set; } = [];
 }
 
 internal sealed class RunnerSettingsEntity

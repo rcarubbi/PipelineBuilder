@@ -140,7 +140,7 @@ it('requires confirmation before deleting and refreshes the list afterward', asy
   render(<PipelinesPage />);
   await screen.findByText('Customers');
   await user.click(screen.getByRole('button', { name: 'Delete Customers' }));
-  expect(screen.getByText('Execution history and generated files will be kept.')).toBeInTheDocument();
+  expect(screen.getByText('Managed secrets will be deleted. Execution history and generated files stay, but retries may fail when they need those secrets.')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(api.deletePipeline).not.toHaveBeenCalled();
 

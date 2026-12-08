@@ -14,7 +14,7 @@ internal interface IRowSource : IAsyncDisposable
 }
 
 internal sealed record SinkRequest(DataProvider Provider, string StepId, Column[] Schema, Guid RunId, int ReadBatchSize,
-    bool ReplacesSnapshot, Func<CancellationToken, Task<bool>> IsCancelled);
+    IReadOnlyDictionary<string, string> Secrets, bool ReplacesSnapshot, Func<CancellationToken, Task<bool>> IsCancelled);
 
 internal sealed record SinkResult(long Written, FinalizedRunOutput? Finalized = null, IReadOnlyList<FinalizedRunOutput>? Parts = null);
 
@@ -25,30 +25,31 @@ internal interface IRowSink : IDisposable
 
 internal interface IRowEndpoints
 {
-    IRowSource CreateSource(DataProvider provider, ReadStep? read);
+    IRowSource CreateSource(DataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets);
     IRowSink CreateSink(SinkRequest request);
 }
 
 /// <summary>Maps each provider type to its source and sink.</summary>
 internal sealed class RowEndpoints : IRowEndpoints
 {
-    private sealed record Endpoint(Func<DataProvider, ReadStep?, IRowSource> Source, Func<SinkRequest, IRowSink> Sink);
+    private sealed record Endpoint(Func<DataProvider, ReadStep?, IReadOnlyDictionary<string, string>, IRowSource> Source,
+        Func<SinkRequest, IRowSink> Sink);
 
     private readonly IReadOnlyDictionary<Type, Endpoint> _endpoints;
 
     public RowEndpoints(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
         IManagedFileCatalog? catalog, ILogger? logger)
     {
-        IRowSource Csv(DataProvider provider, ReadStep? _) =>
+        IRowSource Csv(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => CsvInputReader.Read((CsvDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
-        IRowSource Excel(DataProvider provider, ReadStep? _) =>
+        IRowSource Excel(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => ExcelInputReader.Read((ExcelDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
-        IRowSource Parquet(DataProvider provider, ReadStep? _) =>
+        IRowSource Parquet(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => ParquetInputReader.Read((ParquetDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
-        IRowSource Http(DataProvider provider, ReadStep? _) =>
-            new ProviderRowSource(ct => apiClient.Read((HttpDataProvider)provider, ct, null));
-        IRowSource Sql(DataProvider provider, ReadStep? _) =>
-            new ProviderRowSource(ct => PostgresInputReader.Read((SqlDataProvider)provider, postgresResilience, ct, null));
+        IRowSource Http(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
+            new ProviderRowSource(ct => apiClient.Read((HttpDataProvider)provider, secrets, ct, null));
+        IRowSource Sql(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
+            new ProviderRowSource(ct => PostgresInputReader.Read((SqlDataProvider)provider, postgresResilience, secrets, ct, null));
         IRowSink FileSink(SinkRequest request) => new FileRowSink(request, paths, catalog);
         _endpoints = new Dictionary<Type, Endpoint>
         {
@@ -58,17 +59,21 @@ internal sealed class RowEndpoints : IRowEndpoints
             [typeof(HttpDataProvider)] = new(Http, request => new DelegateRowSink((rows, ct) =>
             {
                 var api = (HttpDataProvider)request.Provider;
-                return ApiOutputWriter.Write(api, rows, request.Schema, api.BatchSize, request.ReadBatchSize, apiClient, request.IsCancelled, ct);
+                return ApiOutputWriter.Write(api, rows, request.Schema, api.BatchSize, request.ReadBatchSize, request.Secrets,
+                    apiClient, request.IsCancelled, ct);
             })),
             [typeof(SqlDataProvider)] = new(Sql, request => new DelegateRowSink((rows, ct) =>
-                PostgresOutputWriter.Write((SqlDataProvider)request.Provider, request.Schema, rows, request.ReadBatchSize, request.IsCancelled, ct))),
-            [typeof(MessageDataProvider)] = new((provider, read) => new RabbitMqRowSource((MessageDataProvider)provider, read, logger),
+                PostgresOutputWriter.Write((SqlDataProvider)request.Provider, request.Schema, rows, request.ReadBatchSize, request.Secrets,
+                    request.IsCancelled, ct))),
+            [typeof(MessageDataProvider)] = new((provider, read, secrets) => new RabbitMqRowSource((MessageDataProvider)provider, read, secrets, logger),
                 request => new DelegateRowSink((rows, ct) =>
-                    RabbitMqOutputWriter.Write((MessageDataProvider)request.Provider, request.Schema, rows, request.RunId, request.IsCancelled, ct)))
+                    RabbitMqOutputWriter.Write((MessageDataProvider)request.Provider, request.Schema, rows, request.RunId, request.Secrets,
+                        request.IsCancelled, ct)))
         };
     }
 
-    public IRowSource CreateSource(DataProvider provider, ReadStep? read) => EndpointOf(provider, "read").Source(provider, read);
+    public IRowSource CreateSource(DataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets) =>
+        EndpointOf(provider, "read").Source(provider, read, secrets);
 
     public IRowSink CreateSink(SinkRequest request) => EndpointOf(request.Provider, "write").Sink(request);
 
@@ -88,11 +93,11 @@ internal sealed class ProviderRowSource(Func<CancellationToken, IAsyncEnumerable
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
-internal sealed class RabbitMqRowSource(MessageDataProvider provider, ReadStep? read, ILogger? logger) : IRowSource
+internal sealed class RabbitMqRowSource(MessageDataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets, ILogger? logger) : IRowSource
 {
     private RabbitMqInputSession? _session;
 
-    public async Task Open(CancellationToken ct) => _session = await RabbitMqInputReader.Open(provider, read?.BatchSize ?? 0, ct);
+    public async Task Open(CancellationToken ct) => _session = await RabbitMqInputReader.Open(provider, read?.BatchSize ?? 0, secrets, ct);
 
     public async IAsyncEnumerable<InputRow> Read([EnumeratorCancellation] CancellationToken ct)
     {

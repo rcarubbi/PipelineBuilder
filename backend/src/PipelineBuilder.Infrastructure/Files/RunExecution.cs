@@ -9,7 +9,7 @@ namespace PipelineBuilder.Infrastructure.Files;
 /// <summary>Runs one pipeline end to end and attributes any failure to the block that was active.</summary>
 internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader references)
 {
-    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
+    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct)
     {
@@ -27,8 +27,8 @@ internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader refe
         var stepLogs = new StepExecutionTracker(pipeline.Steps, definition.Steps, recordStepLog);
         try
         {
-            await using var source = endpoints.CreateSource(inputProvider, readStep);
-            using var sink = endpoints.CreateSink(new SinkRequest(outputProvider, output.Id, analysis.Schemas[^1].Input, runId, batchSize,
+            await using var source = endpoints.CreateSource(inputProvider, readStep, secrets);
+            using var sink = endpoints.CreateSink(new SinkRequest(outputProvider, output.Id, analysis.Schemas[^1].Input, runId, batchSize, secrets,
                 pipeline.Steps.Length >= 2 && pipeline.Steps[^2] is GroupAggregateStep { Mode: AggregateMode.Running }, isCancelled));
             await source.Open(ct);
             var state = new RunState();
@@ -43,7 +43,7 @@ internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader refe
                 {
                     await stepLogs.Start(step, ct);
                     var matching = ReferenceLoader.ReferenceMatching.Create(referenceStep);
-                    var reference = await references.Load(referenceStep, matching, isCancelled, ct);
+                    var reference = await references.Load(referenceStep, matching, secrets, isCancelled, ct);
                     rows = ReferenceLoader.Apply(rows, referenceStep, matching, reference, isCancelled, ct);
                 }
                 else if (step is GroupAggregateStep aggregate)

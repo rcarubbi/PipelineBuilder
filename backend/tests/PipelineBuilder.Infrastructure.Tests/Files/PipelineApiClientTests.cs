@@ -15,6 +15,7 @@ namespace PipelineBuilder.Infrastructure.Tests.Files;
 [TestClass]
 public sealed class PipelineApiClientTests
 {
+    private static readonly IReadOnlyDictionary<string, string> NoSecrets = new Dictionary<string, string>(StringComparer.Ordinal);
     private static ServiceProvider CreateServices(string allowedHosts = "127.0.0.1")
     {
         var configuration = new ConfigurationBuilder()
@@ -56,8 +57,8 @@ public sealed class PipelineApiClientTests
             var client = services.GetRequiredService<PipelineApiClient>();
             var url = $"http://127.0.0.1:{port}/items";
 
-            (await client.Discover(new HttpDataProvider("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
-            (await client.Discover(new HttpDataProvider("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
+            (await client.Discover(new HttpDataProvider("api", url, [], "items"), NoSecrets, timeout.Token)).Schema.Single().Name.ShouldBe("id");
+            (await client.Discover(new HttpDataProvider("api", url, [], "items"), NoSecrets, timeout.Token)).Schema.Single().Name.ShouldBe("id");
             await server;
 
             observed.Count.ShouldBe(3);
@@ -78,7 +79,7 @@ public sealed class PipelineApiClientTests
         var api = new HttpDataProvider("api", "http://127.0.0.1/items", [], "items",
             Authentication: "bearer", Token: "${secret.API_TOKEN}");
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, NoSecrets, CancellationToken.None));
 
         error.Message.ShouldBe("API credentials and custom headers require HTTPS.");
     }
@@ -91,7 +92,7 @@ public sealed class PipelineApiClientTests
         var api = new HttpDataProvider("api", "http://127.0.0.1/items", [], "items",
             Headers: new() { ["X-Source"] = "pipeline" });
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, NoSecrets, CancellationToken.None));
 
         error.Message.ShouldBe("API credentials and custom headers require HTTPS.");
     }
@@ -103,7 +104,7 @@ public sealed class PipelineApiClientTests
         var client = services.GetRequiredService<PipelineApiClient>();
 
         var error = await Should.ThrowAsync<PipelineDataException>(() =>
-            client.Discover(new HttpDataProvider("api", "http://api.test/items", [], "items"), CancellationToken.None));
+            client.Discover(new HttpDataProvider("api", "http://api.test/items", [], "items"), NoSecrets, CancellationToken.None));
 
         error.Message.ShouldBe("HTTP API destinations must be explicitly allowlisted.");
     }
@@ -116,7 +117,7 @@ public sealed class PipelineApiClientTests
         var api = new HttpDataProvider("api", "https://api.test/items", [], "items", Authentication: "oauth2",
             OAuthTokenUrl: "http://127.0.0.1/token", ClientId: "client", ClientSecret: "${secret.API_SECRET}");
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, NoSecrets, CancellationToken.None));
 
         error.Message.ShouldBe("API credentials and custom headers require HTTPS.");
     }
@@ -128,7 +129,8 @@ public sealed class PipelineApiClientTests
         using var client = new HttpClient(new ApiRequestAuthenticationHandler { InnerHandler = capture });
         using var authenticated = new HttpRequestMessage(HttpMethod.Get, "https://api.test/items");
         authenticated.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext("api", "bearer", null, null,
-            "test-token", null, null, new() { ["X-Source"] = "pipeline" }));
+            "${secret.API_TOKEN}", null, null, new() { ["X-Source"] = "pipeline" },
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["API_TOKEN"] = "test-token" }));
 
         using (var response = await client.SendAsync(authenticated)) response.EnsureSuccessStatusCode();
         using (var response = await client.GetAsync("https://api.test/public")) response.EnsureSuccessStatusCode();
@@ -159,7 +161,7 @@ public sealed class PipelineApiClientTests
         var client = services.GetRequiredService<PipelineApiClient>();
         var api = new HttpDataProvider("api", $"http://127.0.0.1:{port}/items", [], "items", Method: "POST", Body: "{}");
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, timeout.Token));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, NoSecrets, timeout.Token));
         error.Message.ShouldBe("API returned HTTP 503.");
         await server;
     }
@@ -187,7 +189,7 @@ public sealed class PipelineApiClientTests
         var client = services.GetRequiredService<PipelineApiClient>();
         var provider = new HttpDataProvider("api", $"http://127.0.0.1:{port}/items", [], Method: method);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Write(provider, Encoding.UTF8.GetBytes("{}"), timeout.Token));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => client.Write(provider, Encoding.UTF8.GetBytes("{}"), NoSecrets, timeout.Token));
 
         error.Message.ShouldBe("API returned HTTP 503.");
         await server;

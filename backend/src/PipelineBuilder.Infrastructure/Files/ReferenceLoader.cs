@@ -27,7 +27,7 @@ internal sealed class ReferenceLoader(ServerPaths paths, IRowEndpoints endpoints
     }
 
     public async Task<Dictionary<object, object?[]>> Load(ReferenceStep step, ReferenceMatching matching,
-        Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
+        IReadOnlyDictionary<string, string> secrets, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         var provider = step.Reference.Provider;
         if (!provider.SupportsReferenceRead)
@@ -47,7 +47,7 @@ internal sealed class ReferenceLoader(ServerPaths paths, IRowEndpoints endpoints
         var rowNumber = 0;
         try
         {
-            await using var source = endpoints.CreateSource(provider, null);
+            await using var source = endpoints.CreateSource(provider, null, secrets);
             await source.Open(ct);
             await foreach (var input in source.Read(ct))
             {

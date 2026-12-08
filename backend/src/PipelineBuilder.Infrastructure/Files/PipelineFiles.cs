@@ -32,12 +32,14 @@ public sealed partial class PipelineFiles : IPipelineFiles
     public Task<ColumnRecord[]> DiscoverExcel(string path, string sheetName, bool hasHeader, CancellationToken ct) =>
         discovery.DiscoverExcel(path, sheetName, hasHeader, ct);
 
-    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, CancellationToken ct) => discovery.DiscoverApi(api, ct);
+    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) =>
+        discovery.DiscoverApi(api, secrets, ct);
 
-    public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, CancellationToken ct) => discovery.DiscoverPostgres(postgres, ct);
+    public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) =>
+        discovery.DiscoverPostgres(postgres, secrets, ct);
 
-    public Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
+    public Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct) =>
-        execution.Execute(runId, definition, isCancelled, isStopRequested, recordStepLog, ct);
+        execution.Execute(runId, definition, secrets, isCancelled, isStopRequested, recordStepLog, ct);
 }

@@ -212,7 +212,7 @@ public sealed class DesignerQueriesTests
 
     private sealed class NoStopSubscriptions : IRunStopSubscriptions
     {
-        public Task Open(ClaimedRunRecord run, CancellationToken ct) => Task.CompletedTask;
+        public Task Open(ClaimedRunRecord run, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) => Task.CompletedTask;
         public Task Close(Guid runId) => Task.CompletedTask;
     }
 
@@ -223,7 +223,9 @@ public sealed class DesignerQueriesTests
         var repository = new PipelineRepository(_db);
         await new ExecuteNextRunCommand(repository, new RunAdmission(repository), _sut, files, catalog, new UnitOfWork(_db),
              new RunFailureAlertPublisher(_db, Options.Create(new PipelineAlertOptions()),
-                 Options.Create(new EmailOptions { FrontendUrl = "https://designer.example.test" }), new FluidEmailRenderer()),
-            new NoStopSubscriptions(), NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
+                  Options.Create(new EmailOptions { FrontendUrl = "https://designer.example.test" }), new FluidEmailRenderer()),
+            new NoStopSubscriptions(), new PipelineSecretRepository(_db, new PipelineSecretProtector(Options.Create(
+                new PipelineSecretsOptions { EncryptionKey = Convert.ToBase64String(new byte[32]) }))),
+            NullLogger<ExecuteNextRunCommand>.Instance).Handle(new(), _ct);
     }
 }

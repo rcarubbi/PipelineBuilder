@@ -96,9 +96,11 @@ internal sealed class SchemaDiscovery(ServerPaths paths, PipelineApiClient apiCl
         }
     }
 
-    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, CancellationToken ct) => apiClient.Discover(api, ct);
+    public Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) =>
+        apiClient.Discover(api, secrets, ct);
 
-    public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, CancellationToken ct) => PostgresInputReader.Discover(postgres, postgresResilience, ct);
+    public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) =>
+        PostgresInputReader.Discover(postgres, postgresResilience, secrets, ct);
 
     internal static CsvConfiguration Configuration(string delimiter, bool hasHeader) => new(CultureInfo.InvariantCulture)
     {

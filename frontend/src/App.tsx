@@ -17,6 +17,8 @@ import type { PipelineTemplate } from './pipeline/templates';
 import { useDesignerLifecycle, type DesignerLeaveGuard } from './pipeline/useDesignerLifecycle';
 import { discoverProvider } from './blockly/providerAuthoring';
 import { compilePipelineDocument, readPipelineDraft, restoreDesignerWorkspace } from './pipeline/document';
+import { PipelineSecretsPanel } from './components/PipelineSecretsPanel';
+import { useSession } from './auth/SessionContext';
 
 const BlockEditor = lazy(() => import('./blockly/BlockEditor').then(module => ({ default: module.BlockEditor })));
 const BlockProperties = lazy(() => import('./components/BlockProperties').then(module => ({ default: module.BlockProperties })));
@@ -44,13 +46,16 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   const [loadFailed, setLoadFailed] = useState(false);
   const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? {})[0] ?? 'development');
   const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>({});
+  const [savedEnvironmentNames, setSavedEnvironmentNames] = useState(Object.keys(initialPipeline?.document.environments ?? {}));
   const [triggerSchedules, setTriggerSchedules] = useState<string[]>([]);
   const [sourcePipelines, setSourcePipelines] = useState<{ id: string; name: string; environments: string[] }[]>([]);
   const workspaceTools = useRef<typeof import('./blockly/workspace') | null>(null);
   const [definition, setDefinition] = useState<Definition | null>(null);
   const [designError, setDesignError] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [view, setView] = useState<'canvas' | 'json'>('canvas');
+  const [view, setView] = useState<'canvas' | 'json' | 'secrets'>('canvas');
+  const { session } = useSession();
+  const canManageSecrets = session.roles.includes('pipeline.operator') || session.roles.includes('pipeline.admin');
   const [propertiesOpen, setPropertiesOpen] = useState(true);
   const [propertiesWidth, setPropertiesWidth] = useState(340);
   const [resizingProperties, setResizingProperties] = useState(false);
@@ -81,6 +86,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
           setName(name);
           setEnvironment(Object.keys(environments)[0] ?? 'development');
           setWorkspaceEnvironments(environments);
+          setSavedEnvironmentNames(Object.keys(environments));
           setInitialWorkspace(workspace);
           restoreSaved(saved.revision, { name, workspace, environments });
         } else if (initialDraft) {
@@ -194,10 +200,15 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
     const tools = workspaceTools.current!;
     const submitted = readPipelineDraft(name, workspace, environment, tools);
     if (!lifecycle.hasChanges(submitted)) return { id, revision };
+    const removedEnvironments = savedEnvironmentNames.filter(savedEnvironment =>
+      !Object.prototype.hasOwnProperty.call(submitted.environments, savedEnvironment));
+    if (removedEnvironments.length > 0 && !window.confirm(
+      `Removing these environments will delete their managed secrets: ${removedEnvironments.join(', ')}. Continue?`)) return null;
     const saveLocation = location.href;
     updateDraft(submitted);
     const result = await api.save(id, revision, compilePipelineDocument(submitted, workspace, tools));
     lifecycle.acknowledgeSave(result.revision, submitted);
+    setSavedEnvironmentNames(Object.keys(result.document.environments));
     if (location.href === saveLocation) history.replaceState(history.state, '', `/designer?pipeline=${encodeURIComponent(id)}`);
     setMessage(`Saved revision ${result.revision}.`);
     return result;
@@ -225,7 +236,8 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   async function discover() {
     if (!selected) return;
     const message = await discoverProvider(selected, value =>
-      workspaceTools.current!.resolveWorkspaceText(value, selected.workspace, workspaceEnvironments, environment));
+      workspaceTools.current!.resolveWorkspaceText(value, selected.workspace, workspaceEnvironments, environment),
+      revision > 0 ? { pipelineId: id, environment } : undefined);
     if (!message) return;
     refresh();
     setMessage(message);
@@ -306,6 +318,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
           <button className="action-button" aria-label="Export pipeline as JSON" disabled={busy || revision === 0} onClick={() => void perform(exportSaved)}><Icon name="export" />Export JSON</button>
           <button className="action-button primary" disabled={busy || active || !definition} onClick={() => void perform(async () => {
             const saved = await save();
+            if (!saved) return;
             await api.validateEnvironment(currentDocument(), environment);
             const started = await api.run(saved.id, saved.revision, environment);
             setRun(started); setMessage(''); setRunNotice(started.id);
@@ -318,16 +331,17 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
         {message && <Toast key={`message:${message}`}>{message}</Toast>}
         {runNotice && <Toast key={`run:${runNotice}`}>Run {runNotice} queued. <a className="toast-link" href={`/run/${encodeURIComponent(runNotice)}`}>Track this execution</a> or <a className="toast-link" href={`/logs?pipeline=${encodeURIComponent(id)}`}>view history</a>.</Toast>}
       </Toaster>}
-      <div ref={designer} className={`designer${propertiesOpen ? '' : ' properties-collapsed'}${resizingProperties ? ' is-resizing' : ''}`}
+      <div ref={designer} className={`designer${propertiesOpen ? '' : ' properties-collapsed'}${view === 'secrets' ? ' view-secrets' : ''}${resizingProperties ? ' is-resizing' : ''}`}
         style={{ '--properties-width': `${propertiesWidth}px` } as CSSProperties}>
         <section className="workspace">
-          <Tabs className="designer-tabs" value={view} onValueChange={value => setView(value as 'canvas' | 'json')}>
+          <Tabs className="designer-tabs" value={view} onValueChange={value => setView(value as 'canvas' | 'json' | 'secrets')}>
             <div className="view-switch">
               <TabsList className="designer-view-tabs" aria-label="Designer view">
                 <TabsTrigger className="designer-view-tab designer-view-tab-canvas" value="canvas" aria-label="Canvas"><Icon name="blocks" /></TabsTrigger>
                 <TabsTrigger className="designer-view-tab designer-view-tab-json" value="json" aria-label="Pipeline JSON (read-only)"><Icon name="code" /></TabsTrigger>
+                {canManageSecrets && <TabsTrigger className="designer-view-tab designer-view-tab-secrets" value="secrets">Secrets</TabsTrigger>}
               </TabsList>
-              <span className="muted">{view === 'canvas' ? 'Canvas' : 'Pipeline JSON · read-only; contains environment values'}</span>
+              <span className="muted">{view === 'canvas' ? 'Canvas' : view === 'json' ? 'Pipeline JSON · read-only; contains environment values' : 'Environment-scoped credentials'}</span>
               <IconButton icon={propertiesOpen ? 'right' : 'left'} className="properties-toggle"
                 label={propertiesOpen ? 'Collapse properties' : 'Expand properties'} aria-expanded={propertiesOpen}
                 aria-controls="designer-properties" onClick={() => setPropertiesOpen(open => !open)} />
@@ -350,6 +364,9 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
               <pre className="json-view" tabIndex={0} aria-readonly="true"><code><JsonCode value={definition ? JSON.stringify({ ...definition, environments: workspaceEnvironments }, null, 2) : `Pipeline is incomplete: ${designError}`} /></code></pre>
             </Suspense>}
           </TabsContent>
+          {canManageSecrets && <TabsContent value="secrets" id="designer-secrets" className="secrets-tab-panel" role="tabpanel" aria-label="Pipeline secrets">
+            <PipelineSecretsPanel pipelineId={id} environment={environment} revision={revision} />
+          </TabsContent>}
           </Tabs>
         </section>
         <div className="properties-resize-handle" role="separator" aria-label="Resize properties panel"

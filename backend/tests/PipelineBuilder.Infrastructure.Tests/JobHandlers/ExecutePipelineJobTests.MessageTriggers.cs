@@ -29,9 +29,7 @@ public sealed partial class ExecutePipelineJobTests
         var exchange = $"control-{Guid.NewGuid():N}";
         const string routingKey = "stop";
         var previousAllowed = Environment.GetEnvironmentVariable("PipelineRabbitMq__AllowedHosts");
-        var previousSecret = Environment.GetEnvironmentVariable(secretName);
         Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", host);
-        Environment.SetEnvironmentVariable(secretName, password);
         try
         {
             await using (var connection = await new ConnectionFactory
@@ -68,6 +66,8 @@ public sealed partial class ExecutePipelineJobTests
                 var saved = await scope.ServiceProvider.GetRequiredService<IUseCase<SavePipelineInput, SavePipelineOutput>>()
                     .Handle(new(_pipelineId, 0, document), _timeout.Token);
                 saved.IsError.ShouldBeFalse(string.Join("; ", saved.Errors.Select(error => $"{error.Code}: {error.Description}")));
+                await scope.ServiceProvider.GetRequiredService<IPipelineSecretRepository>()
+                    .Set(_pipelineId, "test", secretName, password, _timeout.Token);
             }
             await using (var scope = _app.Services.CreateAsyncScope())
             {
@@ -93,7 +93,6 @@ public sealed partial class ExecutePipelineJobTests
         finally
         {
             Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", previousAllowed);
-            Environment.SetEnvironmentVariable(secretName, previousSecret);
         }
     }
 
@@ -111,9 +110,7 @@ public sealed partial class ExecutePipelineJobTests
         var secretName = $"PIPELINE_START_RABBIT_{Guid.NewGuid():N}";
         var controlQueue = $"starts-{Guid.NewGuid():N}";
         var previousAllowed = Environment.GetEnvironmentVariable("PipelineRabbitMq__AllowedHosts");
-        var previousSecret = Environment.GetEnvironmentVariable(secretName);
         Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", host);
-        Environment.SetEnvironmentVariable(secretName, password);
         try
         {
             await using (var connection = await new ConnectionFactory
@@ -144,6 +141,8 @@ public sealed partial class ExecutePipelineJobTests
                 var saved = await scope.ServiceProvider.GetRequiredService<IUseCase<SavePipelineInput, SavePipelineOutput>>()
                     .Handle(new(_pipelineId, 0, document), _timeout.Token);
                 saved.IsError.ShouldBeFalse(string.Join("; ", saved.Errors.Select(error => $"{error.Code}: {error.Description}")));
+                await scope.ServiceProvider.GetRequiredService<IPipelineSecretRepository>()
+                    .Set(_pipelineId, "test", secretName, password, _timeout.Token);
                 var stored = await scope.ServiceProvider.GetRequiredService<IDesignerQueries>().GetPipeline(_pipelineId, _timeout.Token);
                 ((RabbitMqProviderRecord)stored!.Document.Triggers!.OfType<RabbitMqStartTriggerRecord>().ShouldHaveSingleItem().Provider)
                     .Queue.ShouldBe("${env.RMQ_CONTROL_QUEUE}");
@@ -171,7 +170,6 @@ public sealed partial class ExecutePipelineJobTests
         finally
         {
             Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", previousAllowed);
-            Environment.SetEnvironmentVariable(secretName, previousSecret);
         }
     }
 

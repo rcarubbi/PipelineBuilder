@@ -130,6 +130,10 @@ public sealed partial class PipelineFilesTests
             new PipelineApiClient(_apiHttpClient, Options.Create(_apiOptions)));
     }
 
+    private Task<ExecutionResultRecord> ExecuteWithSecrets(DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct, Func<CancellationToken, Task<bool>>? isCancelled = null) =>
+        _sut.Execute(Guid.Empty, definition, secrets, isCancelled ?? (_ => Task.FromResult(false)), null, null, ct);
+
     [TestCleanup]
     public void Cleanup()
     {
@@ -661,9 +665,8 @@ public sealed partial class PipelineFilesTests
         var username = connection.Username!;
         var password = connection.Password!;
         var allowedHosts = Environment.GetEnvironmentVariable("PipelinePostgres__AllowedHosts");
-        var testPassword = Environment.GetEnvironmentVariable("PG_TEST_PASSWORD");
         Environment.SetEnvironmentVariable("PipelinePostgres__AllowedHosts", host);
-        Environment.SetEnvironmentVariable("PG_TEST_PASSWORD", password);
+        var secrets = new Dictionary<string, string>(StringComparer.Ordinal) { ["PG_TEST_PASSWORD"] = password };
         try
         {
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
@@ -677,7 +680,7 @@ public sealed partial class PipelineFilesTests
             var input = new SqlDataProvider("postgres", host, connection.Port.ToString(), database,
                 username, "${secret.PG_TEST_PASSWORD}", "Disable", "SELECT id, name FROM public.customers", []);
 
-            var discovered = await _sut.DiscoverPostgres(input, _ct);
+            var discovered = await _sut.DiscoverPostgres(input, secrets, _ct);
 
             discovered.Select(column => (column.Name, column.Type, column.Nullable)).ShouldBe([
                 ("id", ColumnTypeRecord.Int64, false), ("name", ColumnTypeRecord.String, false)
@@ -686,19 +689,18 @@ public sealed partial class PipelineFilesTests
                 TestSteps.PostgresIn(input.Id, input.Host, input.Port, input.Database, input.Username, input.Password, input.SslMode, input.Query, discovered),
                 TestSteps.CsvOut("out", "postgres.csv")
             ]);
-            var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
+            var result = await ExecuteWithSecrets(definition, secrets, _ct);
 
             result.RowsRead.ShouldBe(1);
             result.RowsWritten.ShouldBe(1);
             (await File.ReadAllTextAsync(Path.Combine(_root, "output/postgres.csv"), _ct)).Replace("\r\n", "\n").ShouldBe("id,name\n7,Ana\n");
 
             await AssertReferenceEnrichment(new PostgresProviderRecord("reference", input.Host, input.Port, input.Database,
-                input.Username, input.Password, input.SslMode, input.Query, discovered), join: true, _ct);
+                input.Username, input.Password, input.SslMode, input.Query, discovered), join: true, ct: _ct, secrets: secrets);
         }
         finally
         {
             Environment.SetEnvironmentVariable("PipelinePostgres__AllowedHosts", allowedHosts);
-            Environment.SetEnvironmentVariable("PG_TEST_PASSWORD", testPassword);
         }
     }
 
@@ -711,9 +713,8 @@ public sealed partial class PipelineFilesTests
         var connection = new NpgsqlConnectionStringBuilder(container.GetConnectionString()) { SslMode = SslMode.Disable };
         var host = connection.Host!;
         var allowedHosts = Environment.GetEnvironmentVariable("PipelinePostgres__AllowedHosts");
-        var testPassword = Environment.GetEnvironmentVariable("PG_TEST_PASSWORD");
         Environment.SetEnvironmentVariable("PipelinePostgres__AllowedHosts", host);
-        Environment.SetEnvironmentVariable("PG_TEST_PASSWORD", connection.Password);
+        var secrets = new Dictionary<string, string>(StringComparer.Ordinal) { ["PG_TEST_PASSWORD"] = connection.Password! };
         try
         {
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
@@ -737,15 +738,15 @@ public sealed partial class PipelineFilesTests
             ]);
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n2,Inserted,2026-01-02T12:00:00.0000000Z\n", _ct);
-            var inserted = await _sut.Execute(Guid.Empty, Definition("Insert", "Direct"), _ => Task.FromResult(false), null, null, _ct);
+            var inserted = await ExecuteWithSecrets(Definition("Insert", "Direct"), secrets, _ct);
             inserted.RowsWritten.ShouldBe(1);
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n6,Staged,2026-01-08T12:00:00.0000000Z\n", _ct);
-            var stagedInsert = await _sut.Execute(Guid.Empty, Definition("Insert", "Staging"), _ => Task.FromResult(false), null, null, _ct);
+            var stagedInsert = await ExecuteWithSecrets(Definition("Insert", "Staging"), secrets, _ct);
             stagedInsert.RowsWritten.ShouldBe(1);
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n1,First,2026-01-03T12:00:00.0000000Z\n1,Last,2026-01-04T12:00:00.0000000Z\n3,New,2026-01-05T12:00:00.0000000Z\n", _ct);
-            var upserted = await _sut.Execute(Guid.Empty, Definition("Upsert", "Staging", ["id"]), _ => Task.FromResult(false), null, null, _ct);
+            var upserted = await ExecuteWithSecrets(Definition("Upsert", "Staging", ["id"]), secrets, _ct);
             upserted.RowsWritten.ShouldBe(2);
 
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
@@ -764,7 +765,7 @@ public sealed partial class PipelineFilesTests
             }
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n1,DirectFirst,2026-01-09T12:00:00.0000000Z\n1,DirectLast,2026-01-10T12:00:00.0000000Z\n", _ct);
-            var directUpsert = await _sut.Execute(Guid.Empty, Definition("Upsert", "Direct", ["id"]), _ => Task.FromResult(false), null, null, _ct);
+            var directUpsert = await ExecuteWithSecrets(Definition("Upsert", "Direct", ["id"]), secrets, _ct);
             directUpsert.RowsWritten.ShouldBe(2);
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
@@ -789,9 +790,9 @@ public sealed partial class PipelineFilesTests
                     "CREATE TABLE public.customers_batched (id bigint PRIMARY KEY, name text NOT NULL, created_at timestamp without time zone NOT NULL)", db);
                 await createBatchTable.ExecuteNonQueryAsync(_ct);
             }
-            var batched = await _sut.Execute(Guid.Empty, BatchedDefinition("Direct", "customers"), _ => Task.FromResult(false), null, null, _ct);
+            var batched = await ExecuteWithSecrets(BatchedDefinition("Direct", "customers"), secrets, _ct);
             batched.RowsWritten.ShouldBe(3);
-            var stagedBatched = await _sut.Execute(Guid.Empty, BatchedDefinition("Staging", "customers_batched"), _ => Task.FromResult(false), null, null, _ct);
+            var stagedBatched = await ExecuteWithSecrets(BatchedDefinition("Staging", "customers_batched"), secrets, _ct);
             stagedBatched.RowsWritten.ShouldBe(3);
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
@@ -803,7 +804,7 @@ public sealed partial class PipelineFilesTests
             }
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n4,Transient,2026-01-06T12:00:00.0000000Z\n1,Conflict,2026-01-06T12:00:00.0000000Z\n", _ct);
-            var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, Definition("Insert", "Direct"), _ => Task.FromResult(false), null, null, _ct));
+            var error = await Should.ThrowAsync<PipelineDataException>(() => ExecuteWithSecrets(Definition("Insert", "Direct"), secrets, _ct));
             error.BlockId.ShouldBe("destination");
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
@@ -813,7 +814,8 @@ public sealed partial class PipelineFilesTests
             }
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n5,Cancelled,2026-01-07T12:00:00.0000000Z\n", _ct);
-            await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Guid.Empty, Definition("Insert", "Direct"), _ => Task.FromResult(true), null, null, _ct));
+            await Should.ThrowAsync<OperationCanceledException>(() => ExecuteWithSecrets(Definition("Insert", "Direct"), secrets, _ct,
+                _ => Task.FromResult(true)));
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
                 await db.OpenAsync(_ct);
@@ -824,7 +826,6 @@ public sealed partial class PipelineFilesTests
         finally
         {
             Environment.SetEnvironmentVariable("PipelinePostgres__AllowedHosts", allowedHosts);
-            Environment.SetEnvironmentVariable("PG_TEST_PASSWORD", testPassword);
         }
     }
 

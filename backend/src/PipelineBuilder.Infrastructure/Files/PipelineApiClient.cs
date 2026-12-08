@@ -22,14 +22,14 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
     private const int MaxRows = 100_000;
     private const int MaxResponseBytes = 10 * 1024 * 1024;
 
-    public async Task<ApiSchemaDiscoveryRecord> Discover(HttpDataProvider api, CancellationToken ct)
+    public async Task<ApiSchemaDiscoveryRecord> Discover(HttpDataProvider api, IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         var uri = await SafeUri(api.Url, api.Id, options.Value,
             api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
-        var token = await GetToken(api, options.Value, ct);
+        var token = await GetToken(api, options.Value, secrets, ct);
         using var request = new HttpRequestMessage(new HttpMethod(api.Method), uri);
         if (api.Method == "POST") request.Content = new StringContent(api.Body ?? "", Encoding.UTF8, "application/json");
-        using var response = await SendApiRequest(request, api, token, ct);
+        using var response = await SendApiRequest(request, api, token, secrets, ct);
         if (!response.IsSuccessStatusCode) throw new PipelineDataException($"API returned HTTP {(int)response.StatusCode}.", api.Id);
         var bytes = await ReadBounded(response.Content, ct);
         var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
@@ -77,17 +77,18 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         return new ApiSchemaDiscoveryRecord(columns, dataPaths.Order(StringComparer.Ordinal).ToArray());
     }
 
-    public async Task Write(HttpDataProvider api, byte[] body, CancellationToken ct)
+    public async Task Write(HttpDataProvider api, byte[] body, IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         try
         {
             var uri = await SafeUri(api.Url, api.Id, options.Value,
                 api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
-            var token = await GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, options.Value, ct);
+            var token = await GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope,
+                options.Value, secrets, ct);
             using var request = new HttpRequestMessage(new HttpMethod(api.Method), uri) { Content = new ByteArrayContent(body) };
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             request.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext(api.Id, api.Authentication, api.Username, api.Password,
-                api.Authentication == "oauth2" ? token : api.Token, api.ApiKeyName, api.ApiKey, api.Headers));
+                api.Authentication == "oauth2" ? token : api.Token, api.ApiKeyName, api.ApiKey, api.Headers, secrets));
             using var response = await Send(request, api.Id, ct);
             if (!response.IsSuccessStatusCode) throw new PipelineDataException($"API returned HTTP {(int)response.StatusCode}.", api.Id);
         }
@@ -123,7 +124,8 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         }
     }
 
-    public async IAsyncEnumerable<Dictionary<string, object?>> Read(HttpDataProvider api, [EnumeratorCancellation] CancellationToken ct,
+    public async IAsyncEnumerable<Dictionary<string, object?>> Read(HttpDataProvider api, IReadOnlyDictionary<string, string> secrets,
+        [EnumeratorCancellation] CancellationToken ct,
         Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -133,7 +135,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rows = 0;
-        var token = await GetToken(api, options.Value, ct);
+        var token = await GetToken(api, options.Value, secrets, ct);
 
         for (var page = 0; page < MaxPages; page++)
         {
@@ -141,7 +143,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             if (!visited.Add(uri.AbsoluteUri)) throw new PipelineDataException("HATEOAS pagination cycle detected.", api.Id);
             using var request = new HttpRequestMessage(new HttpMethod(page == 0 ? api.Method : "GET"), uri);
             if (page == 0 && api.Method == "POST") request.Content = new StringContent(api.Body ?? "", Encoding.UTF8, "application/json");
-            using var response = await SendApiRequest(request, api, token, ct);
+            using var response = await SendApiRequest(request, api, token, secrets, ct);
             if (!response.IsSuccessStatusCode) throw new PipelineDataException($"API returned HTTP {(int)response.StatusCode}.", api.Id);
             var bytes = await ReadBounded(response.Content, ct);
             var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
@@ -181,16 +183,18 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         throw new PipelineDataException($"API exceeded the {MaxPages} page limit.", api.Id);
     }
 
-    private Task<string?> GetToken(HttpDataProvider api, PipelineApiOptions options, CancellationToken ct) =>
-        GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, options, ct);
+    private Task<string?> GetToken(HttpDataProvider api, PipelineApiOptions options, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) =>
+        GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, options, secrets, ct);
 
     private async Task<string?> GetToken(string blockId, string authentication, string? oauthTokenUrl, string? clientId,
-        string? clientSecret, string? configuredScope, PipelineApiOptions options, CancellationToken ct)
+        string? clientSecret, string? configuredScope, PipelineApiOptions options, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct)
     {
         if (authentication != "oauth2") return null;
-        var tokenUrl = await SafeUri(Secret(oauthTokenUrl), blockId, options, hasCredentials: true, ct: ct);
-        clientId = Secret(clientId);
-        clientSecret = Secret(clientSecret);
+        var tokenUrl = await SafeUri(Secret(oauthTokenUrl, secrets, blockId), blockId, options, hasCredentials: true, ct: ct);
+        clientId = Secret(clientId, secrets, blockId);
+        clientSecret = Secret(clientSecret, secrets, blockId);
         if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
             throw new PipelineDataException("OAuth Client Credentials are missing.", blockId);
         var form = new Dictionary<string, string>
@@ -199,7 +203,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
             ["client_id"] = clientId,
             ["client_secret"] = clientSecret
         };
-        var scope = Secret(configuredScope);
+        var scope = Secret(configuredScope, secrets, blockId);
         if (!string.IsNullOrWhiteSpace(scope)) form["scope"] = scope;
         using var request = new HttpRequestMessage(HttpMethod.Post, tokenUrl)
         {
@@ -217,11 +221,12 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         catch (JsonException ex) { throw new PipelineDataException("OAuth token endpoint returned invalid JSON.", blockId, ex); }
     }
 
-    private Task<HttpResponseMessage> SendApiRequest(HttpRequestMessage request, HttpDataProvider api, string? token, CancellationToken ct)
+    private Task<HttpResponseMessage> SendApiRequest(HttpRequestMessage request, HttpDataProvider api, string? token,
+        IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         request.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext(api.Id,
             api.Authentication, api.Username, api.Password, api.Authentication == "oauth2" ? token : api.Token,
-            api.ApiKeyName, api.ApiKey, api.Headers));
+            api.ApiKeyName, api.ApiKey, api.Headers, secrets));
         return Send(request, api.Id, ct);
     }
 
@@ -429,11 +434,6 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         left.Scheme.Equals(right.Scheme, StringComparison.OrdinalIgnoreCase) &&
         left.Host.Equals(right.Host, StringComparison.OrdinalIgnoreCase) && left.Port == right.Port;
 
-    private static string? Secret(string? reference)
-    {
-        if (reference is null) return null;
-        if (reference.StartsWith("${secret.", StringComparison.Ordinal) && reference.EndsWith('}'))
-            return Environment.GetEnvironmentVariable(reference[9..^1]) ?? throw new PipelineDataException("Referenced server secret is unavailable.");
-        return reference;
-    }
+    private static string? Secret(string? reference, IReadOnlyDictionary<string, string> secrets, string blockId) =>
+        PipelineSecretResolver.Resolve(reference, secrets, blockId);
 }

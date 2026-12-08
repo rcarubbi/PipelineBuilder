@@ -50,9 +50,10 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverParquet(string path, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverExcel(string path, string sheet, bool hasHeader, CancellationToken ct);
-    Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, CancellationToken ct);
-    Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, CancellationToken ct);
-    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
+    Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
+    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
+        Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
 }
@@ -82,7 +83,7 @@ public interface IRunFailureAlerts
 /// <summary>Keeps a run's Stop subscription alive while it executes.</summary>
 public interface IRunStopSubscriptions
 {
-    Task Open(ClaimedRunRecord run, CancellationToken ct);
+    Task Open(ClaimedRunRecord run, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
     Task Close(Guid runId);
 }
 

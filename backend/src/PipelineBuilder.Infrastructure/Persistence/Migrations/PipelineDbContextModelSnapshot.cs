@@ -329,6 +329,28 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.ToTable("Pipelines", (string)null);
                 });
 
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.PipelineSecretEntity", b =>
+                {
+                    b.Property<Guid>("PipelineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Environment")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<byte[]>("EncryptedValue")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("PipelineId", "Environment", "Name");
+
+                    b.ToTable("PipelineSecrets", (string)null);
+                });
+
             modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.PipelineUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -618,6 +640,15 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.HasOne("PipelineBuilder.Infrastructure.Persistence.PipelineUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("PipelineBuilder.Infrastructure.Persistence.PipelineSecretEntity", b =>
+                {
+                    b.HasOne("PipelineBuilder.Infrastructure.Persistence.PipelineEntity", null)
+                        .WithMany()
+                        .HasForeignKey("PipelineId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

@@ -2,14 +2,16 @@ using ErrorOr;
 using FluentValidation;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Domain.Pipelines;
 
 namespace PipelineBuilder.Application.UseCases.Files;
 
 public sealed record DiscoverSchemaInput(string Path, string Delimiter, bool HasHeader, string Format = "csv", string? Sheet = null,
-    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null) : IInput;
+    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null, Guid? PipelineId = null, string? Environment = null) : IInput;
 public sealed record DiscoverSchemaOutput(ColumnRecord[] Schema, int SampleLimit, string[]? DataPaths = null);
-public sealed class DiscoverSchemaQuery(IPipelineFiles files) : IUseCase<DiscoverSchemaInput, DiscoverSchemaOutput>
+public sealed class DiscoverSchemaQuery(IPipelineFiles files, IDesignerQueries queries, IPipelineSecretRepository secrets)
+    : IUseCase<DiscoverSchemaInput, DiscoverSchemaOutput>
 {
     public async Task<ErrorOr<DiscoverSchemaOutput>> Handle(DiscoverSchemaInput input, CancellationToken ct)
     {
@@ -24,16 +26,39 @@ public sealed class DiscoverSchemaQuery(IPipelineFiles files) : IUseCase<Discove
                 case "parquet": schema = await files.DiscoverParquet(input.Path, ct); break;
                 case "excel" when !string.IsNullOrWhiteSpace(input.Sheet): schema = await files.DiscoverExcel(input.Path, input.Sheet, input.HasHeader, ct); break;
                 case "api" when input.Api is not null:
-                    var api = await files.DiscoverApi(input.Api.MapToDomain(), ct);
+                    var apiSecrets = await GetSecrets(PipelineSecretReferences.InProvider(input.Api), input, ct);
+                    var api = await files.DiscoverApi(input.Api.MapToDomain(), apiSecrets, ct);
                     schema = api.Schema; dataPaths = api.DataPaths; break;
                 case "postgres" when input.Postgres is not null:
-                    schema = await files.DiscoverPostgres(input.Postgres.MapToDomain(), ct);
+                    var postgresSecrets = await GetSecrets(PipelineSecretReferences.InProvider(input.Postgres), input, ct);
+                    schema = await files.DiscoverPostgres(input.Postgres.MapToDomain(), postgresSecrets, ct);
                     break;
                 default: throw new PipelineDataException("Choose CSV, Parquet, Excel, API, or PostgreSQL and provide any required settings.");
             }
             return new DiscoverSchemaOutput(schema, sampleLimit, dataPaths);
         }
         catch (PipelineDataException ex) { return Error.Validation(ConfigurationErrorCodes.CsvDiscovery, ex.Message); }
+    }
+
+    private async Task<Dictionary<string, string>> GetSecrets(IEnumerable<PipelineSecretReference> references,
+        DiscoverSchemaInput input, CancellationToken ct)
+    {
+        var required = references.ToArray();
+        if (required.Length == 0) return new(StringComparer.Ordinal);
+        if (input.PipelineId is null || string.IsNullOrWhiteSpace(input.Environment))
+            throw new PipelineDataException("Save the pipeline and configure its secrets before discovering this provider's schema.", required[0].BlockId);
+        var pipeline = await queries.GetPipeline(input.PipelineId.Value, ct);
+        if (pipeline is null || !pipeline.Document.Environments.ContainsKey(input.Environment))
+            throw new PipelineDataException("Select an existing pipeline environment before discovering this provider's schema.", required[0].BlockId);
+
+        var values = await secrets.GetValues(input.PipelineId.Value, input.Environment,
+            required.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
+        var missing = required.Where(reference => !values.ContainsKey(reference.Name)).ToArray();
+        if (missing.Length > 0)
+            throw new PipelineDataException(
+                $"Missing pipeline secrets for environment '{input.Environment}': {string.Join(", ", missing.Select(item => item.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}.",
+                missing[0].BlockId);
+        return values;
     }
 }
 public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaInput>
@@ -43,6 +68,11 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
         RuleFor(x => x.Path).MaximumLength(4096).NotEmpty().When(x => x.Format is not ("api" or "postgres"));
         RuleFor(x => x.Format).Must(format => format is "csv" or "parquet" or "excel" or "api" or "postgres");
         RuleFor(x => x.Sheet).MaximumLength(128);
+        RuleFor(x => x.Environment).MaximumLength(128);
+        RuleFor(x => x.Api).NotNull().Must(ValidApiSecrets).When(x => x.Format == "api")
+            .WithMessage("API credentials must use ${secret.NAME} references.");
+        RuleFor(x => x).Must(input => input.PipelineId.HasValue == !string.IsNullOrWhiteSpace(input.Environment))
+            .WithMessage("Pipeline ID and environment must be provided together.");
         RuleFor(x => x.Delimiter).NotNull().Length(1).Must(d => d is not "\r" and not "\n" and not "\"").When(x => x.Format == "csv");
         When(x => x.Format == "postgres", () => RuleFor(x => x.Postgres).NotNull().Must(ValidPostgres));
     }
@@ -54,6 +84,22 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
         !string.IsNullOrWhiteSpace(postgres.Query) && postgres.Query.Length <= 65536 &&
         (string.IsNullOrEmpty(postgres.Password) || IsSecretReference(postgres.Password));
 
-    private static bool IsSecretReference(string value) => value.StartsWith(PipelineValues.SecretReferencePrefix, StringComparison.Ordinal) && value.EndsWith('}') &&
-        value.Length > 10 && value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
+    private static bool ValidApiSecrets(ApiDiscoveryRecord? api)
+    {
+        if (api is null) return false;
+        var credentialsValid = api.Authentication switch
+        {
+            "basic" => IsSecretReference(api.Password),
+            "bearer" => IsSecretReference(api.Token),
+            "apiKey" => IsSecretReference(api.ApiKey),
+            "oauth2" => IsSecretReference(api.ClientSecret),
+            _ => true
+        };
+        var headersValid = api.Headers is null || api.Headers.All(header =>
+            !header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) &&
+            !header.Key.Contains("api-key", StringComparison.OrdinalIgnoreCase) || IsSecretReference(header.Value));
+        return credentialsValid && headersValid;
+    }
+
+    private static bool IsSecretReference(string? value) => PipelineSecretReferences.TryParse(value, out _);
 }

@@ -28,6 +28,12 @@ One current result per group, updated as each batch completes and reset when a n
 **Pipeline document**:
 The pipeline's name, executable definition, designer workspace, environments, and triggers, saved or exchanged together.
 
+**Pipeline secret**:
+A credential value managed for one environment of a pipeline and referenced by name in a provider's connection settings.
+
+**Secret reference**:
+A provider-setting placeholder such as `${secret.PASSWORD}` that identifies a **Pipeline secret** without storing its value in the **Pipeline document**.
+
 **Run admission**:
 The decision to queue an execution of a saved pipeline revision for an environment. It captures a run snapshot and applies replay rules, when applicable.
 

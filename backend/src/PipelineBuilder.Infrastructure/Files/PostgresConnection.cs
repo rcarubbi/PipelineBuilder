@@ -14,7 +14,7 @@ internal static class PostgresConnection
     private const string AllowedHostsSetting = "PipelinePostgres__AllowedHosts";
 
     public static NpgsqlConnection Create(string blockId, string host, string portValue, string database, string username,
-        string password, string sslModeValue)
+        string password, string sslModeValue, IReadOnlyDictionary<string, string> secrets)
     {
         if (!int.TryParse(portValue, NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535 ||
             !Enum.TryParse<SslMode>(sslModeValue, false, out var sslMode))
@@ -26,8 +26,8 @@ internal static class PostgresConnection
                 Host = host,
                 Port = port,
                 Database = database,
-                Username = Secret(username, blockId),
-                Password = Secret(password, blockId),
+                Username = PipelineSecretResolver.Resolve(username, secrets, blockId),
+                Password = PipelineSecretResolver.Resolve(password, secrets, blockId),
                 SslMode = sslMode,
                 Timeout = ConnectionTimeoutSeconds,
                 CommandTimeout = CommandTimeoutSeconds,
@@ -63,9 +63,4 @@ internal static class PostgresConnection
             ip.GetAddressBytes()[0] == 198 && ip.GetAddressBytes()[1] is 18 or 19 ||
             ip.GetAddressBytes()[0] == 172 && ip.GetAddressBytes()[1] is >= 16 and <= 31);
 
-    private static string? Secret(string? value, string blockId)
-    {
-        if (value is null || !value.StartsWith("${secret.", StringComparison.Ordinal) || !value.EndsWith('}')) return value;
-        return Environment.GetEnvironmentVariable(value[9..^1]) ?? throw new PipelineDataException("Referenced server secret is unavailable.", blockId);
-    }
 }

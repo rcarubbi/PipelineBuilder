@@ -20,7 +20,7 @@ public sealed class AuditLogMiddleware(RequestDelegate next, ILogger<AuditLogMid
             {
                 var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? context.Request.Path.Value ?? "";
                 var target = string.Join(", ", context.Request.RouteValues
-                    .Where(pair => pair.Key is "id" or "pipelineId" or "scheduleId" or "runId" or "alias" or "environment")
+                    .Where(pair => pair.Key is "id" or "pipelineId" or "scheduleId" or "runId" or "alias" or "environment" or "name")
                     .Select(pair => $"{pair.Key}={pair.Value}"));
                 var actorId = context.User.FindFirstValue(ClaimTypes.NameIdentifier)
                     ?? context.User.FindFirstValue("sub")

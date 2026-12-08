@@ -17,12 +17,13 @@ internal static class PostgresInputReader
     private const int CommandTimeoutSeconds = 60;
     private const int DiscoverySampleRows = 100;
 
-    public static async Task<ColumnRecord[]> Discover(SqlDataProvider postgres, ResiliencePipeline resilience, CancellationToken ct)
+    public static async Task<ColumnRecord[]> Discover(SqlDataProvider postgres, ResiliencePipeline resilience,
+        IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         try
         {
             await PostgresConnection.ValidateHost(postgres.Host, postgres.Id, ct);
-            return await resilience.ExecuteAsync(token => DiscoverOnce(postgres, token), ct);
+            return await resilience.ExecuteAsync(token => DiscoverOnce(postgres, secrets, token), ct);
         }
         catch (PipelineDataException) { throw; }
         catch (Exception ex) when (ex is NpgsqlException or SocketException or TimeoutException or ArgumentException or FormatException)
@@ -31,9 +32,10 @@ internal static class PostgresInputReader
         }
     }
 
-    private static async ValueTask<ColumnRecord[]> DiscoverOnce(SqlDataProvider postgres, CancellationToken ct)
+    private static async ValueTask<ColumnRecord[]> DiscoverOnce(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct)
     {
-        await using var connection = CreateConnection(postgres);
+        await using var connection = CreateConnection(postgres, secrets);
         await connection.OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await SetReadOnly(connection, transaction, ct);
@@ -58,13 +60,14 @@ internal static class PostgresInputReader
     }
 
     public static async IAsyncEnumerable<Dictionary<string, object?>> Read(SqlDataProvider postgres, ResiliencePipeline resilience,
-        [EnumeratorCancellation] CancellationToken ct, Func<CancellationToken, Task<bool>>? stopRequested = null)
+        IReadOnlyDictionary<string, string> secrets, [EnumeratorCancellation] CancellationToken ct,
+        Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         await PostgresConnection.ValidateHost(postgres.Host, postgres.Id, ct);
         PostgresSession session;
         try
         {
-            session = await resilience.ExecuteAsync(token => OpenSession(postgres, token), ct);
+            session = await resilience.ExecuteAsync(token => OpenSession(postgres, secrets, token), ct);
         }
         catch (PipelineDataException) { throw; }
         catch (Exception ex) when (ex is NpgsqlException or SocketException or TimeoutException or ArgumentException)
@@ -101,9 +104,10 @@ internal static class PostgresInputReader
         }
     }
 
-    private static async ValueTask<PostgresSession> OpenSession(SqlDataProvider postgres, CancellationToken ct)
+    private static async ValueTask<PostgresSession> OpenSession(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct)
     {
-        var connection = CreateConnection(postgres);
+        var connection = CreateConnection(postgres, secrets);
         NpgsqlTransaction? transaction = null;
         NpgsqlCommand? command = null;
         NpgsqlDataReader? reader = null;
@@ -161,8 +165,9 @@ internal static class PostgresInputReader
         }
     }
 
-    private static NpgsqlConnection CreateConnection(SqlDataProvider postgres) =>
-        PostgresConnection.Create(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username, postgres.Password, postgres.SslMode);
+    private static NpgsqlConnection CreateConnection(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets) =>
+        PostgresConnection.Create(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username, postgres.Password,
+            postgres.SslMode, secrets);
 
     private static ColumnRecord MapColumn(string name, string dataType, DbColumn column, bool nullable)
     {

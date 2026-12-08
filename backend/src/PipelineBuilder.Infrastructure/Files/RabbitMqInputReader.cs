@@ -42,8 +42,9 @@ internal static class RabbitMqConnection
             throw new PipelineDataException($"RabbitMQ host resolves to a private or local address; add it to {AllowedHostsSetting} to allow it explicitly.", blockId);
     }
 
-    public static ConnectionFactory Create(MessageDataProvider provider) =>
-        Create(provider.Id, provider.Host, provider.Port, provider.Username, provider.Password, provider.VirtualHost, provider.SslEnabled);
+    public static ConnectionFactory Create(MessageDataProvider provider, IReadOnlyDictionary<string, string> secrets) =>
+        Create(provider.Id, provider.Host, provider.Port, provider.Username,
+            PipelineSecretResolver.Resolve(provider.Password, secrets, provider.Id) ?? "", provider.VirtualHost, provider.SslEnabled);
 
     public static ConnectionFactory Create(string blockId, string host, string port, string username, string password,
         string virtualHost, bool sslEnabled) => new()
@@ -51,7 +52,7 @@ internal static class RabbitMqConnection
         HostName = host,
         Port = int.Parse(port, NumberStyles.None, CultureInfo.InvariantCulture),
         UserName = username,
-        Password = ResolveSecret(password, blockId),
+        Password = password,
         VirtualHost = virtualHost,
         Ssl = { Enabled = sslEnabled },
         AutomaticRecoveryEnabled = true,
@@ -59,13 +60,6 @@ internal static class RabbitMqConnection
         RequestedConnectionTimeout = TimeSpan.FromSeconds(15),
         ClientProvidedName = $"PipelineBuilder:{blockId}"
     };
-
-    private static string ResolveSecret(string value, string blockId)
-    {
-        if (!value.StartsWith("${secret.", StringComparison.Ordinal) || !value.EndsWith('}')) return value;
-        return Environment.GetEnvironmentVariable(value[9..^1]) ??
-            throw new PipelineDataException("Referenced server secret is unavailable.", blockId);
-    }
 
     private static bool IsPrivate(IPAddress ip)
     {
@@ -85,10 +79,11 @@ internal static class RabbitMqConnection
 
 internal static class RabbitMqInputReader
 {
-    public static async Task<RabbitMqInputSession> Open(MessageDataProvider provider, int batchSize, CancellationToken ct)
+    public static async Task<RabbitMqInputSession> Open(MessageDataProvider provider, int batchSize,
+        IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         await RabbitMqConnection.ValidateHost(provider.Host, provider.Id, ct);
-        var connection = await RabbitMqConnection.Create(provider).CreateConnectionAsync(ct);
+        var connection = await RabbitMqConnection.Create(provider, secrets).CreateConnectionAsync(ct);
         IChannel? channel = null;
         try
         {

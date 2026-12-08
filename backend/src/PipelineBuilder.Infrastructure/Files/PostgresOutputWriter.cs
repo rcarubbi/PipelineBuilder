@@ -11,7 +11,7 @@ internal static class PostgresOutputWriter
     private const int CancellationCheckInterval = 1024;
 
     public static async Task<long> Write(SqlDataProvider provider, Column[] schema,
-        IAsyncEnumerable<PipelineRow> rows, int batchSize,
+        IAsyncEnumerable<PipelineRow> rows, int batchSize, IReadOnlyDictionary<string, string> secrets,
         Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct)
     {
         await PostgresConnection.ValidateHost(provider.Host, provider.Id, ct);
@@ -19,7 +19,7 @@ internal static class PostgresOutputWriter
         try
         {
             await using var connection = PostgresConnection.Create(provider.Id, provider.Host, provider.Port, provider.Database,
-                provider.Username, provider.Password, provider.SslMode);
+                provider.Username, provider.Password, provider.SslMode, secrets);
             await connection.OpenAsync(ct);
             long written = 0;
             await foreach (var batch in RowsByBatch(rows, batchSize, ct))

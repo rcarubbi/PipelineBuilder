@@ -63,6 +63,7 @@ public sealed partial class ExecutePipelineJobTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Pipelines"] = _postgres.GetConnectionString(),
+            ["PipelineSecrets:EncryptionKey"] = Convert.ToBase64String(new byte[32]),
             ["Files:InputRoot"] = "input", ["Files:OutputRoot"] = "output",
             ["Cors:AllowedOrigins:0"] = "https://designer.example.test",
             ["Authentication:Authority"] = "https://identity.example.test",

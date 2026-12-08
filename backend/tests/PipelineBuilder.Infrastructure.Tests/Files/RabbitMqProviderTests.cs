@@ -26,8 +26,8 @@ public sealed class RabbitMqProviderTests
     private readonly CancellationToken _ct = new CancellationTokenSource(TimeSpan.FromSeconds(60)).Token;
     private string _root = "";
     private string _secretName = "";
-    private string? _previousSecret;
     private string? _previousAllowedHosts;
+    private IReadOnlyDictionary<string, string> _secrets = new Dictionary<string, string>(StringComparer.Ordinal);
     private MessageDataProvider _connection = null!;
     private PipelineFiles _files = null!;
     private HttpClient _http = null!;
@@ -38,9 +38,11 @@ public sealed class RabbitMqProviderTests
         await _rabbit.StartAsync(_ct);
         var uri = new Uri(_rabbit.GetConnectionString());
         _secretName = $"PIPELINE_TEST_RABBIT_{Guid.NewGuid():N}";
-        _previousSecret = Environment.GetEnvironmentVariable(_secretName);
         _previousAllowedHosts = Environment.GetEnvironmentVariable("PipelineRabbitMq__AllowedHosts");
-        Environment.SetEnvironmentVariable(_secretName, Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[1]));
+        _secrets = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [_secretName] = Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[1])
+        };
         Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", uri.Host);
         _connection = new MessageDataProvider("rabbit", uri.Host, uri.Port.ToString(), Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[0]),
             $"${{secret.{_secretName}}}", Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/')) is { Length: 0 } ? "/" :
@@ -63,10 +65,14 @@ public sealed class RabbitMqProviderTests
     {
         _http?.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, true);
-        Environment.SetEnvironmentVariable(_secretName, _previousSecret);
         Environment.SetEnvironmentVariable("PipelineRabbitMq__AllowedHosts", _previousAllowedHosts);
         await _rabbit.DisposeAsync();
     }
+
+    private Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
+        Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct) =>
+        _files.Execute(runId, definition, _secrets, isCancelled, isStopRequested, recordStepLog, ct);
 
     [TestMethod]
     public async Task Read_WhenValidMessagesArrive_ThenWritesRowsAndAcknowledgesAfterBatchCommit()
@@ -90,7 +96,7 @@ public sealed class RabbitMqProviderTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(2);
@@ -120,7 +126,7 @@ public sealed class RabbitMqProviderTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         var file = Path.Combine(_root, "output", "runs", runId.ToString("N"), "partial_1.csv");
@@ -145,7 +151,7 @@ public sealed class RabbitMqProviderTests
             new WriteRecord("write", new CsvProviderRecord("output", "limited.csv", [], HasHeader: true))
         ]);
 
-        (await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct)).RowsRead.ShouldBe(1);
+        (await Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct)).RowsRead.ShouldBe(1);
 
         await using var verify = await Connect();
         (await verify.Channel.QueueDeclarePassiveAsync(queue, _ct)).MessageCount.ShouldBe(1u);
@@ -173,7 +179,7 @@ public sealed class RabbitMqProviderTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(1);
@@ -207,7 +213,7 @@ public sealed class RabbitMqProviderTests
             new WriteRecord("write", new CsvProviderRecord("output", "valid.csv", [], HasHeader: true))
         ]);
 
-        var result = await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsRejected.ShouldBe(1);
@@ -232,7 +238,7 @@ public sealed class RabbitMqProviderTests
         ]);
 
         await Should.ThrowAsync<PipelineDataException>(() =>
-            _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct));
+            Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct));
 
         await using var verify = await Connect();
         (await verify.Channel.QueueDeclarePassiveAsync(queue, _ct)).MessageCount.ShouldBe(0u);
@@ -268,7 +274,7 @@ public sealed class RabbitMqProviderTests
             new WriteRecord("write", new CsvProviderRecord("output", "dead-letter.csv", [], HasHeader: true))
         ]);
 
-        await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
+        await Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
 
         await using var verify = await Connect();
         (await verify.Channel.QueueDeclarePassiveAsync(queue, _ct)).MessageCount.ShouldBe(0u);
@@ -299,7 +305,7 @@ public sealed class RabbitMqProviderTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(2);
         var output = Path.Combine(_root, "output", "runs", runId.ToString("N"), "plain.csv");
@@ -324,7 +330,7 @@ public sealed class RabbitMqProviderTests
             new WriteRecord("write", MapProvider(output))
         ]);
 
-        var result = await _files.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         await using var verify = await Connect();
@@ -360,7 +366,7 @@ public sealed class RabbitMqProviderTests
         var issues = PipelineValidation.Analyze(definition.MapTo()).Issues;
         issues.ShouldBeEmpty(string.Join("; ", issues.Select(issue => issue.Message)));
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
+        var result = await Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         await using var verify = await Connect();
@@ -403,7 +409,7 @@ public sealed class RabbitMqProviderTests
         ((MessageDataProvider)((ReadStep)definition.MapTo().Steps[0]).Provider).AcknowledgmentMode.ShouldBe(acknowledgmentMode);
 
         var error = await Should.ThrowAsync<PipelineDataException>(() =>
-            _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct));
+            Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct));
         error.Message.ShouldContain("RabbitMQ publish failed");
         error.InnerException.ShouldBeAssignableTo<Exception>();
 
@@ -428,7 +434,7 @@ public sealed class RabbitMqProviderTests
             new WriteRecord("write", new CsvProviderRecord("output", "stopped-empty.csv", [], HasHeader: true))
         ]);
 
-        var result = await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false),
+        var result = await Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false),
             _ => Task.FromResult(true), null, _ct);
 
         result.RowsRead.ShouldBe(0);
@@ -453,7 +459,7 @@ public sealed class RabbitMqProviderTests
         var checks = 0;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        var result = await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false),
+        var result = await Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false),
             _ => Task.FromResult(Interlocked.Increment(ref checks) > 5), null, limit.Token);
 
         result.RowsRead.ShouldBe(0);
@@ -480,7 +486,7 @@ public sealed class RabbitMqProviderTests
         var checks = 0;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
-        await Should.ThrowAsync<OperationCanceledException>(() => _files.Execute(Guid.NewGuid(), definition,
+        await Should.ThrowAsync<OperationCanceledException>(() => Execute(Guid.NewGuid(), definition,
             _ => Task.FromResult(Interlocked.Increment(ref checks) > 0), _ => Task.FromResult(false), null, limit.Token));
 
         limit.IsCancellationRequested.ShouldBeFalse();
@@ -497,7 +503,7 @@ public sealed class RabbitMqProviderTests
         var factory = new ConnectionFactory
         {
             HostName = _connection.Host, Port = int.Parse(_connection.Port), UserName = _connection.Username,
-            Password = Environment.GetEnvironmentVariable(_secretName)!, VirtualHost = _connection.VirtualHost
+            Password = _secrets[_secretName], VirtualHost = _connection.VirtualHost
         };
         var connection = await factory.CreateConnectionAsync(_ct);
         var channel = await connection.CreateChannelAsync(cancellationToken: _ct);

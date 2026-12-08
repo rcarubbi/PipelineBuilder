@@ -56,7 +56,8 @@ public sealed partial class PipelineFilesTests
         }
     }
 
-    private async Task AssertReferenceEnrichment(DataProviderRecord provider, bool join, CancellationToken ct)
+    private async Task AssertReferenceEnrichment(DataProviderRecord provider, bool join, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? secrets = null)
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/keys.csv"), "id\n7\n", ct);
         var output = new ColumnRecord("label", ColumnTypeRecord.String, true);
@@ -69,7 +70,9 @@ public sealed partial class PipelineFilesTests
             new WriteRecord("write", new CsvProviderRecord("destination", "enriched.csv", []))
         ]);
 
-        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, ct);
+        var result = secrets is null
+            ? await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, ct)
+            : await _sut.Execute(Guid.Empty, definition, secrets, _ => Task.FromResult(false), null, null, ct);
 
         result.RowsWritten.ShouldBe(1);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/enriched.csv"), ct)).ShouldContain("7,Ana");

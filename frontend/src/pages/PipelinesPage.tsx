@@ -219,7 +219,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       </>}
       {list && <Pagination page={page} pageSize={pipelinePageSize} totalCount={list.totalCount}
         disabled={loading || busy || !!error} onPageChange={setPage} />}
-      <ConfirmDialog open={!!deleting} title={`Delete ${deleting?.name}?`} description="Execution history and generated files will be kept." confirmLabel="Delete pipeline" onCancel={() => setDeleting(null)} onConfirm={() => { if (!deleting) return; const pipeline = deleting; setDeleting(null); void remove(pipeline); }} />
+      <ConfirmDialog open={!!deleting} title={`Delete ${deleting?.name}?`} description="Managed secrets will be deleted. Execution history and generated files stay, but retries may fail when they need those secrets." confirmLabel="Delete pipeline" onCancel={() => setDeleting(null)} onConfirm={() => { if (!deleting) return; const pipeline = deleting; setDeleting(null); void remove(pipeline); }} />
       <Dialog open={newPipelineOpen} onOpenChange={setNewPipelineOpen}>
         <DialogContent className="new-pipeline-dialog">
           <DialogHeader>

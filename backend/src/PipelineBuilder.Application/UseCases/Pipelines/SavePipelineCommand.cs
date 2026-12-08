@@ -9,7 +9,8 @@ namespace PipelineBuilder.Application.UseCases.Pipelines;
 
 public sealed record SavePipelineInput(Guid Id, int ExpectedRevision, DocumentRecord Document) : ITransactionalInput;
 public sealed record SavePipelineOutput(SavedPipelineRecord Pipeline);
-public sealed class SavePipelineCommand(IPipelineRepository repository, IScheduleQueries schedules, IDesignerQueries queries) : IUseCase<SavePipelineInput, SavePipelineOutput>
+public sealed class SavePipelineCommand(IPipelineRepository repository, IScheduleQueries schedules, IDesignerQueries queries,
+    IPipelineSecretRepository secrets) : IUseCase<SavePipelineInput, SavePipelineOutput>
 {
     public async Task<ErrorOr<SavePipelineOutput>> Handle(SavePipelineInput input, CancellationToken ct)
     {
@@ -21,7 +22,13 @@ public sealed class SavePipelineCommand(IPipelineRepository repository, ISchedul
         await repository.LockTriggerGraph(ct);
         var references = await PipelineTriggerValidation.ValidateReferences(input.Id, document, schedules, queries, ct);
         if (references.IsError) return references.Errors;
+        var previous = await queries.GetPipeline(input.Id, ct);
         var result = await repository.Save(input.Id, input.ExpectedRevision, document, ct);
+        if (!result.IsError && previous is not null)
+        {
+            var removedEnvironments = previous.Document.Environments.Keys.Except(document.Environments.Keys, StringComparer.Ordinal).ToArray();
+            if (removedEnvironments.Length > 0) await secrets.DeleteEnvironments(input.Id, removedEnvironments, ct);
+        }
         return result.IsError ? result.Errors : new SavePipelineOutput(result.Value);
     }
 }

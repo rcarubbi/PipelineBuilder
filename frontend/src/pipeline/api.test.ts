@@ -113,6 +113,31 @@ it('sends an external PostgreSQL query for schema discovery', async () => {
   });
 });
 
+it('lists pipeline secret metadata without returning values', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ secrets: [{ name: 'DB_PASSWORD', configured: true, referencedBy: ['read-db'] }] })));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await expect(api.pipelineSecrets('pipeline 1', 'test env')).resolves.toEqual({
+    secrets: [{ name: 'DB_PASSWORD', configured: true, referencedBy: ['read-db'] }],
+  });
+
+  expect(fetchMock).toHaveBeenCalledWith('/api/v1/pipelines/pipeline%201/environments/test%20env/secrets', expect.objectContaining({ method: 'GET' }));
+});
+
+it('sends a secret value only in the request body', async () => {
+  const value = 'sensitive-value-never-in-url';
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(JSON.stringify({ saved: true }))));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await expect(api.setPipelineSecret('pipeline-1', 'production', 'DB_PASSWORD', value)).resolves.toEqual({ saved: true });
+
+  const request = fetchMock.mock.calls.find(([url]) => url.endsWith('/secrets/DB_PASSWORD'));
+  expect(request?.[0]).not.toContain(value);
+  expect(request?.[1]).toMatchObject({ method: 'PUT', body: JSON.stringify({ value }) });
+});
+
 it('filters history by pipeline and deletes using the displayed revision', async () => {
   const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}')));
   vi.stubGlobal('fetch', fetchMock);

@@ -285,14 +285,15 @@ export function serializeProvider(
   return (providerCodecs[provider.providerType] as ProviderCodec<ProviderType>).serialize(provider, { pathInput, action });
 }
 
-export async function discoverProvider(block: Block, resolveText: (value: string) => string) {
+export async function discoverProvider(block: Block, resolveText: (value: string) => string,
+  secretContext?: { pipelineId: string; environment: string }) {
   if (block.type === 'provider_postgres') {
     const { host, port, database, username, password, sslMode, query } = postgresConnection(readProviderSettings(block, 'postgres'), 'localhost');
     const { schema } = await api.discover('', ',', true, 'postgres', undefined, undefined, {
       type: 'postgresInput', id: block.id, host: resolveText(host), port: resolveText(port),
       database: resolveText(database), username: resolveText(username), password: resolveText(password),
       sslMode: resolveText(sslMode), query: resolveText(query), schema: [],
-    });
+    }, secretContext?.pipelineId, secretContext?.environment);
     updateBlockData(block, { schema });
     return 'PostgreSQL schema discovered. Review the columns and save the pipeline.';
   }
@@ -307,7 +308,7 @@ export async function discoverProvider(block: Block, resolveText: (value: string
       apiKeyName: settings.apiKeyName, apiKey: settings.apiKey, oauthTokenUrl: settings.oauthTokenUrl,
       clientId: settings.clientId, clientSecret: settings.clientSecret, scope: settings.scope, nextPath: settings.nextPath,
       useLinkHeader: Boolean(settings.useLinkHeader), body: settings.body, headers: settings.headers,
-    });
+    }, undefined, secretContext?.pipelineId, secretContext?.environment);
     const current = readProviderSettings(block, 'api');
     const dataPaths = result.dataPaths ?? [];
     updateBlockData(block, { schema: result.schema, api: { ...current, dataPaths, dataPath: current.dataPath || dataPaths[0] || '' } });

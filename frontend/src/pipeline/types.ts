@@ -58,6 +58,7 @@ export type PipelineTrigger =
   | { id: string; type: 'rabbitmqStart'; provider: DataProvider; environments: string[] }
   | { id: string; type: 'rabbitmqStop'; provider: DataProvider; environments: string[] };
 export interface SavedPipeline { id: string; revision: number; document: PipelineDocument }
+export interface PipelineSecret { name: string; configured: boolean; referencedBy: string[] }
 export interface PipelineSummary {
   id: string; name: string; revision: number; environments: string[];
   triggers?: PipelineTrigger[];

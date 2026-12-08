@@ -2,6 +2,7 @@ using ErrorOr;
 using Microsoft.Extensions.Logging;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 
 namespace PipelineBuilder.Application.UseCases.Runs;
 
@@ -9,7 +10,7 @@ public sealed record ExecuteNextRunInput(int RegularCapacity = int.MaxValue, int
 public sealed record ExecuteNextRunOutput(bool Executed);
 public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository, RunAdmission admission, IDesignerQueries queries, IPipelineFiles files,
     IManagedFileCatalog catalog, IUnitOfWork unitOfWork, IRunFailureAlerts failureAlerts, IRunStopSubscriptions stopSubscriptions,
-    ILogger<ExecuteNextRunCommand> logger)
+    IPipelineSecretRepository secrets, ILogger<ExecuteNextRunCommand> logger)
     : IUseCase<ExecuteNextRunInput, ExecuteNextRunOutput>
 {
     public async Task<ErrorOr<ExecuteNextRunOutput>> Handle(ExecuteNextRunInput input, CancellationToken ct)
@@ -20,8 +21,17 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         if (run is null) return new ExecuteNextRunOutput(false);
         try
         {
-            await stopSubscriptions.Open(run, ct);
-            var result = await files.Execute(run.Id, run.Snapshot.Definition,
+            var references = PipelineSecretReferences.InExecution(run.Snapshot.Definition, run.Snapshot.StopTriggers).ToArray();
+            var secretValues = await secrets.GetValues(run.PipelineId, run.Snapshot.Environment,
+                references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
+            var missing = references.Where(reference => !secretValues.ContainsKey(reference.Name)).ToArray();
+            if (missing.Length > 0)
+                throw new PipelineDataException(
+                    $"Missing pipeline secrets for environment '{run.Snapshot.Environment}': {string.Join(", ", missing.Select(item => item.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}.",
+                    missing[0].BlockId);
+
+            await stopSubscriptions.Open(run, secretValues, ct);
+            var result = await files.Execute(run.Id, run.Snapshot.Definition, secretValues,
                 token => repository.IsExecutionAbortRequested(run.Id, token),
                 token => repository.IsStopRequested(run.Id, token),
                 (record, token) => repository.RecordStepLog(run.Id, record, token), ct);

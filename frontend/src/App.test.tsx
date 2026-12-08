@@ -8,18 +8,20 @@ import { compileWorkspace, definitionToWorkspace, seedWorkspace } from './blockl
 import { pipelineTemplates } from './pipeline/templates';
 import { parseImport } from './pipeline/exchange';
 import type { Run, SavedPipeline } from './pipeline/types';
+import { SessionProvider } from './auth/SessionContext';
 
 vi.mock('./pipeline/api', () => ({ api: {
   load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn(),
+  pipelineSecrets: vi.fn(), setPipelineSecret: vi.fn(), deletePipelineSecret: vi.fn(),
   session: vi.fn(), pipelines: vi.fn(), schedules: vi.fn(), discover: vi.fn(), inputFiles: vi.fn(),
 } }));
 vi.mock('./blockly/BlockEditor', async () => {
   const { forwardRef, useEffect, useImperativeHandle, useState } = await import('react');
   const Blockly = await import('blockly/core');
   const { seedWorkspace, setTriggerEnvironmentOptions } = await import('./blockly/workspace');
-  return { BlockEditor: forwardRef(function TestEditor({ initialWorkspace, onReady, onSelect, environments }: {
+  return { BlockEditor: forwardRef(function TestEditor({ initialWorkspace, onReady, onSelect, onChange, environments }: {
     initialWorkspace?: Record<string, unknown>; onReady: () => void; onSelect: (id: string) => void;
-    environments: string[];
+    onChange: () => void; environments: string[];
   }, ref) {
     const [workspace] = useState(() => new Blockly.Workspace());
     useImperativeHandle(ref, () => ({ workspace: () => workspace }));
@@ -35,10 +37,15 @@ vi.mock('./blockly/BlockEditor', async () => {
     return <div aria-label="Test block editor" data-environments={JSON.stringify(Object.fromEntries(
      workspace.getTopBlocks(false).filter(block => block.type === 'define_environment').map(block => [
        `${block.getFieldValue('ENVIRONMENT')}.${block.getFieldValue('NAME')}`, block.getFieldValue('VALUE'),
-      ])))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}
-      data-initial-workspace={JSON.stringify(initialWorkspace)}>
-        {workspace.getBlockById('discover-source') && <button onClick={() => onSelect('discover-source')}>Select HTTP provider</button>}
-      </div>;
+       ])))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}
+       data-initial-workspace={JSON.stringify(initialWorkspace)}>
+         {workspace.getBlockById('discover-source') && <button onClick={() => onSelect('discover-source')}>Select HTTP provider</button>}
+         {workspace.getTopBlocks(false).some(block => block.type === 'define_environment' && block.getFieldValue('ENVIRONMENT') === 'test') && <button onClick={() => {
+           workspace.getTopBlocks(false).filter(block => block.type === 'define_environment' && block.getFieldValue('ENVIRONMENT') === 'test')
+             .forEach(block => block.dispose(true));
+           onChange();
+         }}>Remove test environment</button>}
+       </div>;
   }) };
 });
 
@@ -56,6 +63,9 @@ beforeEach(() => {
   vi.mocked(api.run).mockReset();
   vi.mocked(api.getRun).mockReset();
   vi.mocked(api.validateEnvironment).mockReset().mockResolvedValue({ valid: true });
+  vi.mocked(api.pipelineSecrets).mockReset().mockResolvedValue({ secrets: [] });
+  vi.mocked(api.setPipelineSecret).mockReset().mockResolvedValue({ saved: true });
+  vi.mocked(api.deletePipelineSecret).mockReset().mockResolvedValue({ deleted: true });
   vi.mocked(api.session).mockReset().mockResolvedValue({ authenticated: true, email: 'operator@example.test', roles: ['pipeline.admin'] });
   vi.mocked(api.pipelines).mockReset().mockResolvedValue({ pipelines: [{
     id: saved.id, revision: saved.revision, name: saved.document.name, environments: ['test'],
@@ -100,6 +110,40 @@ it('collapses and expands properties without replacing the canvas', async () => 
   await user.click(screen.getByRole('button', { name: 'Expand properties' }));
   expect(document.getElementById('designer-properties')).toHaveAttribute('aria-hidden', 'false');
   expect(screen.getByLabelText('Test block editor')).toBe(canvas);
+});
+
+it('opens the environment-scoped secrets section and releases the block properties pane', async () => {
+  const user = userEvent.setup();
+  render(<SessionProvider value={{
+    session: { authenticated: true, email: 'operator@example.test', roles: ['pipeline.admin'] }, signOut: vi.fn(),
+  }}><App pipelineId="pipeline-1" /></SessionProvider>);
+  await screen.findByText('Revision 4 · saved');
+
+  await user.click(screen.getByRole('tab', { name: 'Secrets' }));
+
+  expect(await screen.findByRole('heading', { name: 'Secrets for test' })).toBeInTheDocument();
+  expect(document.querySelector('.designer')).toHaveClass('view-secrets');
+  expect(api.pipelineSecrets).toHaveBeenCalledWith('pipeline-1', 'test');
+});
+
+it('confirms that removing an environment deletes its managed secrets before saving', async () => {
+  const user = userEvent.setup();
+  const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  vi.mocked(api.load).mockResolvedValueOnce({ ...saved, document: {
+    ...saved.document, environments: { ...saved.document.environments, production: { OUTPUT_FILE: 'production.parquet' } },
+  } });
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByText('Revision 4 · saved');
+
+  await user.click(screen.getByRole('button', { name: 'Remove test environment' }));
+  expect(screen.getByLabelText('Test block editor')).toHaveAttribute('data-environments', JSON.stringify({
+    'production.OUTPUT_FILE': 'production.parquet',
+  }));
+  expect(screen.getByText('Revision 4 · unsaved changes')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+
+  expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('delete their managed secrets: test'));
+  expect(api.save).not.toHaveBeenCalled();
 });
 
 it('resizes the properties panel by dragging its divider', async () => {
@@ -303,7 +347,7 @@ it('samples edited HTTP settings before compiling the discovered provider', asyn
 
   expect(api.discover).toHaveBeenCalledWith('', ',', true, 'api', undefined, expect.objectContaining({
     url: 'https://example.test/customers', method: 'GET', format: 'json', authentication: 'none', schema: [],
-  }));
+  }), undefined, 'pipeline-1', 'test');
   await screen.findByText('Sampled API response. Review and save the proposed schema.');
   await user.click(screen.getByRole('button', { name: 'Save' }));
   const { steps } = vi.mocked(api.save).mock.calls[0][2].definition;

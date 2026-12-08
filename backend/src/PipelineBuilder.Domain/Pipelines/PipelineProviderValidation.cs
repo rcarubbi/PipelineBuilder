@@ -33,7 +33,7 @@ internal static class PipelineProviderValidation
 
     public static bool IsSecretReference(string? value) =>
         value is not null && value.StartsWith(PipelineValues.SecretReferencePrefix, StringComparison.Ordinal) && value.EndsWith('}') &&
-        value.Length > 10 && value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
+        value.Length is > 10 and <= 138 && value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
 
     public static bool IsValidDelimiter(string delimiter) => delimiter.Length == 1 && delimiter is not ("\r" or "\n" or "\"");
     public static bool IsValidPort(string port) => int.TryParse(port, out var parsed) && parsed is >= 1 and <= 65535;

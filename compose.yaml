@@ -63,6 +63,7 @@ services:
       HOME: /home/app
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:8080
+      PipelineSecrets__EncryptionKey: ${PIPELINE_SECRETS_KEY:-}
       ConnectionStrings__Pipelines: Host=postgres;Port=5432;Database=pipelines;Username=pipelines;Password=local-development-only
       Cors__AllowedOrigins__0: http://localhost:5173
       Email__SmtpHost: papercut
@@ -75,9 +76,6 @@ services:
       PipelinePostgres__AllowedHosts: demo-postgres
       PipelineApi__AllowedHosts: sample-api
       PipelineRabbitMq__AllowedHosts: rabbitmq
-      DEMO_POSTGRES_PASSWORD: local-demo-reader-password
-      DEMO_POSTGRES_WRITER_PASSWORD: local-demo-writer-password
-      RABBITMQ_PASSWORD: local-development-only
     ports:
       - "127.0.0.1:5050:8080"
     volumes:

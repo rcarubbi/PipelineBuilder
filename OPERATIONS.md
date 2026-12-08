@@ -32,6 +32,17 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   `Files:OutputRoot`, `PipelineApi:AllowedHosts`, and
   `PipelinePostgres:AllowedHosts` using the deployment secret/configuration
   system. Do not reuse the local compose password.
+- Configure `PipelineSecrets:EncryptionKey` as Base64 for exactly 32 random
+  bytes. Keep it outside PostgreSQL and source control, and back it up
+  separately from database backups. Losing the key makes stored pipeline
+  secrets unreadable. In v1, rotate it by replacing every configured secret
+  value after changing the key; do not expect existing ciphertext to migrate.
+  Coordinate a maintenance window and keep pipeline runs paused until every
+  value has been entered again under the new key.
+- `${secret.NAME}` now resolves only from the selected pipeline environment's
+  managed secrets. Existing deployments that supplied these values through
+  process environment variables must enter them in the designer before runs
+  can use them. Process-environment fallback is intentionally unsupported.
 - The local Compose PostgreSQL output template uses a writer role and
   `public.imported_customers`. New demo databases apply this setup on first
   initialization. For an existing `demo-pipeline-data` volume, refresh the
@@ -52,6 +63,9 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   accepting work: `GET /health/ready`.
 - Restrict access to output directories and exported JSON. Pipeline JSON and
   database backups contain environment values and may include credentials.
+- Store the pipeline-secrets encryption key separately from database backups;
+  restoring the database without its matching key will not restore secret
+  values.
 - Identify an operator responsible for backups, restore checks, and reviewing
   failed/interrupted executions.
 

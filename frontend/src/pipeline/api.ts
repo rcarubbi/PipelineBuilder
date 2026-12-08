@@ -1,4 +1,4 @@
-import type { Analysis, Column, Definition, PipelineDocument, PipelineList, Run, RunHistory, SavedPipeline, Schedule } from './types';
+import type { Analysis, Column, Definition, PipelineDocument, PipelineList, PipelineSecret, Run, RunHistory, SavedPipeline, Schedule } from './types';
 
 let csrfToken: string | undefined;
 
@@ -68,12 +68,18 @@ export const api = {
   deletePipeline: (id: string, revision: number) => request<{ deleted: boolean }>(`pipelines/${encodeURIComponent(id)}?revision=${revision}`, 'DELETE'),
   save: (id: string, expectedRevision: number, document: PipelineDocument) => request<SavedPipeline>(`pipelines/${id}`, 'PUT', { expectedRevision, document }),
   load: (id: string) => request<SavedPipeline>(`pipelines/${encodeURIComponent(id)}`),
+  pipelineSecrets: (pipelineId: string, environment: string) =>
+    request<{ secrets: PipelineSecret[] }>(`pipelines/${encodeURIComponent(pipelineId)}/environments/${encodeURIComponent(environment)}/secrets`),
+  setPipelineSecret: (pipelineId: string, environment: string, name: string, value: string) =>
+    request<{ saved: boolean }>(`pipelines/${encodeURIComponent(pipelineId)}/environments/${encodeURIComponent(environment)}/secrets/${encodeURIComponent(name)}`, 'PUT', { value }),
+  deletePipelineSecret: (pipelineId: string, environment: string, name: string) =>
+    request<{ deleted: boolean }>(`pipelines/${encodeURIComponent(pipelineId)}/environments/${encodeURIComponent(environment)}/secrets/${encodeURIComponent(name)}`, 'DELETE'),
   importPipeline: (document: PipelineDocument) => request<SavedPipeline>('pipelines/import', 'POST', document),
   validate: (definition: Definition) => request<Analysis>('pipelines/validate', 'POST', definition),
   validateEnvironment: (document: PipelineDocument, environment: string) =>
     request<{ valid: boolean }>('pipelines/validate-environment', 'POST', { document, environment }),
-  discover: (path: string, delimiter: string, hasHeader: boolean, format = 'csv', sheet?: string, api?: Record<string, unknown>, postgres?: Record<string, unknown>) =>
-    request<{ schema: Column[]; sampleLimit: number; dataPaths?: string[] }>('schemas/discover', 'POST', { path, delimiter, hasHeader, format, sheet, api, postgres }),
+  discover: (path: string, delimiter: string, hasHeader: boolean, format = 'csv', sheet?: string, api?: Record<string, unknown>, postgres?: Record<string, unknown>, pipelineId?: string, environment?: string) =>
+    request<{ schema: Column[]; sampleLimit: number; dataPaths?: string[] }>('schemas/discover', 'POST', { path, delimiter, hasHeader, format, sheet, api, postgres, pipelineId, environment }),
   run: (pipelineId: string, revision: number, environment: string) => request<Run>('runs', 'POST', { pipelineId, revision, environment }),
   getRun: (id: string) => request<Run>(`runs/${id}`),
   workerSettings: () => request<{ regularCapacity: number; longRunningCapacity: number }>('runs/settings'),
