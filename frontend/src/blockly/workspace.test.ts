@@ -1,6 +1,6 @@
 import * as Blockly from 'blockly/core';
 import { vi } from 'vitest';
-import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions, upgradeDefinition } from './workspace';
+import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions } from './workspace';
 import { inferSchemas, type Definition } from '../pipeline/types';
 import { pipelineTemplates } from '../pipeline/templates';
 
@@ -174,7 +174,7 @@ describe('pipeline workspace', () => {
   });
 
   it('restores trigger metadata with selected environments', () => {
-    const restored = restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [{ type: 'pipeline_csv', id: 'csv' }] } }, [
+    const restored = restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [] } }, [
       { id: 'schedule-trigger', type: 'schedule', schedule: 'nightly', environments: ['test'] },
       { id: 'file-trigger', type: 'file', path: 'incoming.csv', change: 'added', environments: ['test'] },
     ]);
@@ -450,11 +450,12 @@ describe('pipeline workspace', () => {
     const output = writeAction(workspace, 'provider_csv', 'customers-write', 'customers.csv');
     input.nextConnection!.connect(output.previousConnection!);
 
-    const variable = workspace.newBlock('define_variable');
-    variable.setFieldValue('database', 'NAME');
+    const variable = workspace.getVariableMap().createVariable('database');
+    const assignment = workspace.newBlock('variables_set');
+    assignment.setFieldValue(variable.getId(), 'VAR');
     const databaseValue = workspace.newBlock('value_literal');
     databaseValue.setFieldValue('customers', 'VALUE');
-    variable.getInput('VALUE')!.connection!.connect(databaseValue.outputConnection!);
+    assignment.getInput('VALUE')!.connection!.connect(databaseValue.outputConnection!);
     provider.data = JSON.stringify({ ...JSON.parse(provider.data!), postgres: { ...JSON.parse(provider.data!).postgres, databaseVariable: '${var.database}' } });
 
     const definition = compileWorkspace(workspace);
@@ -612,7 +613,7 @@ describe('pipeline workspace', () => {
     const rebuilt = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), rebuilt);
-      expect(compileWorkspace(rebuilt)).toEqual(upgradeDefinition(definition));
+      expect(compileWorkspace(rebuilt)).toEqual(definition);
       expect(rebuilt.getBlockById('csv')).not.toBeNull();
       expect(rebuilt.getBlockById('adults')).not.toBeNull();
       expect(rebuilt.getBlockById('parquet')).not.toBeNull();
@@ -621,19 +622,19 @@ describe('pipeline workspace', () => {
 
   it('rebuilds map steps and nested filter expressions', () => {
     const definition: Definition = { formatVersion: 1, variables: [], steps: [
-      { type: 'csv', id: 'predicate-1', path: 'expression', pathExpression: { kind: 'literal', id: 'predicate-1-path', value: 'input.csv' }, delimiter: ',', hasHeader: true,
-        schema: [{ name: 'age', type: 'int64', nullable: false, precision: 18, scale: 2 }] },
+      { type: 'read', id: 'predicate-1', criteria: { kind: 'endOfInput' }, provider: { providerType: 'csv', id: 'predicate-1-provider', path: 'expression', pathExpression: { kind: 'literal', id: 'predicate-1-path', value: 'input.csv' }, delimiter: ',', hasHeader: true,
+        schema: [{ name: 'age', type: 'int64', nullable: false, precision: 18, scale: 2 }] } },
       { type: 'map', id: 'map', mappings: [{ source: 'age', target: { name: 'years', type: 'int64', nullable: false, precision: 18, scale: 2 }, format: null }] },
       { type: 'filter', id: 'filter', criteria: { kind: 'logical', operator: 'and', children: [
         { kind: 'null', column: 'years', isNull: false },
         { kind: 'logical', operator: 'not', children: [{ kind: 'compare', column: 'years', operator: 'less', value: '18' }] },
       ] } },
-      { type: 'parquet', id: 'parquet', path: 'expression', pathExpression: { kind: 'literal', id: 'parquet-path', value: 'output.parquet' } },
+      { type: 'write', id: 'parquet', provider: { providerType: 'parquet', id: 'parquet-provider', path: 'expression', pathExpression: { kind: 'literal', id: 'parquet-path', value: 'output.parquet' } } },
     ] };
     const rebuilt = new Blockly.Workspace();
     try {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), rebuilt);
-      expect(compileWorkspace(rebuilt)).toEqual(upgradeDefinition(definition));
+      expect(compileWorkspace(rebuilt)).toEqual(definition);
     } finally { rebuilt.dispose(); }
   });
 

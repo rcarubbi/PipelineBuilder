@@ -239,7 +239,7 @@ internal static class StoredJson
         var hasValidDefinition = root.TryGetProperty("definition", out var definition) &&
                                  definition.ValueKind == JsonValueKind.Object &&
                                  definition.TryGetProperty("formatVersion", out var formatVersion) &&
-                                 formatVersion.TryGetInt32(out _) &&
+                                 formatVersion.TryGetInt32(out var versionNumber) && versionNumber == 1 &&
                                  definition.TryGetProperty("steps", out var steps) &&
                                  steps.ValueKind == JsonValueKind.Array &&
                                  steps.EnumerateArray().All(IsSupportedStep);
@@ -314,8 +314,7 @@ internal static class StoredJson
                    (!step.TryGetProperty("criteria", out var criteria) || criteria.ValueKind == JsonValueKind.Null ||
                     IsSupportedCriteria(criteria, 0));
         if (type.GetString() is "lookup" or "join")
-            return !step.TryGetProperty("provider", out var referenceProvider) ||
-                   referenceProvider.ValueKind == JsonValueKind.Null || IsSupportedProvider(referenceProvider);
+            return step.TryGetProperty("provider", out var referenceProvider) && IsSupportedProvider(referenceProvider);
         return StepKinds.Contains(type.GetString()!);
     }
 

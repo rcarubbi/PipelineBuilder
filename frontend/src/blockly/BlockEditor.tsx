@@ -55,6 +55,7 @@ export const BlockEditor = forwardRef<EditorHandle, Props>(function BlockEditor(
   const workspace = useRef<Blockly.WorkspaceSvg | null>(null);
   const callbacks = useRef({ onChange, onSelect, onReady, onRestoreError, scheduleAliases, sourcePipelines, currentPipelineId, environments });
   callbacks.current = { onChange, onSelect, onReady, onRestoreError, scheduleAliases, sourcePipelines, currentPipelineId, environments };
+  const initial = useRef(initialWorkspace);
   useImperativeHandle(ref, () => ({ workspace: () => {
     if (!workspace.current) throw new Error('Editor is not ready.');
     return workspace.current;
@@ -71,11 +72,12 @@ export const BlockEditor = forwardRef<EditorHandle, Props>(function BlockEditor(
     applyTheme();
     const themeObserver = new MutationObserver(applyTheme);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    setTriggerBlockOptions(current, scheduleAliases, sourcePipelines, currentPipelineId, environments);
+    setTriggerBlockOptions(current, callbacks.current.scheduleAliases, callbacks.current.sourcePipelines,
+      callbacks.current.currentPipelineId, callbacks.current.environments);
     Blockly.Events.disable();
     try {
-      if (initialWorkspace) {
-        try { Blockly.serialization.workspaces.load(initialWorkspace, current); }
+      if (initial.current) {
+        try { Blockly.serialization.workspaces.load(initial.current, current); }
         catch {
           callbacks.current.onRestoreError?.('This pipeline workspace contains a block the editor no longer supports. The saved pipeline was not changed.');
         }

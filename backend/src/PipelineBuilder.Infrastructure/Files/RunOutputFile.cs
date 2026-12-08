@@ -8,7 +8,6 @@ internal sealed class RunOutputFile(string path) : IDisposable
     private readonly List<FinalizedRunOutput> _parts = [];
 
     public IReadOnlyList<FinalizedRunOutput> Parts => _parts;
-    public string BasePath => path;
 
     public FileStream OpenWrite()
     {

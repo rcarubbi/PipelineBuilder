@@ -23,16 +23,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
 
     public async Task Open(ClaimedRunRecord run, CancellationToken ct)
     {
-        var triggers = run.Snapshot.StopTriggers;
-        if (triggers is null)
-        {
-            // shortcut: legacy snapshots lack Stop wiring; remove this fallback after pre-upgrade queued runs have drained.
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var pipeline = await scope.ServiceProvider.GetRequiredService<IDesignerQueries>()
-                .GetPipeline(run.PipelineId, ct);
-            triggers = pipeline?.Document.Triggers?.OfType<RabbitMqStopTriggerRecord>()
-                .Where(trigger => trigger.Environments.Contains(run.Snapshot.Environment, StringComparer.Ordinal)).ToArray() ?? [];
-        }
+        var triggers = run.Snapshot.StopTriggers ?? [];
         if (triggers.Length == 0) return;
 
         var subscriptions = new List<Subscription>();

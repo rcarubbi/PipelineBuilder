@@ -6,7 +6,7 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
 
 ## Before opening access to users
 
-- Create the first account with the one-time `--create-admin` command. Then use
+- Create the first account with the one-time `create-admin` command of the CLI tool (`docker compose run --rm cli create-admin`). Then use
   **Accounts** to create users with the least privilege they need. Protect all
   sessions with HTTPS; the application uses secure HTTP-only cookies.
 - Forgotten-password recovery sends a single-use, expiring link by SMTP. The
@@ -16,7 +16,7 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   deployment secret manager for optional `Email:Username` and
   `Email:Password`. SMTP TLS is required outside Development. The operator
   fallback remains
-  `dotnet run --project backend/src/PipelineBuilder.Presentation -- --reset-password`.
+  `dotnet run --project backend/src/PipelineBuilder.Cli -- reset-password`.
 - Configure `PipelineAlerts:Recipients` as a comma-separated list to receive
   email when a run has status `Failed`. Cancelled and interrupted runs do not
   generate alerts. Delivery uses the same SMTP settings and durable outbox as

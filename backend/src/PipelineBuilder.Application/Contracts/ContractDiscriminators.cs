@@ -23,20 +23,12 @@ public static class StepTypes
 {
     public const string Read = "read";
     public const string Write = "write";
-    public const string Csv = "csv";
     public const string Map = "map";
     public const string Filter = "filter";
     public const string ValidateRows = "validateRows";
     public const string GroupAggregate = "groupAggregate";
     public const string Lookup = "lookup";
     public const string Join = "join";
-    public const string Parquet = "parquet";
-    public const string CsvOutput = "csvOutput";
-    public const string ParquetInput = "parquetInput";
-    public const string ExcelInput = "excelInput";
-    public const string ExcelOutput = "excelOutput";
-    public const string HttpInput = "apiInput";
-    public const string SqlInput = "postgresInput";
 }
 
 public static class PipelineTriggerTypes
@@ -46,11 +38,6 @@ public static class PipelineTriggerTypes
     public const string Pipeline = "pipeline";
     public const string MessageStart = "rabbitmqStart";
     public const string MessageStop = "rabbitmqStop";
-}
-
-public static class PipelineJsonProperties
-{
-    public const string Type = "type";
 }
 
 public static class PipelineTriggerValues

@@ -2,9 +2,6 @@ namespace PipelineBuilder.Domain.Pipelines;
 
 public static class ProviderSettings
 {
-    public const string CsvFormat = "csv";
-    public const string ParquetFormat = "parquet";
-
     public const string HttpGet = "GET";
     public const string HttpPost = "POST";
     public const string HttpPut = "PUT";

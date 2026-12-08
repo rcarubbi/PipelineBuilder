@@ -1,4 +1,4 @@
-﻿# Pipeline Builder
+# Pipeline Builder
 
 Build and run visual, linear data pipelines. Create workflows with Blockly, validate them, schedule runs, and inspect execution history.
 
@@ -12,8 +12,6 @@ Build and run visual, linear data pipelines. Create workflows with Blockly, vali
 - Upload shared or pipeline-specific inputs; browse and download completed outputs.
 - Manage local accounts and roles. Login and account-recovery pages support light and dark themes.
 
-Existing version 1 pipeline definitions and saved run snapshots remain supported. Opening a version 1 pipeline rebuilds its canvas with separate action and provider blocks; saving it writes version 2.
-
 ## Quick start
 
 Requires Docker with its daemon running.
@@ -21,7 +19,7 @@ Requires Docker with its daemon running.
 ```powershell
 docker compose up -d --build --wait
 # First install: enter an administrator email and password when prompted.
-docker compose run --rm backend --create-admin
+docker compose run --rm cli create-admin
 ```
 
 Open <http://localhost:5173> and sign in with the credentials you created. For local use, `admin@localhost` is accepted as an account email.

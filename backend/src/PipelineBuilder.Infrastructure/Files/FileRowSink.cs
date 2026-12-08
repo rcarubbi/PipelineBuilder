@@ -60,7 +60,7 @@ internal sealed class FileRowSink : IRowSink
         long written = 0;
         List<PipelineFiles.PipelineRow> inheritedBatch = [];
         long currentBatch = long.MinValue;
-        var legacyPart = 1L;
+        var unbatchedPart = 1L;
         await foreach (var entry in rows.WithCancellation(ct))
         {
             if (entry.IsBoundary)
@@ -74,7 +74,6 @@ internal sealed class FileRowSink : IRowSink
                 if (inheritedBatch.Count > 0)
                     written += await Flush();
                 currentBatch = entry.BatchNumber;
-                if (entry.BatchNumber > 0) legacyPart = entry.BatchNumber + 1;
             }
             inheritedBatch.Add(entry);
             if (entry.BatchNumber == 0 && inheritedBatch.Count >= _request.ReadBatchSize)
@@ -87,7 +86,7 @@ internal sealed class FileRowSink : IRowSink
 
         async Task<long> Flush()
         {
-            var partNumber = currentBatch > 0 ? currentBatch : legacyPart++;
+            var partNumber = currentBatch > 0 ? currentBatch : unbatchedPart++;
             var partPath = _request.ReplacesSnapshot ? _outputPath : RunOutputFile.PartPath(_outputPath, partNumber);
             using var partFile = new RunOutputFile(partPath);
             long count;

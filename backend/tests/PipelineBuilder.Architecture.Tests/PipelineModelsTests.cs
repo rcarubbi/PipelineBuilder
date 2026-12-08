@@ -17,14 +17,14 @@ public sealed class PipelineModelsTests
     public void DefinitionModel_When_GroupAndLookupStepsRoundTrip_Then_PreservesJsonAndDomainModels()
     {
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "input.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvIn("csv", "input.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
             new GroupAggregateRecord("aggregate", ["region"], [
                 new("Sum", "sales", new("total", ColumnTypeRecord.Int64)),
                 new("Count", null, new("rows", ColumnTypeRecord.Int64)),
             ]),
-            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.String), new("label", ColumnTypeRecord.String)],
+            TestSteps.Lookup("lookup", "regions.csv", [new("key", ColumnTypeRecord.String), new("label", ColumnTypeRecord.String)],
                 "region", "key", [new("label", new("region_label", ColumnTypeRecord.String, true))], "Keep"),
-            new CsvOutputRecord("out", "output.csv")
+            TestSteps.CsvOut("out", "output.csv")
         ]);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var model = DefinitionModel.MapFrom(definition);

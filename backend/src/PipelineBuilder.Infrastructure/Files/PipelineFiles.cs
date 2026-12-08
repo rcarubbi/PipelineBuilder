@@ -30,16 +30,6 @@ public sealed partial class PipelineFiles : IPipelineFiles
         this.endpoints = endpoints;
     }
     internal const int BatchSize = 1024;
-    public Task<ExecutionResultRecord> Execute(DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
-        ExecuteCore(Guid.Empty, definition, isCancelled, null, null, ct);
-    public Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
-        Func<CancellationToken, Task<bool>> isCancelled, CancellationToken ct) =>
-        ExecuteCore(runId, definition, isCancelled, null, null, ct);
-
-    public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
-        Func<CancellationToken, Task<bool>> isCancelled, Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog,
-        CancellationToken ct)
-        => await ExecuteCore(runId, definition, isCancelled, null, recordStepLog, ct);
 
     public async Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
@@ -54,9 +44,9 @@ public sealed partial class PipelineFiles : IPipelineFiles
         var analysis = PipelineValidation.Analyze(pipeline);
         if (analysis.Issues.Length > 0) throw new PipelineDataException("Run snapshot has an invalid definition.");
         var input = pipeline.Steps[0];
-        var inputProvider = LegacyStepProviders.Input(input);
+        var inputProvider = input.ConnectedProvider ?? throw new PipelineDataException("Unsupported input.", input.Id);
         var output = pipeline.Steps[^1];
-        var outputProvider = LegacyStepProviders.Output(output);
+        var outputProvider = output.ConnectedProvider ?? throw new PipelineDataException("Unsupported output.", output.Id);
         var readStep = input as ReadStep;
         var batchSize = readStep?.BatchSize ?? 0;
         var activeBlock = input.Id;

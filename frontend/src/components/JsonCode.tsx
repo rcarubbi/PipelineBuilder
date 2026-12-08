@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 
-const tokenPattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\],:]/g;
+const tokenPattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:]/g;
 
 export function JsonCode({ value }: { value: string }) {
   try { JSON.parse(value); } catch { return <>{value}</>; }
@@ -15,7 +15,7 @@ export function JsonCode({ value }: { value: string }) {
     const kind = token.startsWith('"')
       ? /^\s*:/.test(trailing) ? 'property' : 'string'
       : /^(?:true|false|null)$/.test(token) ? 'literal'
-        : /^[{}\[\],:]$/.test(token) ? 'punctuation' : 'number';
+        : /^[{}[\],:]$/.test(token) ? 'punctuation' : 'number';
     parts.push(<span className={`json-token json-token-${kind}`} key={index}>{token}</span>);
     cursor = index + token.length;
   }

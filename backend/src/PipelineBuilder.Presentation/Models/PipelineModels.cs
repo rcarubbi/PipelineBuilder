@@ -22,20 +22,12 @@ public sealed record DefinitionModel([property: JsonRequired] int FormatVersion,
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(ReadModel), "read")]
 [JsonDerivedType(typeof(WriteModel), "write")]
-[JsonDerivedType(typeof(CsvModel), "csv")]
 [JsonDerivedType(typeof(MapModel), "map")]
 [JsonDerivedType(typeof(FilterModel), "filter")]
 [JsonDerivedType(typeof(ValidateRowsModel), "validateRows")]
 [JsonDerivedType(typeof(GroupAggregateModel), "groupAggregate")]
 [JsonDerivedType(typeof(LookupModel), "lookup")]
 [JsonDerivedType(typeof(JoinModel), "join")]
-[JsonDerivedType(typeof(ParquetModel), "parquet")]
-[JsonDerivedType(typeof(CsvOutputModel), "csvOutput")]
-[JsonDerivedType(typeof(ParquetInputModel), "parquetInput")]
-[JsonDerivedType(typeof(ExcelInputModel), "excelInput")]
-[JsonDerivedType(typeof(ExcelOutputModel), "excelOutput")]
-[JsonDerivedType(typeof(ApiInputModel), "apiInput")]
-[JsonDerivedType(typeof(PostgresInputModel), "postgresInput")]
 public abstract record StepModel(string Id)
 {
     public abstract StepRecord MapTo();
@@ -44,36 +36,19 @@ public abstract record StepModel(string Id)
         ReadRecord read => new ReadModel(read.Id, read.Provider, read.Criteria, read.MaxRecords,
             read.BatchSize, read.MaxBatchIntervalMilliseconds),
         WriteRecord write => new WriteModel(write.Id, write.Provider),
-        CsvRecord csv => new CsvModel(csv.Id, csv.Path, csv.Schema.Select(ColumnModel.MapFrom).ToArray(), csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
         MapRecord map => new MapModel(map.Id, map.Mappings.Select(m => new MappingModel(m.Source, ColumnModel.MapFrom(m.Target), m.Format)).ToArray()),
         FilterRecord filter => new FilterModel(filter.Id, PredicateModel.MapFrom(filter.Criteria)),
         ValidateRowsRecord validate => new ValidateRowsModel(validate.Id, validate.Rules.Select(r => new ValidationRuleModel(r.Name, PredicateModel.MapFrom(r.Criteria))).ToArray(), validate.OnInvalid),
         GroupAggregateRecord aggregate => new GroupAggregateModel(aggregate.Id, aggregate.GroupBy,
             aggregate.Aggregations.Select(item => new AggregationModel(item.Operation, ColumnModel.MapFrom(item.Target), item.Source)).ToArray(),
             aggregate.MaxGroups, aggregate.Mode),
-        LookupRecord lookup => new LookupModel(lookup.Id, lookup.Path, lookup.Schema?.Select(ColumnModel.MapFrom).ToArray(), lookup.Key, lookup.LookupKey,
-            lookup.Columns?.Select(mapping => new MappingModel(mapping.Source, ColumnModel.MapFrom(mapping.Target))).ToArray(),
-            lookup.OnMissing, lookup.Delimiter, lookup.PathExpression, lookup.Provider),
-        JoinRecord join => new JoinModel(join.Id, join.Path, join.Format, join.RightSchema?.Select(ColumnModel.MapFrom).ToArray(),
+        LookupRecord lookup => new LookupModel(lookup.Id, lookup.Provider, lookup.Key, lookup.LookupKey,
+            lookup.Columns?.Select(mapping => new MappingModel(mapping.Source, ColumnModel.MapFrom(mapping.Target))).ToArray(), lookup.OnMissing),
+        JoinRecord join => new JoinModel(join.Id, join.Provider,
             join.Keys?.Select(key => new JoinKeyModel(key.LeftColumn, key.RightColumn)).ToArray(),
-            join.Columns?.Select(column => new JoinColumnModel(column.Source, ColumnModel.MapFrom(column.Target))).ToArray(),
-            join.JoinType, join.Delimiter, join.HasHeader, join.PathExpression, join.Provider),
-        ParquetRecord parquet => new ParquetModel(parquet.Id, parquet.Path, parquet.PathExpression),
-        CsvOutputRecord csv => new CsvOutputModel(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.PathExpression, csv.HasHeaderVariable),
-        ParquetInputRecord parquet => new ParquetInputModel(parquet.Id, parquet.Path, parquet.Schema.Select(ColumnModel.MapFrom).ToArray(), parquet.PathExpression),
-        ExcelInputRecord excel => new ExcelInputModel(excel.Id, excel.Path, excel.Schema.Select(ColumnModel.MapFrom).ToArray(), excel.Sheet, excel.HasHeader, excel.PathExpression, excel.HasHeaderVariable),
-        ExcelOutputRecord excel => new ExcelOutputModel(excel.Id, excel.Path, excel.Sheet, excel.HasHeader, excel.PathExpression, excel.HasHeaderVariable),
-        ApiInputRecord api => new ApiInputModel(api.Id, api.Url, api.Schema.Select(ColumnModel.MapFrom).ToArray(), api.DataPath,
-            api.Method, api.Format, api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey,
-            api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable),
-        PostgresInputRecord postgres => new PostgresInputModel(postgres.Id, postgres.Host, postgres.Port, postgres.Database,
-            postgres.Username, postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema.Select(ColumnModel.MapFrom).ToArray()),
+            join.Columns?.Select(column => new JoinColumnModel(column.Source, ColumnModel.MapFrom(column.Target))).ToArray(), join.JoinType),
         _ => throw new ArgumentException("Unsupported step.")
     };
-}
-public sealed record CsvModel(string Id, string Path, ColumnModel[] Schema, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new CsvRecord(Id, Path, Schema?.Select(c => c?.MapTo()!).ToArray()!, Delimiter, HasHeader, PathExpression, HasHeaderVariable);
 }
 public sealed record MapModel(string Id, MappingModel[] Mappings) : StepModel(Id)
 {
@@ -82,42 +57,6 @@ public sealed record MapModel(string Id, MappingModel[] Mappings) : StepModel(Id
 public sealed record FilterModel(string Id, PredicateModel Criteria) : StepModel(Id)
 {
     public override StepRecord MapTo() => new FilterRecord(Id, Criteria?.MapTo()!);
-}
-public sealed record ParquetModel(string Id, string Path, TextExpressionRecord? PathExpression = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new ParquetRecord(Id, Path, PathExpression);
-}
-public sealed record CsvOutputModel(string Id, string Path, string Delimiter = ",", bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new CsvOutputRecord(Id, Path, Delimiter, HasHeader, PathExpression, HasHeaderVariable);
-}
-public sealed record ParquetInputModel(string Id, string Path, ColumnModel[] Schema, TextExpressionRecord? PathExpression = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new ParquetInputRecord(Id, Path, Schema?.Select(c => c?.MapTo()!).ToArray()!, PathExpression);
-}
-public sealed record ExcelInputModel(string Id, string Path, ColumnModel[] Schema, string Sheet, bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new ExcelInputRecord(Id, Path, Schema?.Select(c => c?.MapTo()!).ToArray()!, Sheet, HasHeader, PathExpression, HasHeaderVariable);
-}
-public sealed record ExcelOutputModel(string Id, string Path, string Sheet, bool HasHeader = true, TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new ExcelOutputRecord(Id, Path, Sheet, HasHeader, PathExpression, HasHeaderVariable);
-}
-public sealed record ApiInputModel(string Id, string Url, ColumnModel[] Schema, string DataPath = "", string Method = "GET",
-    string Format = "auto", string Authentication = "none", string? Username = null, string? Password = null,
-    string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
-    string? ClientId = null, string? ClientSecret = null, string? Scope = null,
-    string? NextPath = null, bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
-    string? UseLinkHeaderVariable = null) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new ApiInputRecord(Id, Url, Schema?.Select(c => c.MapTo()).ToArray()!, DataPath,
-        Method, Format, Authentication, Username, Password, Token, ApiKeyName, ApiKey, OAuthTokenUrl, ClientId, ClientSecret, Scope, NextPath, UseLinkHeader, Body, Headers, UseLinkHeaderVariable);
-}
-public sealed record PostgresInputModel(string Id, string Host, string Port, string Database, string Username, string Password,
-    string SslMode, string Query, ColumnModel[] Schema) : StepModel(Id)
-{
-    public override StepRecord MapTo() => new PostgresInputRecord(Id, Host, Port, Database, Username, Password, SslMode, Query,
-        Schema?.Select(c => c?.MapTo()!).ToArray()!);
 }
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
@@ -219,35 +158,21 @@ public sealed record GroupAggregateModel(string Id, string[] GroupBy, Aggregatio
     public override StepRecord MapTo() => new GroupAggregateRecord(Id, GroupBy,
         Aggregations?.Select(item => new AggregationRecord(item.Operation, item.Source, item.Target.MapTo())).ToArray()!, MaxGroups, Mode);
 }
-public sealed record LookupModel(string Id,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Path = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ColumnModel[]? Schema = null,
-    string Key = "", string LookupKey = "", MappingModel[]? Columns = null, string OnMissing = "Fail",
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Delimiter = null,
-    TextExpressionRecord? PathExpression = null, DataProviderRecord? Provider = null) : StepModel(Id)
+public sealed record LookupModel(string Id, DataProviderRecord Provider, string Key = "", string LookupKey = "",
+    MappingModel[]? Columns = null, string OnMissing = "Fail") : StepModel(Id)
 {
-    public override StepRecord MapTo() => new LookupRecord(Id, Path, Schema?.Select(column => column.MapTo()).ToArray(), Key, LookupKey,
-        Columns?.Select(mapping => new MappingRecord(mapping.Source, mapping.Target.MapTo())).ToArray(), OnMissing, Delimiter, PathExpression)
-        { Provider = Provider };
+    public override StepRecord MapTo() => new LookupRecord(Id, Provider, Key, LookupKey,
+        Columns?.Select(mapping => new MappingRecord(mapping.Source, mapping.Target.MapTo())).ToArray(), OnMissing);
 }
 public sealed record JoinKeyModel(string LeftColumn, string RightColumn);
 public sealed record JoinColumnModel(string Source, ColumnModel Target);
-public sealed record JoinModel(string Id,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Path = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Format = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ColumnModel[]? RightSchema = null,
-    JoinKeyModel[]? Keys = null, JoinColumnModel[]? Columns = null, string JoinType = "Left",
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Delimiter = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? HasHeader = null,
-    TextExpressionRecord? PathExpression = null, DataProviderRecord? Provider = null) : StepModel(Id)
+public sealed record JoinModel(string Id, DataProviderRecord Provider, JoinKeyModel[]? Keys = null, JoinColumnModel[]? Columns = null,
+    string JoinType = "Left") : StepModel(Id)
 {
-    public override StepRecord MapTo() => new JoinRecord(Id, Path, Format,
-        RightSchema?.Select(column => column?.MapTo()!).ToArray(),
+    public override StepRecord MapTo() => new JoinRecord(Id, Provider,
         Keys?.Select(key => new JoinKeyRecord(key.LeftColumn, key.RightColumn)).ToArray(),
-        Columns?.Select(column => new JoinColumnRecord(column.Source, column.Target?.MapTo()!)).ToArray(),
-        JoinType, Delimiter, HasHeader, PathExpression) { Provider = Provider };
-}
-public sealed record ReadModel(string Id, DataProviderRecord Provider, ReadCriteriaRecord? Criteria = null,
+        Columns?.Select(column => new JoinColumnRecord(column.Source, column.Target?.MapTo()!)).ToArray(), JoinType);
+}public sealed record ReadModel(string Id, DataProviderRecord Provider, ReadCriteriaRecord? Criteria = null,
     long? MaxRecords = null, int BatchSize = 0, int MaxBatchIntervalMilliseconds = 1000) : StepModel(Id)
 {
     public override StepRecord MapTo() => new ReadRecord(Id, Provider, Criteria, MaxRecords, BatchSize,
@@ -265,7 +190,7 @@ public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, s
 public sealed record ValidateEnvironmentRequest(DocumentModel Document, string Environment);
 public sealed record ValidateEnvironmentResponse(bool Valid);
 public sealed record DiscoverSchemaRequest(string Path = "", string Delimiter = ",", bool HasHeader = true, string Format = "csv", string? Sheet = null,
-    ApiInputRecord? Api = null, PostgresInputRecord? Postgres = null);
+    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null);
 public sealed record DiscoverSchemaResponse(ColumnModel[] Schema, int SampleLimit, string[]? DataPaths = null);
 public sealed record StartRunRequest([property: JsonRequired] Guid PipelineId, [property: JsonRequired] int Revision, string Environment);
 public sealed record RunHistoryResponse(RunResponse[] Runs, int Page, bool HasMore, int TotalCount, string? PipelineName = null);

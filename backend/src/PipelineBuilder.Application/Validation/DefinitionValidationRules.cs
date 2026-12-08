@@ -27,8 +27,6 @@ internal static class DataProviderRecordRules
         value.StartsWith(PipelineValues.SecretReferencePrefix, StringComparison.Ordinal) && value.EndsWith('}') && value.Length > 10 &&
         value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
     public static bool ValidPort(string port) => int.TryParse(port, out var value) && value is >= 1 and <= 65535;
-    public static bool ValidSslMode(string mode) => mode is ProviderSettings.SslDisable or ProviderSettings.SslPrefer or
-        ProviderSettings.SslRequire or ProviderSettings.SslVerifyCA or ProviderSettings.SslVerifyFull;
 }
 
 internal static class PredicateRecordRules

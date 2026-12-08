@@ -30,7 +30,7 @@ public sealed class TriggerScheduledRunsCommandTests
     private void CreateSut()
     {
         _schedules.Reset(); _scheduleRepository.Reset(); _queries.Reset(); _repository.Reset(); _cron.Reset(); _failureAlerts.Reset();
-        _pipeline = new(Guid.NewGuid(), 4, new("Customers", new(1, [new CsvRecord("csv", "${INPUT}", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+        _pipeline = new(Guid.NewGuid(), 4, new("Customers", new(1, [TestSteps.CsvIn("csv", "${INPUT}", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]),
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() { ["INPUT"] = "in.csv" }, ["broken"] = new() }));
         _occurrence = new(2026, 11, 30, 2, 0, 0, TimeSpan.Zero);
         _firedAt = _occurrence.AddMinutes(1);
@@ -61,7 +61,7 @@ public sealed class TriggerScheduledRunsCommandTests
         result.Value.ShouldBe(new TriggerScheduledRunsOutput(1, 0, 0));
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 4, It.Is<RunSnapshotRecord>(s =>
             s.Trigger == "Scheduled: nightly" && s.TriggeredBy == "Scheduler" &&
-            s.Environment == "test" && ((CsvRecord)s.Definition.Steps[0]).Path == "in.csv"), _ct, null, RunOverlapPolicy.SkipIfActive), Times.Once);
+            s.Environment == "test" && s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "in.csv"), _ct, null, RunOverlapPolicy.SkipIfActive), Times.Once);
         _scheduleRepository.Verify(r => r.SetLastFiredAt(_schedule.Id, _occurrence, _ct), Times.Once);
     }
 
@@ -130,8 +130,8 @@ public sealed class TriggerScheduledRunsCommandTests
 
         both.Value.ShouldBe(new TriggerScheduledRunsOutput(2, 0, 0));
         devBusy.Value.ShouldBe(new TriggerScheduledRunsOutput(1, 1, 0));
-        _repository.Verify(r => r.Enqueue(_pipeline.Id, 4, It.Is<RunSnapshotRecord>(s => s.Environment == "dev" && ((CsvRecord)s.Definition.Steps[0]).Path == "dev.csv"), _ct, null, RunOverlapPolicy.SkipIfActive), Times.Exactly(2));
-        _repository.Verify(r => r.Enqueue(_pipeline.Id, 4, It.Is<RunSnapshotRecord>(s => s.Environment == "test" && ((CsvRecord)s.Definition.Steps[0]).Path == "in.csv"), _ct, null, RunOverlapPolicy.SkipIfActive), Times.Exactly(2));
+        _repository.Verify(r => r.Enqueue(_pipeline.Id, 4, It.Is<RunSnapshotRecord>(s => s.Environment == "dev" && s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "dev.csv"), _ct, null, RunOverlapPolicy.SkipIfActive), Times.Exactly(2));
+        _repository.Verify(r => r.Enqueue(_pipeline.Id, 4, It.Is<RunSnapshotRecord>(s => s.Environment == "test" && s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "in.csv"), _ct, null, RunOverlapPolicy.SkipIfActive), Times.Exactly(2));
     }
 
     [TestMethod]

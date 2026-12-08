@@ -98,7 +98,7 @@ public sealed class AuditLogMiddlewareTests
         {
             LastEntry = input.Event;
             RecordCount++;
-            return Task.FromResult<ErrorOr<RecordAuditEventOutput>>(new RecordAuditEventOutput(true));
+            return Task.FromResult<ErrorOr<RecordAuditEventOutput>>(new RecordAuditEventOutput());
         }
     }
 }

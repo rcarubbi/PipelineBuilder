@@ -94,6 +94,14 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+  cli:
+    extends: backend
+    entrypoint: ["dotnet", "cli/PipelineBuilder.Cli.dll"]
+    profiles: ["tools"]
+    ports: !reset []
+    depends_on: !override
+      postgres:
+        condition: service_healthy
   frontend:
     build:
       context: .

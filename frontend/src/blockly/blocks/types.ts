@@ -1,4 +1,4 @@
-import type { Predicate, ReadCriterion, TextExpression, V2Step } from '../../pipeline/types';
+import type { Predicate, ReadCriterion, TextExpression, Step } from '../../pipeline/types';
 
 export type SerializedBlock = Record<string, unknown>;
 
@@ -8,7 +8,7 @@ export interface RestoreContext {
   criteriaBlock(criterion: ReadCriterion): SerializedBlock;
 }
 
-export type StepType = V2Step['type'];
-export type StepRestorer<T extends StepType> = (step: Extract<V2Step, { type: T }>, block: SerializedBlock, ctx: RestoreContext) => void;
+export type StepType = Step['type'];
+export type StepRestorer<T extends StepType> = (step: Extract<Step, { type: T }>, block: SerializedBlock, ctx: RestoreContext) => void;
 
 export type BlockDefinition = Record<string, unknown>;

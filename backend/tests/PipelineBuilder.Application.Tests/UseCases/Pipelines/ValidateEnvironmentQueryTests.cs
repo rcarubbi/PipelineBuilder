@@ -48,8 +48,8 @@ public sealed class ValidateEnvironmentQueryTests
         "preflight",
         new DefinitionRecord(1,
         [
-            new CsvRecord("input", "${INPUT}", [new ColumnRecord("id", ColumnTypeRecord.Int64)]),
-            new ParquetRecord("output", "${OUTPUT}")
+            TestSteps.CsvIn("input", "${INPUT}", [new ColumnRecord("id", ColumnTypeRecord.Int64)]),
+            TestSteps.ParquetOut("output", "${OUTPUT}")
         ]),
         JsonSerializer.SerializeToElement(new { }),
         new() { ["test"] = values });

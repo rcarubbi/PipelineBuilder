@@ -51,7 +51,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
     providerInput, providerOutput, fileFormat, delimiter, headerOption, role };
   return <section aria-label="Block properties">
     <h2>{title} properties</h2>
-    {['provider_csv', 'provider_parquet', 'provider_excel', 'pipeline_csv', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) &&
+    {['provider_csv', 'provider_parquet', 'provider_excel'].includes(block.type) &&
       <p>Connect a text expression to set the server file path.</p>}
     {fileFormat && (providerInput || !block.type.startsWith('provider_')) && <>
       <label>Uploaded input<Select aria-label="Uploaded input file" value={String(configuration.managedInputId ?? '')} onChange={event => selectInput(event.target.value)}>
@@ -65,12 +65,11 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       <p>This uploaded file is an input source. Clear it to choose an output path.</p>
       <button type="button" className="text-action" onClick={() => { clearManagedInput(block); onChange(); }}>Clear uploaded file</button>
     </div>}
-    {['provider_excel', 'pipeline_excelInput', 'pipeline_excelOutput'].includes(block.type) && <>
+    {block.type === 'provider_excel' && <>
       <label>Sheet name<Input value={block.getFieldValue('SHEET')} onChange={e => field('SHEET', e.target.value)} /></label>
       {headerOption()}
     </>}
-    {(['provider_parquet', 'provider_excel'].includes(block.type) && providerInput ||
-      ['pipeline_parquetInput', 'pipeline_excelInput'].includes(block.type)) && <>
+    {(['provider_parquet', 'provider_excel'].includes(block.type) && providerInput) && <>
       <IconButton icon="search" label="Discover schema" onClick={onDiscover} />
       <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
     </>}

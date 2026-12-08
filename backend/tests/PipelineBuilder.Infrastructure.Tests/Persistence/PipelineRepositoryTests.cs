@@ -39,7 +39,7 @@ public sealed partial class PipelineRepositoryTests
     public async Task Save_When_RevisionIsStale_Then_PreservesSavedDocument()
     {
         var id = Guid.NewGuid();
-        var document = new DocumentRecord("Original", new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]), JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
+        var document = new DocumentRecord("Original", new(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]), JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
         await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
         {
             (await _sut.Save(id, 0, document, _ct)).IsError.ShouldBeFalse();
@@ -72,7 +72,7 @@ public sealed partial class PipelineRepositoryTests
 
     private async Task<SavedPipelineRecord> CreatePipeline(string name)
     {
-        var document = new DocumentRecord(name, new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+        var document = new DocumentRecord(name, new(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]),
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() { ["PRIVATE"] = "not exposed in list" }, ["development"] = new() });
         await using var transaction = await new UnitOfWork(_db).Begin(_ct);
         var saved = await _sut.Save(Guid.NewGuid(), 0, document, _ct);
@@ -176,28 +176,5 @@ public sealed partial class PipelineRepositoryTests
             await transaction.Commit(_ct);
         }
         (await queries.PipelineNameExists("Customer Export", _ct)).ShouldBeFalse();
-    }
-
-    [TestMethod]
-    public async Task Initialize_When_UpgradingExistingDatabase_Then_KeepsSavedDataAndIsIdempotent()
-    {
-        var pipeline = await CreatePipeline("Existing pipeline");
-        await _db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Pipelines\" DROP COLUMN \"IsDeleted\"", _ct);
-        await _db.Database.ExecuteSqlRawAsync("""
-            DROP TABLE "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";
-            DROP TABLE "EmailOutbox", "AuditEvents";
-            DROP TABLE "RunSteps";
-            DROP TABLE "FileTriggerObservations";
-            ALTER TABLE "Runs" DROP COLUMN "TriggeredBy";
-            ALTER TABLE "Runs" DROP COLUMN "StopState";
-            ALTER TABLE "Schedules" DROP COLUMN "LastFiredAt";
-            ALTER TABLE "ManagedInputs" DROP COLUMN "RunId";
-            DROP TABLE "RunnerSettings";
-            """, _ct);
-
-        await _db.Initialize(_ct);
-        await _db.Initialize(_ct);
-
-        (await new DesignerQueries(_db).GetPipeline(pipeline.Id, _ct))!.Document.Name.ShouldBe("Existing pipeline");
     }
 }

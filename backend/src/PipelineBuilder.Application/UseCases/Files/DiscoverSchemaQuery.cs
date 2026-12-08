@@ -7,7 +7,7 @@ using PipelineBuilder.Domain.Pipelines;
 namespace PipelineBuilder.Application.UseCases.Files;
 
 public sealed record DiscoverSchemaInput(string Path, string Delimiter, bool HasHeader, string Format = "csv", string? Sheet = null,
-    ApiInputRecord? Api = null, PostgresInputRecord? Postgres = null) : IInput;
+    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null) : IInput;
 public sealed record DiscoverSchemaOutput(ColumnRecord[] Schema, int SampleLimit, string[]? DataPaths = null);
 public sealed class DiscoverSchemaQuery(IPipelineFiles files) : IUseCase<DiscoverSchemaInput, DiscoverSchemaOutput>
 {
@@ -24,10 +24,10 @@ public sealed class DiscoverSchemaQuery(IPipelineFiles files) : IUseCase<Discove
                 case "parquet": schema = await files.DiscoverParquet(input.Path, ct); break;
                 case "excel" when !string.IsNullOrWhiteSpace(input.Sheet): schema = await files.DiscoverExcel(input.Path, input.Sheet, input.HasHeader, ct); break;
                 case "api" when input.Api is not null:
-                    var api = await files.DiscoverApi(input.Api.MapTo() as HttpInputStep ?? throw new PipelineDataException("Invalid API configuration."), ct);
+                    var api = await files.DiscoverApi(input.Api.MapToDomain(), ct);
                     schema = api.Schema; dataPaths = api.DataPaths; break;
                 case "postgres" when input.Postgres is not null:
-                    schema = await files.DiscoverPostgres(input.Postgres.MapTo() as SqlInputStep ?? throw new PipelineDataException("Invalid PostgreSQL configuration."), ct);
+                    schema = await files.DiscoverPostgres(input.Postgres.MapToDomain(), ct);
                     break;
                 default: throw new PipelineDataException("Choose CSV, Parquet, Excel, API, or PostgreSQL and provide any required settings.");
             }
@@ -47,7 +47,7 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
         When(x => x.Format == "postgres", () => RuleFor(x => x.Postgres).NotNull().Must(ValidPostgres));
     }
 
-    private static bool ValidPostgres(PostgresInputRecord? postgres) => postgres is not null &&
+    private static bool ValidPostgres(PostgresDiscoveryRecord? postgres) => postgres is not null &&
         !string.IsNullOrWhiteSpace(postgres.Host) && int.TryParse(postgres.Port, out var port) && port is >= 1 and <= 65535 &&
         !string.IsNullOrWhiteSpace(postgres.Database) && !string.IsNullOrWhiteSpace(postgres.Username) &&
         postgres.SslMode is "Disable" or "Prefer" or "Require" or "VerifyCA" or "VerifyFull" &&

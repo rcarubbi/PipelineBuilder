@@ -64,9 +64,8 @@ internal sealed class EmailOutboxWorker(
                 BodyEncoding = Encoding.UTF8
             };
             message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(item.Body, Encoding.UTF8, MediaTypeNames.Text.Plain));
-            // shortcut: rows queued before templates existed have no HtmlBody; drop this fallback once they have drained.
-            message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(
-                item.HtmlBody ?? AccountEmailLayout.ToHtml(item.Subject, item.Body), Encoding.UTF8, MediaTypeNames.Text.Html));
+            if (item.HtmlBody is not null)
+                message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(item.HtmlBody, Encoding.UTF8, MediaTypeNames.Text.Html));
             using var client = new SmtpClient(settings.SmtpHost, settings.SmtpPort) { EnableSsl = true };
             if (environment.IsDevelopment())
             {

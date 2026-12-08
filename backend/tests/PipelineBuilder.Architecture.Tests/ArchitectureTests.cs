@@ -23,7 +23,7 @@ using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Presentation.Controllers;
 using PipelineBuilder.Presentation;
 using PipelineBuilder.Presentation.Middleware;
-using PipelineBuilder.Presentation.Commands;
+using PipelineBuilder.Cli.Commands;
 using Shouldly;
 
 namespace PipelineBuilder.Architecture.Tests;
@@ -72,17 +72,15 @@ public sealed class ArchitectureTests
     }
 
     [TestMethod]
-    public void MaintenanceCommandLine_WhenParsingMaintenanceFlags_ThenLeavesHostArgumentsForWebApplication()
+    public void AdminCommandLine_WhenParsingCommands_ThenExposesCreateAdminAndResetPassword()
     {
-        var commands = new MaintenanceCommandLine();
-        var parsed = commands.Root.Parse(["--create-admin", "--environment", "Development"]);
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        var commands = new AdminCommandLine(provider.GetRequiredService<IServiceScopeFactory>());
 
-        parsed.Errors.ShouldBeEmpty();
-        parsed.GetValue(commands.CreateAdminOption).ShouldBeTrue();
-        parsed.GetValue(commands.ResetPasswordOption).ShouldBeFalse();
-        parsed.UnmatchedTokens.ShouldBe(["--environment", "Development"]);
+        commands.Root.Parse(["create-admin"]).Errors.ShouldBeEmpty();
+        commands.Root.Parse(["reset-password"]).Errors.ShouldBeEmpty();
+        commands.Root.Parse(["--create-admin"]).Errors.ShouldNotBeEmpty();
     }
-
     [TestMethod]
     public async Task AuthorizationPolicies_WhenCheckingRoleMatrix_ThenGrantOnlyExpectedCapabilities()
     {

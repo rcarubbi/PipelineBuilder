@@ -86,32 +86,6 @@ public sealed record WriteStep(string Id, DataProvider Provider) : PipelineStep(
     public override DataProvider? ConnectedProvider => Provider;
     public override bool IsOutput => true;
 }
-public sealed record CsvStep(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id), IFilePath
-{
-    public override bool IsInput => true;
-}
-public sealed record ParquetInputStep(string Id, string Path, Column[] Schema) : PipelineStep(Id), IFilePath
-{
-    public override bool IsInput => true;
-}
-public sealed record ExcelInputStep(string Id, string Path, Column[] Schema, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id), IFilePath
-{
-    public override bool IsInput => true;
-}
-public sealed record HttpInputStep(string Id, string Url, Column[] Schema, string DataPath = "", string Method = ProviderSettings.HttpGet,
-    string Format = ProviderSettings.HttpFormatAuto, string Authentication = ProviderSettings.AuthenticationNone, string? Username = null, string? Password = null,
-    string? Token = null, string? ApiKeyName = null, string? ApiKey = null, string? OAuthTokenUrl = null,
-    string? ClientId = null, string? ClientSecret = null, string? Scope = null,
-    string? NextPath = null, bool UseLinkHeader = false, string? Body = null, Dictionary<string, string>? Headers = null,
-    string? UseLinkHeaderVariable = null) : PipelineStep(Id)
-{
-    public override bool IsInput => true;
-}
-public sealed record SqlInputStep(string Id, string Host, string Port, string Database, string Username, string Password,
-    string SslMode, string Query, Column[] Schema) : PipelineStep(Id)
-{
-    public override bool IsInput => true;
-}
 public sealed record MapStep(string Id, ColumnMapping[] Mappings) : PipelineStep(Id);
 public sealed record FilterStep(string Id, IRowPredicate Criteria) : PipelineStep(Id);
 public sealed record ValidationRule(string Name, IRowPredicate Criteria);
@@ -127,18 +101,6 @@ public sealed record LookupMapping(string Source, Column Target);
 public enum JoinType { Inner, Left }
 public sealed record JoinKeyPair(string LeftColumn, string RightColumn);
 public sealed record JoinColumnMapping(string Source, Column Target);
-public sealed record ParquetStep(string Id, string Path) : PipelineStep(Id), IFilePath
-{
-    public override bool IsOutput => true;
-}
-public sealed record CsvOutputStep(string Id, string Path, string Delimiter = ",", bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id), IFilePath
-{
-    public override bool IsOutput => true;
-}
-public sealed record ExcelOutputStep(string Id, string Path, string Sheet, bool HasHeader = true, string? HasHeaderVariable = null) : PipelineStep(Id), IFilePath
-{
-    public override bool IsOutput => true;
-}
 public sealed record PipelineDefinition(int FormatVersion, PipelineStep[] Steps);
 public sealed record PipelineIssue(string BlockId, string Message);
 public sealed record StepSchema(string BlockId, Column[] Input, Column[] Output);

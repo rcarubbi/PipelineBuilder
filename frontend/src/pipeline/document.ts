@@ -1,7 +1,6 @@
 import { isProviderType } from './providers';
 import type { Workspace } from 'blockly/core';
 import type { Column, DataProvider, Definition, PipelineDocument, PipelineTrigger, Step } from './types';
-import { upgradeDefinition } from './upgrade';
 
 type WorkspaceTools = Pick<typeof import('../blockly/workspace'),
   'definitionToWorkspace' | 'restoreEnvironmentBlocks' | 'restoreTriggerBlocks' |
@@ -9,14 +8,7 @@ type WorkspaceTools = Pick<typeof import('../blockly/workspace'),
 export type PipelineDraftSnapshot = Pick<PipelineDocument, 'name' | 'workspace' | 'environments'>;
 
 export function restoreDesignerWorkspace(document: PipelineDocument, tools: WorkspaceTools) {
-  const needsUpgrade = document.definition.formatVersion === 1;
-  const workspace = needsUpgrade
-    ? tools.definitionToWorkspace(document.definition, document.workspace)
-    : document.workspace;
-  return {
-    needsUpgrade,
-    workspace: tools.restoreTriggerBlocks(tools.restoreEnvironmentBlocks(workspace, document.environments), document.triggers),
-  };
+  return { workspace: tools.restoreTriggerBlocks(tools.restoreEnvironmentBlocks(document.workspace, document.environments), document.triggers) };
 }
 
 export function readPipelineDraft(name: string, workspace: Workspace, environment: string, tools: WorkspaceTools): PipelineDraftSnapshot {
@@ -38,7 +30,7 @@ function normalizedColumn(value: unknown): Column {
 }
 
 function normalizeDefinition(value: unknown): Definition {
-  if (!isRecord(value) || ![1, 2].includes(Number(value.formatVersion)) || !Array.isArray(value.steps))
+  if (!isRecord(value) || value.formatVersion !== 1 || !Array.isArray(value.steps))
     throw new Error('Definition must use a supported format version and contain steps.');
   const normalizeProvider = (raw: unknown): DataProvider => {
     if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.providerType !== 'string') throw new Error('Definition contains an invalid data provider.');
@@ -73,15 +65,12 @@ function normalizeDefinition(value: unknown): Definition {
   };
   const steps = value.steps.map((raw): Step => {
     if (!isRecord(raw) || typeof raw.id !== 'string') throw new Error('Definition contains an invalid step.');
-    const path = (step: Record<string, unknown>) => typeof step.path === 'string' && step.pathExpression === undefined
-      ? { path: 'expression', pathExpression: { kind: 'literal', id: `${step.id}-path`, value: step.path } }
-      : {};
     if ((raw.type === 'read' || raw.type === 'write') && raw.provider !== undefined) {
       const step: Record<string, unknown> = { ...raw, provider: normalizeProvider(raw.provider) };
       if (raw.type === 'read' && raw.criteria === undefined) step.criteria = { kind: 'endOfInput' };
       return step as Step;
     }
-    if ((raw.type === 'lookup' || raw.type === 'join') && raw.provider !== undefined) {
+    if (raw.type === 'lookup' || raw.type === 'join') {
       const step: Record<string, unknown> = { ...raw, provider: normalizeProvider(raw.provider) };
       if (Array.isArray(raw.columns)) step.columns = raw.columns.map(item => {
         if (!isRecord(item)) throw new Error('Definition contains an invalid output mapping.');
@@ -90,14 +79,6 @@ function normalizeDefinition(value: unknown): Definition {
       if (Array.isArray(raw.keys)) step.keys = raw.keys;
       return step as unknown as Step;
     }
-    if (raw.type === 'csv' && Array.isArray(raw.schema))
-      return { ...raw, ...path(raw), delimiter: raw.delimiter ?? ',', hasHeader: raw.hasHeader ?? true, schema: raw.schema.map(normalizedColumn) } as Step;
-    if ((raw.type === 'parquetInput' || raw.type === 'excelInput') && Array.isArray(raw.schema))
-      return { ...raw, ...path(raw), ...(raw.type === 'excelInput' ? { hasHeader: raw.hasHeader ?? true } : {}), schema: raw.schema.map(normalizedColumn) } as Step;
-    if (raw.type === 'apiInput' && Array.isArray(raw.schema))
-      return { ...raw, schema: raw.schema.map(normalizedColumn) } as Step;
-    if (raw.type === 'postgresInput' && Array.isArray(raw.schema))
-      return { ...raw, schema: raw.schema.map(normalizedColumn) } as Step;
     if (raw.type === 'map' && Array.isArray(raw.mappings))
       return { ...raw, mappings: raw.mappings.map(mapping => {
         if (!isRecord(mapping)) throw new Error('Definition contains an invalid mapping.');
@@ -109,24 +90,10 @@ function normalizeDefinition(value: unknown): Definition {
         if (!isRecord(item)) throw new Error('Definition contains an invalid aggregation.');
         return { ...item, target: normalizedColumn(item.target) };
       }) } as unknown as Step;
-    if (raw.type === 'lookup' && Array.isArray(raw.schema) && Array.isArray(raw.columns))
-      return { ...raw, ...path(raw), schema: raw.schema.map(normalizedColumn), columns: raw.columns.map(item => {
-        if (!isRecord(item)) throw new Error('Definition contains an invalid lookup mapping.');
-        return { ...item, target: normalizedColumn(item.target) };
-      }), delimiter: raw.delimiter ?? ',' } as unknown as Step;
-    if (raw.type === 'join' && Array.isArray(raw.rightSchema) && Array.isArray(raw.columns))
-      return { ...raw, ...path(raw), rightSchema: raw.rightSchema.map(normalizedColumn),
-        columns: raw.columns.map(item => {
-          if (!isRecord(item)) throw new Error('Definition contains an invalid join mapping.');
-          return { ...item, target: normalizedColumn(item.target) };
-        }), delimiter: raw.delimiter ?? ',', hasHeader: raw.hasHeader ?? true } as unknown as Step;
     if (raw.type === 'filter' && isRecord(raw.criteria)) return raw as unknown as Step;
-    if (raw.type === 'parquet') return { ...raw, ...path(raw) } as Step;
-    if (raw.type === 'csvOutput') return { ...raw, ...path(raw), delimiter: raw.delimiter ?? ',', hasHeader: raw.hasHeader ?? true } as Step;
-    if (raw.type === 'excelOutput') return { ...raw, ...path(raw), hasHeader: raw.hasHeader ?? true } as Step;
     throw new Error(`Definition contains an invalid '${String(raw.type)}' step.`);
   });
-  return { formatVersion: Number(value.formatVersion) as 1 | 2, steps, variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [] };
+  return { formatVersion: 1, steps, variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [] };
 }
 
 function normalizeEnvironments(value: unknown): PipelineDocument['environments'] {
@@ -220,14 +187,13 @@ export async function parseImport(text: string, fileName: string): Promise<Pipel
     if (parsed.formatVersion !== 1 || !isRecord(parsed.pipeline)) throw new Error('Unsupported pipeline export format or version.');
     const source = parsed.pipeline;
     if (typeof source.name !== 'string') throw new Error('Pipeline export is missing its name.');
-    const storedDefinition = normalizeDefinition(source.definition);
-    const definition = upgradeDefinition(storedDefinition);
-    const workspace = await reconcileImportedWorkspace(definition, importWorkspaceSource(storedDefinition, source.workspace));
+    const definition = normalizeDefinition(source.definition);
+    const workspace = await reconcileImportedWorkspace(definition, importWorkspaceSource( source.workspace));
     return { name: source.name, definition, workspace, environments: normalizeEnvironments(source.environments), triggers: normalizeTriggers(source.triggers) };
   }
 
   if (parsed.format !== undefined) throw new Error('Unsupported pipeline export format.');
-  const definition = upgradeDefinition(normalizeDefinition(parsed));
+  const definition = normalizeDefinition(parsed);
   return {
     name: fileNameWithoutExtension(fileName), definition,
     workspace: await reconcileImportedWorkspace(definition, { kind: 'rebuild' }),
@@ -238,8 +204,8 @@ export async function parseImport(text: string, fileName: string): Promise<Pipel
   };
 }
 
-function importWorkspaceSource(definition: Definition, workspace: unknown): ImportedWorkspace {
-  if (definition.formatVersion === 1 || workspace === undefined)
+function importWorkspaceSource(workspace: unknown): ImportedWorkspace {
+  if (workspace === undefined)
     return { kind: 'rebuild', workspace: isRecord(workspace) ? workspace : undefined };
   if (!isRecord(workspace)) throw new Error('Pipeline workspace must be a JSON object.');
   return { kind: 'supplied', workspace };

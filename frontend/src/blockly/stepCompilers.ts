@@ -1,15 +1,15 @@
 import type * as Blockly from 'blockly/core';
-import type { Aggregation, DataProvider, Mapping, Predicate, ReadCriterion, V2Step } from '../pipeline/types';
+import type { Aggregation, DataProvider, Mapping, Predicate, ReadCriterion, Step } from '../pipeline/types';
 import { providers, writeSupportMessage } from '../pipeline/providers';
 import { getBlockData, validColumn } from './blockData';
 
-export interface StepCompileContext {
+interface StepCompileContext {
   compileProvider(block: Blockly.Block, action?: 'read' | 'write' | 'reference'): DataProvider;
   compileCriteria(block: Blockly.Block | null, depth: number): ReadCriterion;
   compilePredicate(block: Blockly.Block | null, depth: number): Predicate;
 }
 
-type StepCompiler = (block: Blockly.Block, steps: V2Step[], c: StepCompileContext) => void;
+type StepCompiler = (block: Blockly.Block, steps: Step[], c: StepCompileContext) => void;
 
 export const stepCompilers: Record<string, StepCompiler> = {
   pipeline_read: (block, steps, c) => {

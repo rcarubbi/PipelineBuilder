@@ -84,13 +84,13 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = schema.Select(column => column.MapTo()).ToArray(),
             AcknowledgmentMode = "AfterDownstreamCommit", IdleTimeoutMilliseconds = 100
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), BatchSize: 2),
             new WriteRecord("write", new CsvProviderRecord("output", "messages.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(2);
@@ -114,13 +114,13 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = [new Column("id", ColumnType.Int64)],
             IdleTimeoutMilliseconds = 100
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), BatchSize: 10, MaxBatchIntervalMilliseconds: 100),
             new WriteRecord("write", new CsvProviderRecord("output", "partial.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         var file = Path.Combine(_root, "output", "runs", runId.ToString("N"), "partial_1.csv");
@@ -140,12 +140,12 @@ public sealed class RabbitMqProviderTests
             await Publish(setup.Channel, queue, """{"id":2}""");
         }
         var read = _connection with { Queue = queue, Schema = [new Column("id", ColumnType.Int64)] };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), MaxRecords: 1, BatchSize: 1),
             new WriteRecord("write", new CsvProviderRecord("output", "limited.csv", [], HasHeader: true))
         ]);
 
-        (await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct)).RowsRead.ShouldBe(1);
+        (await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct)).RowsRead.ShouldBe(1);
 
         await using var verify = await Connect();
         (await verify.Channel.QueueDeclarePassiveAsync(queue, _ct)).MessageCount.ShouldBe(1u);
@@ -167,13 +167,13 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = [new Column("id", ColumnType.Int64)],
             IdleTimeoutMilliseconds = 60_000
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), new RowReadCriteriaRecord(new ComparisonRecord("id", "greaterOrEqual", "2")), BatchSize: 10),
             new WriteRecord("write", new CsvProviderRecord("output", "predicate.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(1);
@@ -202,12 +202,12 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = schema.Select(column => column.MapTo()).ToArray(),
             InvalidMessageBehavior = "WarnAndSkip", IdleTimeoutMilliseconds = 100
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), BatchSize: 2),
             new WriteRecord("write", new CsvProviderRecord("output", "valid.csv", [], HasHeader: true))
         ]);
 
-        var result = await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsRejected.ShouldBe(1);
@@ -226,13 +226,13 @@ public sealed class RabbitMqProviderTests
             await Publish(setup.Channel, queue, """{"other":1}""");
         }
         var read = _connection with { Queue = queue, Schema = [new Column("id", ColumnType.Int64)] };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), BatchSize: 1),
             new WriteRecord("write", new CsvProviderRecord("output", "never.csv", [], HasHeader: true))
         ]);
 
         await Should.ThrowAsync<PipelineDataException>(() =>
-            _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct));
+            _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct));
 
         await using var verify = await Connect();
         (await verify.Channel.QueueDeclarePassiveAsync(queue, _ct)).MessageCount.ShouldBe(0u);
@@ -263,12 +263,12 @@ public sealed class RabbitMqProviderTests
         {
             Queue = queue, Schema = [new Column("id", ColumnType.Int64)], InvalidMessageBehavior = "WarnAndSkip"
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), BatchSize: 1),
             new WriteRecord("write", new CsvProviderRecord("output", "dead-letter.csv", [], HasHeader: true))
         ]);
 
-        await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct);
+        await _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
 
         await using var verify = await Connect();
         (await verify.Channel.QueueDeclarePassiveAsync(queue, _ct)).MessageCount.ShouldBe(0u);
@@ -293,13 +293,13 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = [new Column("id", ColumnType.Int64)],
             AcknowledgmentMode = "OnReceipt", IdleTimeoutMilliseconds = 100
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read)),
             new WriteRecord("write", new CsvProviderRecord("output", "plain.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(2);
         var output = Path.Combine(_root, "output", "runs", runId.ToString("N"), "plain.csv");
@@ -319,12 +319,12 @@ public sealed class RabbitMqProviderTests
             await setup.Channel.QueueBindAsync(queue, exchange, "items", arguments: null, cancellationToken: _ct);
         }
         var output = _connection with { Exchange = exchange, RoutingKey = "items" };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "source.csv", [new("id", ColumnTypeRecord.Int64)])),
             new WriteRecord("write", MapProvider(output))
         ]);
 
-        var result = await _files.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         await using var verify = await Connect();
@@ -347,7 +347,7 @@ public sealed class RabbitMqProviderTests
             await setup.Channel.QueueBindAsync(queue, exchange, "updates", arguments: null, cancellationToken: _ct);
         }
         var output = _connection with { Id = "rabbit-output", Exchange = exchange, RoutingKey = "updates", PublishUpdateEvents = true };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "update-source.csv", [
                 new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
             ]), BatchSize: 2),
@@ -360,7 +360,7 @@ public sealed class RabbitMqProviderTests
         var issues = PipelineValidation.Analyze(definition.MapTo()).Issues;
         issues.ShouldBeEmpty(string.Join("; ", issues.Select(issue => issue.Message)));
 
-        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _files.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         await using var verify = await Connect();
@@ -396,14 +396,14 @@ public sealed class RabbitMqProviderTests
             IdleTimeoutMilliseconds = 100, AcknowledgmentMode = acknowledgmentMode
         };
         var sink = _connection with { Id = "sink-rabbit", Exchange = exchange, RoutingKey = "unbound-key" };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(source), BatchSize: 1),
             new WriteRecord("write", MapProvider(sink))
         ]);
         ((MessageDataProvider)((ReadStep)definition.MapTo().Steps[0]).Provider).AcknowledgmentMode.ShouldBe(acknowledgmentMode);
 
         var error = await Should.ThrowAsync<PipelineDataException>(() =>
-            _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct));
+            _files.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct));
         error.Message.ShouldContain("RabbitMQ publish failed");
         error.InnerException.ShouldBeAssignableTo<Exception>();
 
@@ -423,7 +423,7 @@ public sealed class RabbitMqProviderTests
             await setup.Channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
                 arguments: null, cancellationToken: _ct);
         var read = _connection with { Queue = queue, Schema = [new Column("id", ColumnType.Int64)] };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), new ManualStopReadCriteriaRecord(), BatchSize: 10),
             new WriteRecord("write", new CsvProviderRecord("output", "stopped-empty.csv", [], HasHeader: true))
         ]);
@@ -446,7 +446,7 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = [new Column("id", ColumnType.Int64)],
             AcknowledgmentMode = "OnReceipt", IdleTimeoutMilliseconds = 60_000
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), new ManualStopReadCriteriaRecord(), BatchSize: 1),
             new WriteRecord("write", new CsvProviderRecord("output", "idle.csv", []))
         ]);
@@ -473,7 +473,7 @@ public sealed class RabbitMqProviderTests
             Queue = queue, Schema = [new Column("id", ColumnType.Int64)],
             AcknowledgmentMode = "OnReceipt", IdleTimeoutMilliseconds = 60_000
         };
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", MapProvider(read), new ManualStopReadCriteriaRecord(), BatchSize: 10),
             new WriteRecord("write", new CsvProviderRecord("output", "interrupted.csv", []))
         ]);

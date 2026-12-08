@@ -24,7 +24,7 @@ public sealed partial class ExecutePipelineJobTests
         await StartApp("Development");
         var scheduleId = Guid.NewGuid();
         var alias = "every-minute-" + scheduleId.ToString("N")[..8];
-        var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]);
+        var definition = new DefinitionRecord(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "existing.parquet")]);
         await using (var scope = _app.Services.CreateAsyncScope())
         {
             var services = scope.ServiceProvider;
@@ -70,7 +70,7 @@ public sealed partial class ExecutePipelineJobTests
     {
         await StartApp("Development");
         var document = new DocumentRecord("File trigger test",
-            new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]),
+            new(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "existing.parquet")]),
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
             [new FileTriggerRecord("added", "watched.csv", "added", ["test"]),
                 new FileTriggerRecord("updated", "watched.csv", "updated", ["test"])]);

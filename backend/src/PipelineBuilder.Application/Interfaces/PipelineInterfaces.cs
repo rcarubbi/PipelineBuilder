@@ -50,12 +50,10 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> Discover(string path, string delimiter, bool hasHeader, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverParquet(string path, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverExcel(string path, string sheet, bool hasHeader, CancellationToken ct);
-    Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpInputStep api, CancellationToken ct);
-    Task<ColumnRecord[]> DiscoverPostgres(SqlInputStep postgres, CancellationToken ct);
+    Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, CancellationToken ct);
     Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,
-        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
-    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, Func<CancellationToken, Task<bool>> isCancelled,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);
 }
 

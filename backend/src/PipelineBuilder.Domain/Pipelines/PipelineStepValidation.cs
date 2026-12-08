@@ -23,20 +23,12 @@ internal static class PipelineStepValidationRouter
         {
             [typeof(ReadStep)] = ReadStepRules.Validate,
             [typeof(WriteStep)] = WriteStepRules.Validate,
-            [typeof(CsvStep)] = InputStepRules.ValidateCsv,
-            [typeof(ParquetInputStep)] = InputStepRules.ValidateParquet,
-            [typeof(ExcelInputStep)] = InputStepRules.ValidateExcel,
-            [typeof(HttpInputStep)] = InputStepRules.ValidateHttp,
-            [typeof(SqlInputStep)] = InputStepRules.ValidateSql,
             [typeof(MapStep)] = TransformStepRules.ValidateMap,
             [typeof(FilterStep)] = TransformStepRules.ValidateFilter,
             [typeof(ValidateRowsStep)] = TransformStepRules.ValidateRows,
             [typeof(GroupAggregateStep)] = TransformStepRules.ValidateAggregate,
             [typeof(LookupStep)] = ReferenceStepRules.ValidateLookup,
-            [typeof(JoinStep)] = ReferenceStepRules.ValidateJoin,
-            [typeof(ParquetStep)] = OutputStepRules.ValidateParquet,
-            [typeof(CsvOutputStep)] = OutputStepRules.ValidateCsv,
-            [typeof(ExcelOutputStep)] = OutputStepRules.ValidateExcel
+            [typeof(JoinStep)] = ReferenceStepRules.ValidateJoin
         };
 
     public static void Validate(PipelineStepValidationContext context)

@@ -3,13 +3,11 @@ import { validateRabbitTrigger, validateRunningAggregation } from '../pipeline/r
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
-import { type Column, type DataProvider, type Definition, type DefinitionV2, type Mapping, type Predicate, type ReadCriterion, type V2Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
+import { type Column, type DataProvider, type Definition, type Mapping, type Predicate, type ReadCriterion, type Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
 import { stepCompilers } from './stepCompilers';
 import { blockDefinitions, createRestoreContext, restoreStepBlock, triggerBlockTypes } from './blocks';
-import { upgradeDefinition } from '../pipeline/upgrade';
 import { getBlockData } from './blockData';
 import { compileDataProvider, serializeProvider } from './providerAuthoring';
-export { upgradeDefinition } from '../pipeline/upgrade';
 export { getBlockData } from './blockData';
 
 // Blockly's locale types include a synthetic default export; the ESM locale contains named strings.
@@ -108,7 +106,6 @@ export function schemaBefore(block: Blockly.Block): Column[] {
       const provider = cursor.getInputTargetBlock('PROVIDER');
       schema = provider ? getBlockData(provider).schema ?? [] : [];
     }
-    if (['pipeline_csv', 'pipeline_parquetInput', 'pipeline_excelInput', 'pipeline_apiInput', 'pipeline_postgresInput'].includes(cursor.type)) schema = getBlockData(cursor).schema ?? [];
     if (cursor.type === 'pipeline_map') schema = (getBlockData(cursor).mappings ?? []).map(m => m.target);
     if (cursor.type === 'pipeline_groupAggregate') {
       const data = getBlockData(cursor);
@@ -123,16 +120,16 @@ export function schemaBefore(block: Blockly.Block): Column[] {
   return schema;
 }
 
-export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
+export function compileWorkspace(workspace: Blockly.Workspace): Definition {
   const roots = workspace.getTopBlocks(false);
   const inputTypes = ['pipeline_read'];
   const pipelines = roots.filter(block => inputTypes.includes(block.type));
-  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerBlockTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
+  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerBlockTypes, 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
   for (const root of roots.filter(block => block.type === 'variables_set'))
     for (let block: Blockly.Block | null = root; block; block = block.getNextBlock())
       if (block.type !== 'variables_set') throw new Error('Only variable assignments can be connected together.');
   compileEnvironments(workspace);
-  const steps: V2Step[] = [];
+  const steps: Step[] = [];
   let block: Blockly.Block | null = pipelines[0];
   while (block) {
     const compile = stepCompilers[block.type];
@@ -143,7 +140,7 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
   const variables = compileVariables(workspace);
   if (steps.length > 100 || steps.at(-1)?.type !== 'write') throw new Error('Finish the chain with an output (maximum 100 steps).');
   validateRunningAggregation(steps);
-  return { formatVersion: 2, steps, variables };
+  return { formatVersion: 1, steps, variables };
 }
 
 export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[] {
@@ -192,11 +189,9 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
   return triggers;
 }
 
-export function compileVariables(workspace: Blockly.Workspace): NonNullable<Definition['variables']> {
-  const roots = workspace.getTopBlocks(false);
+function compileVariables(workspace: Blockly.Workspace): NonNullable<Definition['variables']> {
   const assignments = workspace.getAllBlocks(false).filter(block => block.type === 'variables_set');
   const variables = [
-    ...roots.filter(block => block.type === 'define_variable').map(block => ({ name: block.getFieldValue('NAME') as string, value: compileText(block.getInputTargetBlock('VALUE')) })),
     ...assignments.map(block => ({ name: variableName(block), value: compileText(block.getInputTargetBlock('VALUE')) })),
   ];
   if (variables.some(variable => !variable.name.trim()) || new Set(variables.map(variable => variable.name)).size !== variables.length)
@@ -259,7 +254,6 @@ export function compileText(block: Blockly.Block | null, depth = 0): TextExpress
     case 'value_concat': return { kind: 'concat', id, left: compileText(block.getInputTargetBlock('LEFT'), depth + 1), right: compileText(block.getInputTargetBlock('RIGHT'), depth + 1) };
     case 'value_utc': return { kind: 'utc', id, format: block.getFieldValue('FORMAT'), ...(block.getInputTargetBlock('FORMAT_EXPRESSION') ? { formatExpression: compileText(block.getInputTargetBlock('FORMAT_EXPRESSION'), depth + 1) } : {}) };
     case 'value_current_environment': return { kind: 'environment', id, name: 'CURRENT_ENVIRONMENT' };
-    case 'value_variable': return { kind: 'variable', id, name: block.getFieldValue('NAME') };
     case 'variables_get': return { kind: 'variable', id, name: variableName(block) };
     case 'value_environment': return { kind: 'environment', id, name: block.getFieldValue('NAME') };
     default: throw new Error('Unsupported text value.');
@@ -285,12 +279,12 @@ export function compileEnvironments(workspace: Blockly.Workspace): Record<string
   return result;
 }
 
-/** Migrates environment values from older pipeline documents into editable Blockly declaration blocks. */
+/** Restores environment values into editable Blockly declaration blocks. */
 export function restoreEnvironmentBlocks(
   workspaceState: Record<string, unknown>,
   environments: Record<string, Record<string, string>>,
 ): Record<string, unknown> {
-  const restored = sanitizeWorkspaceState(workspaceState);
+  const restored = structuredClone(workspaceState);
   const serializedBlocks = (restored.blocks ??= { languageVersion: 0, blocks: [] }) as { languageVersion?: number; blocks?: Record<string, unknown>[] };
   serializedBlocks.languageVersion ??= 0;
   serializedBlocks.blocks ??= [];
@@ -314,61 +308,13 @@ export function restoreEnvironmentBlocks(
   return restored;
 }
 
-const knownBlockTypes = new Set<string>([
-  'trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop',
-  'pipeline_read', 'pipeline_write', ...providerBlockTypes,
-  'pipeline_csv', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate',
-  'pipeline_lookup', 'pipeline_join', 'pipeline_parquet', 'pipeline_parquetInput', 'pipeline_excelInput',
-  'pipeline_csvOutput', 'pipeline_excelOutput', 'pipeline_apiInput', 'pipeline_postgresInput',
-  'predicate_compare', 'predicate_null', 'predicate_logic', 'predicate_not', 'criteria_end_of_input', 'criteria_manual_stop',
-  'value_literal', 'value_concat', 'value_utc', 'value_environment', 'value_current_environment',
-  'variables_get', 'variables_set', 'define_environment',
-]);
-
 export function compileProvider(block: Blockly.Block, action: 'read' | 'write' | 'reference' = 'read'): DataProvider {
   return compileDataProvider(block, action, { compileText, schemaBefore });
 }
 
-function removeUnknownBlocks(blocks: unknown[]): unknown[] {
-  return blocks.flatMap(raw => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-    const block = raw as Record<string, unknown>;
-    if (typeof block.type !== 'string' || !knownBlockTypes.has(block.type)) return [];
-    const inputs = block.inputs && typeof block.inputs === 'object' && !Array.isArray(block.inputs)
-      ? Object.fromEntries(Object.entries(block.inputs as Record<string, unknown>).flatMap(([name, rawInput]) => {
-        if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) return [];
-        const input = { ...(rawInput as Record<string, unknown>) };
-        for (const key of ['block', 'shadow']) {
-          const child = input[key];
-          if (child && typeof child === 'object' && !Array.isArray(child)) {
-            const sanitized = removeUnknownBlocks([child]);
-            if (sanitized.length) input[key] = sanitized[0];
-            else delete input[key];
-          }
-        }
-        return [[name, input]];
-      }))
-      : block.inputs;
-    const next = block.next && typeof block.next === 'object' && !Array.isArray(block.next)
-      ? removeUnknownBlocks([(block.next as Record<string, unknown>).block]).map(child => ({ block: child }))[0]
-      : undefined;
-    return [{ ...block, ...(inputs === undefined ? {} : { inputs }), ...(next ? { next } : { next: undefined }) }];
-  });
-}
-
-/** Removes blocks from older/newer workspace formats that this editor cannot instantiate. */
-export function sanitizeWorkspaceState(workspaceState: Record<string, unknown>): Record<string, unknown> {
-  const restored = structuredClone(workspaceState);
-  const serialized = restored.blocks;
-  if (!serialized || typeof serialized !== 'object' || Array.isArray(serialized)) return restored;
-  const state = serialized as Record<string, unknown>;
-  if (Array.isArray(state.blocks)) state.blocks = removeUnknownBlocks(state.blocks);
-  return restored;
-}
-
 /** Restores persisted trigger definitions into editable Blockly blocks. */
 export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, triggers?: PipelineTrigger[]): Record<string, unknown> {
-  const restored = sanitizeWorkspaceState(workspaceState);
+  const restored = structuredClone(workspaceState);
   const serialized = (restored.blocks ??= { languageVersion: 0, blocks: [] }) as { languageVersion?: number; blocks?: Record<string, unknown>[] };
   serialized.languageVersion ??= 0;
   serialized.blocks ??= [];
@@ -445,8 +391,7 @@ export function seedWorkspace(workspace: Blockly.Workspace): void {
   }] } }, workspace);
 }
 
-export function definitionToWorkspace(source: Definition, previousWorkspace?: Record<string, unknown>): Record<string, unknown> {
-  const definition = upgradeDefinition(source);
+export function definitionToWorkspace(definition: Definition, previousWorkspace?: Record<string, unknown>): Record<string, unknown> {
   const { ctx, variableIds, variableId } = createRestoreContext(definition);
   const blocks = definition.steps.map((step, index): Record<string, unknown> => {
     const block: Record<string, unknown> = { type: `pipeline_${step.type}`, id: step.id };
@@ -455,8 +400,7 @@ export function definitionToWorkspace(source: Definition, previousWorkspace?: Re
     return block;
   });
   for (let index = blocks.length - 2; index >= 0; index--) blocks[index].next = { block: blocks[index + 1] };
-  const previous = previousWorkspace ? sanitizeWorkspaceState(previousWorkspace) : null;
-  const serializedPrevious = previous?.blocks;
+  const serializedPrevious = previousWorkspace?.blocks;
   const previousBlocks = serializedPrevious && typeof serializedPrevious === 'object' && !Array.isArray(serializedPrevious) &&
     Array.isArray((serializedPrevious as Record<string, unknown>).blocks)
     ? (serializedPrevious as { blocks: Record<string, unknown>[] }).blocks : [];

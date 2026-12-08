@@ -31,8 +31,8 @@ public sealed class ExecuteNextRunCommandTests
         _repository.Reset(); _queries.Reset(); _files.Reset(); _catalog.Reset(); _unitOfWork.Reset(); _transaction.Reset();
         _failureAlerts.Reset(); _stopSubscriptions.Reset();
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
-            new CsvOutputRecord("output", "output.csv")
+            TestSteps.CsvIn("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvOut("output", "output.csv")
         ]);
         _run = new ClaimedRunRecord(Guid.NewGuid(), Guid.NewGuid(), 2,
             new RunSnapshotRecord(definition, "test", new(), "1"));
@@ -149,7 +149,7 @@ public sealed class ExecuteNextRunCommandTests
     {
         var targetId = Guid.NewGuid();
         var target = new SavedPipelineRecord(targetId, 1, new DocumentRecord("Downstream",
-            new(1, [new CsvRecord("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]), new CsvOutputRecord("output", "output.csv")]),
+            new(1, [TestSteps.CsvIn("input", "input.csv", [new("id", ColumnTypeRecord.Int64)]), TestSteps.CsvOut("output", "output.csv")]),
             System.Text.Json.JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
             [new PipelineCompletionTriggerRecord("completion", _run.PipelineId.ToString(),
                 sourceEnvironment, result, ["test"])]));

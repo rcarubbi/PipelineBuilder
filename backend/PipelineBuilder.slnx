@@ -4,6 +4,7 @@
     <Project Path="src/PipelineBuilder.Application/PipelineBuilder.Application.csproj" />
     <Project Path="src/PipelineBuilder.Infrastructure/PipelineBuilder.Infrastructure.csproj" />
     <Project Path="src/PipelineBuilder.Presentation/PipelineBuilder.Presentation.csproj" />
+    <Project Path="src/PipelineBuilder.Cli/PipelineBuilder.Cli.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PipelineBuilder.Domain.Tests/PipelineBuilder.Domain.Tests.csproj" />

@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <Using Include="PipelineBuilder.TestSupport" />
+    <Compile Include="../PipelineBuilder.Application.Tests/Support/TestSteps.cs" Link="Support/TestSteps.cs" />
     <ProjectReference Include="../../src/PipelineBuilder.Infrastructure/PipelineBuilder.Infrastructure.csproj" />
     <None Include="../../../data/input/inventory.xlsx" Link="Fixtures/inventory.xlsx" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="ExcelReader.NET" />

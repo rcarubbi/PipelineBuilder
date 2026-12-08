@@ -56,8 +56,8 @@ public sealed class PipelineApiClientTests
             var client = services.GetRequiredService<PipelineApiClient>();
             var url = $"http://127.0.0.1:{port}/items";
 
-            (await client.Discover(new HttpInputStep("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
-            (await client.Discover(new HttpInputStep("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
+            (await client.Discover(new HttpDataProvider("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
+            (await client.Discover(new HttpDataProvider("api", url, [], "items"), timeout.Token)).Schema.Single().Name.ShouldBe("id");
             await server;
 
             observed.Count.ShouldBe(3);
@@ -75,7 +75,7 @@ public sealed class PipelineApiClientTests
     {
         using var services = CreateServices();
         var client = services.GetRequiredService<PipelineApiClient>();
-        var api = new HttpInputStep("api", "http://127.0.0.1/items", [], "items",
+        var api = new HttpDataProvider("api", "http://127.0.0.1/items", [], "items",
             Authentication: "bearer", Token: "${secret.API_TOKEN}");
 
         var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
@@ -88,7 +88,7 @@ public sealed class PipelineApiClientTests
     {
         using var services = CreateServices();
         var client = services.GetRequiredService<PipelineApiClient>();
-        var api = new HttpInputStep("api", "http://127.0.0.1/items", [], "items",
+        var api = new HttpDataProvider("api", "http://127.0.0.1/items", [], "items",
             Headers: new() { ["X-Source"] = "pipeline" });
 
         var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
@@ -103,7 +103,7 @@ public sealed class PipelineApiClientTests
         var client = services.GetRequiredService<PipelineApiClient>();
 
         var error = await Should.ThrowAsync<PipelineDataException>(() =>
-            client.Discover(new HttpInputStep("api", "http://api.test/items", [], "items"), CancellationToken.None));
+            client.Discover(new HttpDataProvider("api", "http://api.test/items", [], "items"), CancellationToken.None));
 
         error.Message.ShouldBe("HTTP API destinations must be explicitly allowlisted.");
     }
@@ -113,7 +113,7 @@ public sealed class PipelineApiClientTests
     {
         using var services = CreateServices("127.0.0.1,api.test");
         var client = services.GetRequiredService<PipelineApiClient>();
-        var api = new HttpInputStep("api", "https://api.test/items", [], "items", Authentication: "oauth2",
+        var api = new HttpDataProvider("api", "https://api.test/items", [], "items", Authentication: "oauth2",
             OAuthTokenUrl: "http://127.0.0.1/token", ClientId: "client", ClientSecret: "${secret.API_SECRET}");
 
         var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, CancellationToken.None));
@@ -157,7 +157,7 @@ public sealed class PipelineApiClientTests
 
         using var services = CreateServices();
         var client = services.GetRequiredService<PipelineApiClient>();
-        var api = new HttpInputStep("api", $"http://127.0.0.1:{port}/items", [], "items", Method: "POST", Body: "{}");
+        var api = new HttpDataProvider("api", $"http://127.0.0.1:{port}/items", [], "items", Method: "POST", Body: "{}");
 
         var error = await Should.ThrowAsync<PipelineDataException>(() => client.Discover(api, timeout.Token));
         error.Message.ShouldBe("API returned HTTP 503.");

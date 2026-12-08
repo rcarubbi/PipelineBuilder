@@ -4,7 +4,7 @@ using PipelineBuilder.Application.Interfaces;
 namespace PipelineBuilder.Application.UseCases.Accounts;
 
 public sealed record RequestPasswordResetInput(string Email) : IInput;
-public sealed record RequestPasswordResetOutput(bool Accepted);
+public sealed record RequestPasswordResetOutput;
 
 public sealed class RequestPasswordResetCommand(IAccountGateway accounts)
     : IUseCase<RequestPasswordResetInput, RequestPasswordResetOutput>
@@ -12,6 +12,6 @@ public sealed class RequestPasswordResetCommand(IAccountGateway accounts)
     public async Task<ErrorOr<RequestPasswordResetOutput>> Handle(RequestPasswordResetInput input, CancellationToken ct)
     {
         await accounts.SendPasswordReset(input.Email, ct);
-        return new RequestPasswordResetOutput(true);
+        return new RequestPasswordResetOutput();
     }
 }

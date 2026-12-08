@@ -47,7 +47,7 @@ export function ExecutionLogsPage() {
       .catch(ex => { if (!disposed) setError(ex instanceof Error ? ex.message : 'Could not load execution history.'); })
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
-  }, [page, pageSize, refresh, pipelineId]);
+  }, [page, refresh, pipelineId]);
 
   return <>
       <PageHeader page="Execution logs" />

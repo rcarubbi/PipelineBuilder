@@ -18,8 +18,14 @@ afterEach(() => vi.clearAllMocks());
 it('reloads uploaded inputs when the selected block changes', async () => {
   const workspace = new Blockly.Workspace();
   try {
-    const firstBlock = workspace.newBlock('pipeline_csv');
-    const secondBlock = workspace.newBlock('pipeline_csv');
+    const csvProvider = () => {
+      const read = workspace.newBlock('pipeline_read');
+      const provider = workspace.newBlock('provider_csv');
+      read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+      return provider;
+    };
+    const firstBlock = csvProvider();
+    const secondBlock = csvProvider();
     const props = { inputSchema: [], onChange: vi.fn(), onDiscover: vi.fn() };
     const { rerender } = render(<BlockProperties {...props} block={firstBlock} />);
 

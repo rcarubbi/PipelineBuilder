@@ -22,37 +22,25 @@ internal static class PipelineInputReader
         PipelineApiClient apiClient, ResiliencePipeline postgresResilience, CancellationToken ct,
         Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
-        PipelineStep input = provider switch
-        {
-            CsvDataProvider csv => new CsvStep(provider.Id, csv.Path, csv.Schema, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-            ExcelDataProvider excel => new ExcelInputStep(provider.Id, excel.Path, excel.Schema ?? [], excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-            ParquetDataProvider parquet => new ParquetInputStep(provider.Id, parquet.Path, parquet.Schema ?? []),
-            HttpDataProvider api => new HttpInputStep(provider.Id, api.Url, api.Schema, api.DataPath, api.Method, api.Format,
-                api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey, api.OAuthTokenUrl,
-                api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable),
-            SqlDataProvider postgres => new SqlInputStep(provider.Id, postgres.Host, postgres.Port, postgres.Database,
-                postgres.Username, postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema),
-            _ => throw new PipelineDataException("Unsupported read provider.", provider.Id)
-        };
-        return Read(input, path, apiClient, postgresResilience, ct, stopRequested);
+        return Read(provider, path, apiClient, postgresResilience, stopRequested, ct);
     }
 
-    public static async IAsyncEnumerable<Dictionary<string, object?>> Read(PipelineStep input, string? path, PipelineApiClient apiClient,
-        ResiliencePipeline postgresResilience, [EnumeratorCancellation] CancellationToken ct,
-        Func<CancellationToken, Task<bool>>? stopRequested = null)
+    private static async IAsyncEnumerable<Dictionary<string, object?>> Read(DataProvider input, string? path, PipelineApiClient apiClient,
+        ResiliencePipeline postgresResilience, Func<CancellationToken, Task<bool>>? stopRequested, [EnumeratorCancellation] CancellationToken ct)
     {
-        if (input is HttpInputStep api)
+        if (input is HttpDataProvider api)
         {
             await foreach (var row in apiClient.Read(api, ct, stopRequested)) yield return row;
             yield break;
         }
-        if (input is SqlInputStep postgres)
+        if (input is SqlDataProvider postgres)
         {
             await foreach (var row in PostgresInputReader.Read(postgres, postgresResilience, ct, stopRequested)) yield return row;
             yield break;
         }
+        if (input is not (CsvDataProvider or ExcelDataProvider or ParquetDataProvider)) throw new PipelineDataException("Unsupported read provider.", input.Id);
         if (path is null) throw new PipelineDataException("File input requires a resolved path.", input.Id);
-        if (input is CsvStep csvInput)
+        if (input is CsvDataProvider csvInput)
         {
             using var reader = new StreamReader(path, new UTF8Encoding(false, true));
             using var csv = new CsvReader(reader, new CsvConfiguration(CultureInfo.InvariantCulture)
@@ -82,17 +70,17 @@ internal static class PipelineInputReader
                 yield return row;
             }
         }
-        else if (input is ExcelInputStep excel)
+        else if (input is ExcelDataProvider excel)
         {
             await using var workbook = await Excel.OpenAsync(path, ct: ct);
             if (!workbook.TryGetSheet(excel.Sheet, out var sheet)) throw new PipelineDataException("Excel sheet not found.", input.Id);
             using var reader = new SheetDataReader(sheet, new SheetDataReaderOptions { HeaderRow = excel.HasHeader ? 1 : 0 });
-            var indexes = Enumerable.Range(0, excel.Schema.Length).ToArray();
+            var indexes = Enumerable.Range(0, (excel.Schema ?? []).Length).ToArray();
             if (excel.HasHeader)
             {
                 var names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
-                ValidateNames(names, excel.Schema, input.Id);
-                indexes = excel.Schema.Select(column => Array.IndexOf(names, column.Name)).ToArray();
+                ValidateNames(names, (excel.Schema ?? []), input.Id);
+                indexes = (excel.Schema ?? []).Select(column => Array.IndexOf(names, column.Name)).ToArray();
             }
             long rowNumber = 0;
             while (reader.Read())
@@ -101,9 +89,9 @@ internal static class PipelineInputReader
                 if (await StopRequested(stopRequested, ct)) yield break;
                 rowNumber++;
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);
-                for (var i = 0; i < excel.Schema.Length; i++)
+                for (var i = 0; i < (excel.Schema ?? []).Length; i++)
                 {
-                    var column = excel.Schema[i];
+                    var column = (excel.Schema ?? [])[i];
                     var value = indexes[i] < reader.FieldCount ? reader.GetValue(indexes[i]) : null;
                     string? text = value is null or DBNull ? null : ValueConversion.Format(value);
                     if (value is DateTime date)
@@ -116,17 +104,17 @@ internal static class PipelineInputReader
                 yield return row;
             }
         }
-        else if (input is ParquetInputStep parquetInput)
+        else if (input is ParquetDataProvider parquetInput)
         {
             await using var reader = await ParquetReader.CreateAsync(path, cancellationToken: ct);
             var fields = reader.Schema.DataFields;
-            ValidateNames(fields.Select(field => field.Name).ToArray(), parquetInput.Schema, input.Id);
+            ValidateNames(fields.Select(field => field.Name).ToArray(), (parquetInput.Schema ?? []), input.Id);
             for (var groupIndex = 0; groupIndex < reader.RowGroupCount; groupIndex++)
             {
                 using var group = reader.OpenRowGroupReader(groupIndex);
                 var count = checked((int)group.RowCount);
                 var columns = new Dictionary<string, object?[]>(StringComparer.Ordinal);
-                foreach (var column in parquetInput.Schema)
+                foreach (var column in (parquetInput.Schema ?? []))
                 {
                     var field = fields.Single(f => f.Name == column.Name);
                     columns[column.Name] = await ReadColumn(group, field, column, count, ct);
@@ -136,7 +124,7 @@ internal static class PipelineInputReader
                     ct.ThrowIfCancellationRequested();
                     if (await StopRequested(stopRequested, ct)) yield break;
                     var row = new Dictionary<string, object?>(StringComparer.Ordinal);
-                    foreach (var column in parquetInput.Schema)
+                    foreach (var column in (parquetInput.Schema ?? []))
                     {
                         var value = columns[column.Name][i];
                         var text = ValueConversion.Format(value);

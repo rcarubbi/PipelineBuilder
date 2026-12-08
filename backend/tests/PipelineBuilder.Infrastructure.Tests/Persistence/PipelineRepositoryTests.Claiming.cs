@@ -13,7 +13,7 @@ public sealed partial class PipelineRepositoryTests
     public async Task ClaimNext_When_RunWasQueued_Then_RestoresImmutableSnapshotAndClaimsOnlyOnce()
     {
         var id = Guid.NewGuid();
-        var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]);
+        var definition = new DefinitionRecord(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]);
         var document = new DocumentRecord("Example", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
         var stopTrigger = new RabbitMqStopTriggerRecord("stop", new RabbitMqProviderRecord("control", "broker", "5672",
             "pipeline", "${secret.PASSWORD}", "/", "", "control", "stop", []), ["test"]);
@@ -28,7 +28,7 @@ public sealed partial class PipelineRepositoryTests
         var claimed = await _sut.ClaimNext(_ct);
 
         claimed.ShouldNotBeNull();
-        ((CsvRecord)claimed.Snapshot.Definition.Steps[0]).Path.ShouldBe("in.csv");
+        claimed.Snapshot.Definition.Steps[0].Provider<CsvProviderRecord>().Path.ShouldBe("in.csv");
         claimed.Snapshot.StopTriggers!.Single().Id.ShouldBe("stop");
         (await _sut.ClaimNext(_ct)).ShouldBeNull();
         (await new DesignerQueries(_db).GetRun(claimed.Id, _ct))!.Status.ShouldBe("Running");

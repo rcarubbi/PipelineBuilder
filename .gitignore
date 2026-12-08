@@ -12,3 +12,5 @@ data/input/managed/
 *.user
 *.log
 frontend/public/blockly/
+
+.opencode-daemon-account.local.txt

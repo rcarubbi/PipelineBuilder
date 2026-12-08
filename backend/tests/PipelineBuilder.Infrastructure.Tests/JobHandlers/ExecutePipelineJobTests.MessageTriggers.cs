@@ -51,7 +51,7 @@ public sealed partial class ExecutePipelineJobTests
                 ["RMQ_HOST"] = host, ["RMQ_PORT"] = port, ["RMQ_USER"] = user,
                 ["RMQ_VHOST"] = vhost, ["RMQ_QUEUE"] = queue, ["RMQ_EXCHANGE"] = exchange, ["RMQ_KEY"] = routingKey
             };
-            var definition = new DefinitionRecord(2, [
+            var definition = new DefinitionRecord(1, [
                 new ReadRecord("read", new RabbitMqProviderRecord("rabbit-read", "${env.RMQ_HOST}", "${env.RMQ_PORT}",
                     "${env.RMQ_USER}", $"${{secret.{secretName}}}", "${env.RMQ_VHOST}", "${env.RMQ_QUEUE}", "", "",
                     [new("id", ColumnTypeRecord.Int64)], IdleTimeoutMilliseconds: 500), Criteria: new ManualStopReadCriteriaRecord(), BatchSize: 10),
@@ -129,7 +129,7 @@ public sealed partial class ExecutePipelineJobTests
                 ["RMQ_HOST"] = host, ["RMQ_PORT"] = uri.Port.ToString(), ["RMQ_USER"] = user,
                 ["RMQ_VHOST"] = vhost, ["RMQ_CONTROL_QUEUE"] = controlQueue
             };
-            var definition = new DefinitionRecord(2, [
+            var definition = new DefinitionRecord(1, [
                 new ReadRecord("read", new CsvProviderRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)])),
                 new WriteRecord("write", new ParquetProviderRecord("out", "existing.parquet"))
             ]);

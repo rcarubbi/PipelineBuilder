@@ -3,14 +3,16 @@ using Microsoft.Extensions.DependencyInjection;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Accounts;
 
-namespace PipelineBuilder.Presentation.Commands;
+namespace PipelineBuilder.Cli.Commands;
 
 internal static class CreateAdminCommand
 {
-    public static Option<bool> CreateOption() => new("--create-admin")
+    public static Command Create(IServiceScopeFactory scopes)
     {
-        Description = "Create the first administrator account."
-    };
+        var command = new Command("create-admin", "Create the first administrator account.");
+        command.SetAction((_, ct) => ExecuteAsync(scopes, ct));
+        return command;
+    }
 
     public static async Task<int> ExecuteAsync(IServiceScopeFactory scopes, CancellationToken ct)
     {

@@ -3,14 +3,14 @@ namespace PipelineBuilder.Domain.Pipelines;
 public interface IFilePath { string Path { get; } }
 public interface IProviderSchema { Column[]? Schema { get; } }
 
-public sealed record ReferenceSource(DataProvider Provider, bool IsInline = false)
+public sealed record ReferenceSource(DataProvider Provider)
 {
     public Column[] Schema => (Provider as IProviderSchema)?.Schema ?? [];
 }
 
 public abstract record ReferenceStep(string Id, ReferenceSource Reference) : PipelineStep(Id)
 {
-    public override DataProvider? ConnectedProvider => Reference.IsInline ? null : Reference.Provider;
+    public override DataProvider? ConnectedProvider => Reference.Provider;
     public abstract LookupMissingAction MissingMatch { get; }
 }
 

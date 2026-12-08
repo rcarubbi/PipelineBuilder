@@ -20,12 +20,6 @@ internal static class DefinitionStepRules
             report("Write needs a supported destination provider and valid settings.");
     }
 
-    public static void ValidateCsv(CsvRecord csv, Action<string> report)
-    {
-        if (csv.Path is null || csv.Delimiter is null || !DataProviderRecordRules.ValidColumns(csv.Schema))
-            report("CSV path, delimiter and a valid schema are required.");
-    }
-
     public static void ValidateMap(MapRecord map, Action<string> report)
     {
         if (map.Mappings is null || map.Mappings.Any(mapping => mapping is null || mapping.Source is null || mapping.Target is null) ||
@@ -64,15 +58,8 @@ internal static class DefinitionStepRules
 
     public static void ValidateLookup(LookupRecord lookup, Action<string> report)
     {
-        if (lookup.Provider is not null
-                ? !ValidReference(lookup.Provider)
-                : string.IsNullOrWhiteSpace(lookup.Path) || !DataProviderRecordRules.ValidColumns(lookup.Schema) ||
-                  string.IsNullOrWhiteSpace(lookup.Key) || string.IsNullOrWhiteSpace(lookup.LookupKey) ||
-                  lookup.Columns is not { Length: > 0 } || lookup.Columns.Any(mapping =>
-                      mapping is null || mapping.Source is null || mapping.Target is null || !mapping.Target.Nullable) ||
-                  lookup.Delimiter is null || !DataProviderRecordRules.ValidDelimiter(lookup.Delimiter) ||
-                  lookup.OnMissing is not (PipelineValues.LookupFail or PipelineValues.LookupKeep or PipelineValues.LookupSkip))
-            report("Configure a supported reference provider, matching keys, nullable output columns, and Fail, Keep or Skip behavior.");
+        if (!ValidReference(lookup.Provider))
+            report("Configure a supported reference provider.");
         if (string.IsNullOrWhiteSpace(lookup.Key) || string.IsNullOrWhiteSpace(lookup.LookupKey) ||
             lookup.Columns is not { Length: > 0 } || lookup.Columns.Any(mapping =>
                 mapping is null || mapping.Source is null || mapping.Target is null || !mapping.Target.Nullable) ||
@@ -82,17 +69,8 @@ internal static class DefinitionStepRules
 
     public static void ValidateJoin(JoinRecord join, Action<string> report)
     {
-        if (join.Provider is not null
-                ? !ValidReference(join.Provider)
-                : string.IsNullOrWhiteSpace(join.Path) || join.Format is not (ProviderSettings.CsvFormat or ProviderSettings.ParquetFormat) ||
-                  !DataProviderRecordRules.ValidColumns(join.RightSchema) || join.Keys is not { Length: >= 1 } ||
-                  join.Keys.Any(key => key is null || string.IsNullOrWhiteSpace(key.LeftColumn) || string.IsNullOrWhiteSpace(key.RightColumn)) ||
-                  join.Columns is not { Length: > 0 } || join.Columns.Any(column =>
-                      column is null || string.IsNullOrWhiteSpace(column.Source) || column.Target is null) ||
-                  join.JoinType is not (PipelineValues.JoinInner or PipelineValues.JoinLeft) ||
-                  join.Format == ProviderSettings.CsvFormat &&
-                  (join.Delimiter is null || !DataProviderRecordRules.ValidDelimiter(join.Delimiter)))
-            report("Configure a supported reference provider, key pairs, output columns and an Inner or Left join.");
+        if (!ValidReference(join.Provider))
+            report("Configure a supported reference provider.");
         if (join.Keys is not { Length: >= 1 } || join.Keys.Any(key =>
                 key is null || string.IsNullOrWhiteSpace(key.LeftColumn) || string.IsNullOrWhiteSpace(key.RightColumn)) ||
             join.Columns is not { Length: > 0 } || join.Columns.Any(column =>
@@ -101,64 +79,6 @@ internal static class DefinitionStepRules
             report("Configure Join keys, output columns, and a supported join type.");
     }
 
-    private static bool ValidReference(DataProviderRecord provider) =>
+    private static bool ValidReference(DataProviderRecord? provider) => provider is not null &&
         DataProviderRecordRules.ValidReferenceProvider(provider) && DataProviderRecordRules.ValidSchema(provider);
-
-    public static void ValidateParquet(ParquetRecord parquet, Action<string> report)
-    {
-        if (parquet.Path is null) report("Output path is required.");
-    }
-
-    public static void ValidateCsvOutput(CsvOutputRecord csv, Action<string> report)
-    {
-        if (csv.Path is null || csv.Delimiter is null) report("CSV output path and delimiter are required.");
-    }
-
-    public static void ValidateParquetInput(ParquetInputRecord parquet, Action<string> report)
-    {
-        if (parquet.Path is null || !DataProviderRecordRules.ValidColumns(parquet.Schema))
-            report("Parquet input path and a valid schema are required.");
-    }
-
-    public static void ValidateExcelInput(ExcelInputRecord excel, Action<string> report)
-    {
-        if (excel.Path is null || excel.Sheet is null || !DataProviderRecordRules.ValidColumns(excel.Schema))
-            report("Excel input path, sheet and a valid schema are required.");
-    }
-
-    public static void ValidateHttpInput(ApiInputRecord http, Action<string> report)
-    {
-        if (http.Url is null || !DataProviderRecordRules.ValidColumns(http.Schema))
-        {
-            report("HTTP input URL and a valid schema are required.");
-            return;
-        }
-        if (!DataProviderRecordRules.HasVariable(http.Url) &&
-            (!Uri.TryCreate(http.Url, UriKind.Absolute, out var uri) || uri.Scheme is not (ProviderSettings.HttpScheme or ProviderSettings.HttpsScheme)))
-            report("HTTP input URL must be an absolute HTTP or HTTPS URL.");
-        if (http.Url.Length > 4096 || (http.DataPath?.Length ?? 0) > 512 || (http.NextPath?.Length ?? 0) > 512 ||
-            (http.Body?.Length ?? 0) > 1_048_576 || http.Headers?.Count > 50)
-            report("HTTP input paths, body or headers exceed their limits.");
-    }
-
-    public static void ValidateSqlInput(PostgresInputRecord sql, Action<string> report)
-    {
-        if (sql.Host is null || sql.Port is null || sql.Database is null || sql.Username is null ||
-            sql.Password is null || sql.SslMode is null || sql.Query is null || !DataProviderRecordRules.ValidColumns(sql.Schema))
-        {
-            report("SQL connection properties, query and a valid schema are required.");
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(sql.Host) || string.IsNullOrWhiteSpace(sql.Database) ||
-            string.IsNullOrWhiteSpace(sql.Username) || string.IsNullOrWhiteSpace(sql.Query) || sql.Query.Length > 65536 ||
-            !DataProviderRecordRules.HasVariable(sql.Port) && !DataProviderRecordRules.ValidPort(sql.Port) ||
-            !DataProviderRecordRules.HasVariable(sql.SslMode) && !DataProviderRecordRules.ValidSslMode(sql.SslMode) ||
-            !string.IsNullOrEmpty(sql.Password) && !DataProviderRecordRules.IsSecretReference(sql.Password))
-            report("SQL connection values, query length, SSL mode, port and secret password are invalid.");
-    }
-
-    public static void ValidateExcelOutput(ExcelOutputRecord excel, Action<string> report)
-    {
-        if (excel.Path is null || excel.Sheet is null) report("Excel output path and sheet are required.");
-    }
 }

@@ -1,39 +1,14 @@
-using System.CommandLine;
 using Microsoft.Extensions.Options;
 using PipelineBuilder.Application;
 using PipelineBuilder.Infrastructure;
 using PipelineBuilder.Presentation;
-using PipelineBuilder.Presentation.Commands;
 using PipelineBuilder.Presentation.Middleware;
 using Serilog;
 using TickerQ.DependencyInjection;
 using TickerQ.Utilities.Enums;
 
-var commandLine = new MaintenanceCommandLine();
-IServiceScopeFactory? scopes = null;
-commandLine.Root.SetAction(async (parseResult, ct) =>
-{
-    var createAdmin = parseResult.GetValue(commandLine.CreateAdminOption);
-    var resetPassword = parseResult.GetValue(commandLine.ResetPasswordOption);
-    if (createAdmin && resetPassword)
-    {
-        await Console.Error.WriteLineAsync("Choose either --create-admin or --reset-password.");
-        return 2;
-    }
-    if (createAdmin) return await CreateAdminCommand.ExecuteAsync(scopes!, ct);
-    if (resetPassword) return await ResetPasswordCommand.ExecuteAsync(scopes!, ct);
-    return 0;
-});
-
-var parsedArgs = commandLine.Root.Parse(args);
-var isMaintenanceCommand = parsedArgs.GetValue(commandLine.CreateAdminOption) || parsedArgs.GetValue(commandLine.ResetPasswordOption);
-var builder = CreateWebApplicationBuilder(isMaintenanceCommand ? parsedArgs.UnmatchedTokens.ToArray() : args);
+var builder = CreateWebApplicationBuilder(args);
 var app = builder.Build();
-if (isMaintenanceCommand)
-{
-    scopes = app.Services.GetRequiredService<IServiceScopeFactory>();
-    return await parsedArgs.InvokeAsync();
-}
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

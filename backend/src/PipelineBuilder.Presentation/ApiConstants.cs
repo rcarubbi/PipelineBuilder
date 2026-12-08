@@ -28,5 +28,4 @@ public static class AuthenticationSchemes
     public const string SwaggerBasic = "SwaggerBasic";
     public const string Basic = "Basic";
     public const string Bearer = "Bearer";
-    public const string RoleClaim = "role";
 }

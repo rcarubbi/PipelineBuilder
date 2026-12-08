@@ -81,12 +81,6 @@ public static class RunSnapshotFactory
                         MaxBatchIntervalMilliseconds = read.MaxBatchIntervalMilliseconds
                     },
                     WriteRecord write => write with { Provider = ResolveProvider(write.Provider) },
-                    CsvRecord csv => (StepRecord)(csv with { Path = csv.PathExpression is null ? Resolve(csv.Path) : Evaluate(csv.PathExpression, 0), Delimiter = Resolve(csv.Delimiter), HasHeader = ResolveBoolean(csv.HasHeader, csv.HasHeaderVariable), HasHeaderVariable = null, Schema = csv.Schema.Select(ResolveColumn).ToArray(), PathExpression = null }),
-                    ParquetRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), PathExpression = null },
-                    CsvOutputRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), Delimiter = Resolve(output.Delimiter), HasHeader = ResolveBoolean(output.HasHeader, output.HasHeaderVariable), HasHeaderVariable = null, PathExpression = null },
-                    ParquetInputRecord input => input with { Path = input.PathExpression is null ? Resolve(input.Path) : Evaluate(input.PathExpression, 0), Schema = input.Schema.Select(ResolveColumn).ToArray(), PathExpression = null },
-                    ExcelInputRecord input => input with { Path = input.PathExpression is null ? Resolve(input.Path) : Evaluate(input.PathExpression, 0), Sheet = Resolve(input.Sheet), HasHeader = ResolveBoolean(input.HasHeader, input.HasHeaderVariable), HasHeaderVariable = null, Schema = input.Schema.Select(ResolveColumn).ToArray(), PathExpression = null },
-                    ExcelOutputRecord output => output with { Path = output.PathExpression is null ? Resolve(output.Path) : Evaluate(output.PathExpression, 0), Sheet = Resolve(output.Sheet), HasHeader = ResolveBoolean(output.HasHeader, output.HasHeaderVariable), HasHeaderVariable = null, PathExpression = null },
                     MapRecord map => map with { Mappings = map.Mappings.Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target), Format = m.Format is null ? null : Resolve(m.Format) }).ToArray() },
                     GroupAggregateRecord aggregate => aggregate with
                     {
@@ -97,61 +91,16 @@ public static class RunSnapshotFactory
                             Target = ResolveColumn(item.Target)
                         }).ToArray()
                     },
-                    LookupRecord lookup when lookup.Provider is not null => lookup with
+                    LookupRecord lookup => lookup with
                     {
                         Provider = ResolveProvider(lookup.Provider), Key = Resolve(lookup.Key), LookupKey = Resolve(lookup.LookupKey),
                         Columns = (lookup.Columns ?? []).Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
                     },
-                    LookupRecord lookup => lookup with
-                    {
-                        Path = lookup.PathExpression is null ? Resolve(lookup.Path ?? "") : Evaluate(lookup.PathExpression, 0),
-                        PathExpression = null,
-                        Delimiter = Resolve(lookup.Delimiter ?? ","),
-                        Key = Resolve(lookup.Key),
-                        LookupKey = Resolve(lookup.LookupKey),
-                        Schema = (lookup.Schema ?? []).Select(ResolveColumn).ToArray(),
-                        Columns = (lookup.Columns ?? []).Select(m => m with { Source = Resolve(m.Source), Target = ResolveColumn(m.Target) }).ToArray()
-                    },
-                    JoinRecord join when join.Provider is not null => join with
+                    JoinRecord join => join with
                     {
                         Provider = ResolveProvider(join.Provider),
                         Keys = (join.Keys ?? []).Select(key => key with { LeftColumn = Resolve(key.LeftColumn), RightColumn = Resolve(key.RightColumn) }).ToArray(),
                         Columns = (join.Columns ?? []).Select(column => column with { Source = Resolve(column.Source), Target = ResolveColumn(column.Target) }).ToArray()
-                    },
-                    JoinRecord join => join with
-                    {
-                        Path = join.PathExpression is null ? Resolve(join.Path ?? "") : Evaluate(join.PathExpression, 0),
-                        PathExpression = null,
-                        RightSchema = (join.RightSchema ?? []).Select(ResolveColumn).ToArray(),
-                        Keys = (join.Keys ?? []).Select(key => key with
-                        {
-                            LeftColumn = Resolve(key.LeftColumn),
-                            RightColumn = Resolve(key.RightColumn)
-                        }).ToArray(),
-                        Columns = (join.Columns ?? []).Select(column => column with
-                        {
-                            Source = Resolve(column.Source),
-                            Target = ResolveColumn(column.Target)
-                        }).ToArray()
-                    },
-                    ApiInputRecord api => api with
-                    {
-                        Url = Resolve(api.Url), Method = Resolve(api.Method), Format = Resolve(api.Format),
-                        Authentication = Resolve(api.Authentication), DataPath = Resolve(api.DataPath), Username = Resolve(api.Username ?? ""),
-                        Password = Resolve(api.Password ?? ""), Token = Resolve(api.Token ?? ""),
-                        ApiKeyName = Resolve(api.ApiKeyName ?? ""), ApiKey = Resolve(api.ApiKey ?? ""),
-                        OAuthTokenUrl = Resolve(api.OAuthTokenUrl ?? ""), ClientId = Resolve(api.ClientId ?? ""),
-                        ClientSecret = Resolve(api.ClientSecret ?? ""), Scope = Resolve(api.Scope ?? ""),
-                        NextPath = Resolve(api.NextPath ?? ""), Body = Resolve(api.Body ?? ""),
-                        UseLinkHeader = ResolveBoolean(api.UseLinkHeader, api.UseLinkHeaderVariable), UseLinkHeaderVariable = null,
-                        Headers = api.Headers?.ToDictionary(p => Resolve(p.Key), p => Resolve(p.Value), StringComparer.OrdinalIgnoreCase),
-                        Schema = api.Schema.Select(ResolveColumn).ToArray()
-                    },
-                    PostgresInputRecord postgres => postgres with
-                    {
-                        Host = Resolve(postgres.Host), Port = Resolve(postgres.Port), Database = Resolve(postgres.Database),
-                        Username = Resolve(postgres.Username), Password = Resolve(postgres.Password), SslMode = Resolve(postgres.SslMode),
-                        Query = Resolve(postgres.Query), Schema = postgres.Schema.Select(ResolveColumn).ToArray()
                     },
                     FilterRecord filter => filter with { Criteria = ResolvePredicate(filter.Criteria) },
                     ValidateRowsRecord validate => validate with { Rules = validate.Rules.Select(rule => rule with { Criteria = ResolvePredicate(rule.Criteria) }).ToArray() },

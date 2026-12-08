@@ -151,10 +151,8 @@ function formatBytes(bytes: number) {
 function stepLabel(step: Step) {
   const labels: Record<Step['type'], string> = {
     read: 'Read', write: 'Write',
-    csv: 'CSV input', parquetInput: 'Parquet input', excelInput: 'Excel input', apiInput: 'API input',
-    postgresInput: 'PostgreSQL input', map: 'Map / convert', filter: 'Filter', validateRows: 'Validate rows',
+    map: 'Map / convert', filter: 'Filter', validateRows: 'Validate rows',
     groupAggregate: 'Group & aggregate', lookup: 'Lookup', join: 'Join rows',
-    parquet: 'Parquet output', csvOutput: 'CSV output', excelOutput: 'Excel output',
   };
   if (step.type === 'read' || step.type === 'write') {
     const provider = step.provider.providerType;
@@ -169,10 +167,8 @@ function executionStepLabel(stepType: string) {
     'Read (API)': 'Read from API', 'Read (PostgreSQL)': 'Read from PostgreSQL', 'Read (RabbitMQ)': 'Read from RabbitMQ',
     'Write (RabbitMQ)': 'Write to RabbitMQ',
     'Write (CSV)': 'Write CSV', 'Write (Excel)': 'Write Excel', 'Write (Parquet)': 'Write Parquet',
-    CsvStep: 'CSV input', ParquetInputStep: 'Parquet input', ExcelInputStep: 'Excel input', ApiInputStep: 'API input',
-    PostgresInputStep: 'PostgreSQL input', MapStep: 'Map / convert', FilterStep: 'Filter', ValidateRowsStep: 'Validate rows',
-    GroupAggregateStep: 'Group & aggregate', LookupStep: 'Lookup', ParquetStep: 'Parquet output',
-    CsvOutputStep: 'CSV output', ExcelOutputStep: 'Excel output',
+    MapRecord: 'Map / convert', FilterRecord: 'Filter', ValidateRowsRecord: 'Validate rows',
+    GroupAggregateRecord: 'Group & aggregate', LookupRecord: 'Lookup', JoinRecord: 'Join',
   };
   return labels[stepType] ?? stepType;
 }

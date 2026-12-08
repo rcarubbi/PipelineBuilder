@@ -23,7 +23,7 @@ public sealed class ImportPipelineCommandTests
     private void CreateSut()
     {
         _repository.Reset(); _queries.Reset(); _schedules.Reset();
-        _document = new(" Customers ", new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+        _document = new(" Customers ", new(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]),
             JsonSerializer.SerializeToElement(new { blocks = new { } }), new() { ["test"] = new() { ["INPUT"] = "in.csv" } });
         _repository.Setup(r => r.Save(It.IsAny<Guid>(), 0, It.IsAny<DocumentRecord>(), _ct))
             .ReturnsAsync((Guid id, int _, DocumentRecord document, CancellationToken _) => new SavedPipelineRecord(id, 1, document));
@@ -63,7 +63,7 @@ public sealed class ImportPipelineCommandTests
     [TestMethod]
     public async Task Handle_When_DefinitionInvalid_Then_CreatesNothing()
     {
-        _document = _document with { Definition = new(1, [new ParquetRecord("out", "out.parquet"), new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)])]) };
+        _document = _document with { Definition = new(1, [TestSteps.ParquetOut("out", "out.parquet"), TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)])]) };
 
         var result = await _sut.Handle(new(_document), _ct);
 

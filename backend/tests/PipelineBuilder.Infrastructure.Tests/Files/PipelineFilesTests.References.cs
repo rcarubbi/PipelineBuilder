@@ -18,9 +18,9 @@ public sealed partial class PipelineFilesTests
     {
         var referencePath = join ? "reference.xlsx" : "reference.parquet";
         await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"), "id,name\n7,Ana\n", _ct);
-        await _sut.Execute(new DefinitionRecord(1, [new CsvRecord("csv", "reference.csv", ReferenceSchema),
-            join ? new ExcelOutputRecord("out", referencePath, "Labels") : new ParquetRecord("out", referencePath)]),
-            _ => Task.FromResult(false), _ct);
+        await _sut.Execute(Guid.Empty, new DefinitionRecord(1, [TestSteps.CsvIn("csv", "reference.csv", ReferenceSchema),
+            join ? TestSteps.ExcelOut("out", referencePath, "Labels") : TestSteps.ParquetOut("out", referencePath)]),
+            _ => Task.FromResult(false), null, null, _ct);
         File.Move(Path.Combine(_root, "output", referencePath), Path.Combine(_root, "input", referencePath));
         DataProviderRecord provider = join
             ? new ExcelProviderRecord("reference", referencePath, ReferenceSchema, "Labels")
@@ -61,15 +61,15 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/keys.csv"), "id\n7\n", ct);
         var output = new ColumnRecord("label", ColumnTypeRecord.String, true);
         StepRecord reference = join
-            ? new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("name", output)]) { Provider = provider }
-            : new LookupRecord("lookup", Key: "id", LookupKey: "id", Columns: [new("name", output)]) { Provider = provider };
-        var definition = new DefinitionRecord(2, [
+            ? new JoinRecord("join", provider, Keys: [new("id", "id")], Columns: [new("name", output)])
+            : new LookupRecord("lookup", provider, Key: "id", LookupKey: "id", Columns: [new("name", output)]);
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "keys.csv", [new("id", ColumnTypeRecord.Int64)])),
             reference,
             new WriteRecord("write", new CsvProviderRecord("destination", "enriched.csv", []))
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, ct);
 
         result.RowsWritten.ShouldBe(1);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/enriched.csv"), ct)).ShouldContain("7,Ana");

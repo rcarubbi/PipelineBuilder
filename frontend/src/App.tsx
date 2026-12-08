@@ -76,13 +76,13 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
         if (disposed) return;
         workspaceTools.current = tools;
         if (saved) {
-          const { workspace, needsUpgrade } = restoreDesignerWorkspace(saved.document, tools);
+          const { workspace } = restoreDesignerWorkspace(saved.document, tools);
           const { name, environments } = saved.document;
           setName(name);
           setEnvironment(Object.keys(environments)[0] ?? 'development');
           setWorkspaceEnvironments(environments);
           setInitialWorkspace(workspace);
-          restoreSaved(saved.revision, { name, workspace, environments }, needsUpgrade);
+          restoreSaved(saved.revision, { name, workspace, environments });
         } else if (initialDraft) {
           setInitialWorkspace(tools.definitionToWorkspace(initialDraft.definition));
         } else setInitialWorkspace({ blocks: { languageVersion: 0, blocks: [] } });
@@ -146,9 +146,11 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
 
   const environmentNames = Object.keys(workspaceEnvironments);
   const availableEnvironments = environmentNames.length ? environmentNames : ['development'];
+  const environmentKey = environmentNames.join('\0');
   useEffect(() => {
-    if (environmentNames.length && !environmentNames.includes(environment)) setEnvironment(environmentNames[0]);
-  }, [availableEnvironments.join('\0'), environment]);
+    const names = environmentKey ? environmentKey.split('\0') : [];
+    if (names.length && !names.includes(environment)) setEnvironment(names[0]);
+  }, [environmentKey, environment]);
   const selected = editor.current?.workspace().getBlockById(selectedId ?? '') ?? null;
   const schemas = definition ? (analysis?.schemas ?? inferSchemas(definition)) : [];
   const selectedSchema = schemas.find(s => s.blockId === selectedId) ?? (selected ? {
@@ -156,7 +158,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
     output: isProviderBlockType(selected.type) ? workspaceTools.current?.getBlockData(selected).schema ?? []
       : selected.type === 'pipeline_read' ? workspaceTools.current?.getBlockData(selected.getInputTargetBlock('PROVIDER') ?? selected).schema ?? []
       : selected.type === 'pipeline_map' ? (workspaceTools.current?.getBlockData(selected).mappings ?? []).map(m => m.target)
-        : ['pipeline_write', 'pipeline_parquet', 'pipeline_csvOutput', 'pipeline_excelOutput'].includes(selected.type) ? [] : workspaceTools.current?.schemaBefore(selected) ?? [],
+        : selected.type === 'pipeline_write' ? [] : workspaceTools.current?.schemaBefore(selected) ?? [],
   } : null);
   const active = run?.status === 'Queued' || run?.status === 'Running';
   const maximumAvailablePropertiesWidth = () => Math.max(minimumPropertiesWidth,
@@ -263,14 +265,15 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
     refresh();
   }
 
+  const runId = run?.id;
   useEffect(() => {
-    if (!active || !run) return;
+    if (!active || !runId) return;
     let disposed = false;
     const timer = window.setInterval(() => {
-      api.getRun(run.id).then(result => { if (!disposed) setRun(result); }).catch(ex => { if (!disposed) setError((ex as Error).message); });
+      api.getRun(runId).then(result => { if (!disposed) setRun(result); }).catch(ex => { if (!disposed) setError((ex as Error).message); });
     }, 1000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [run?.id, active]);
+  }, [runId, active]);
 
   if (loading || !workspaceReady || pipelineId && !initialWorkspace || loadFailed) return <>
     <PageHeader page="Designer" />

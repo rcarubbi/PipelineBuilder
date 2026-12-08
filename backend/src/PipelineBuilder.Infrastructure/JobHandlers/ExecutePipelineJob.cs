@@ -11,6 +11,7 @@ public sealed partial class ExecutePipelineJob(IServiceScopeFactory scopeFactory
     PipelineWorkerSettings settings, ILogger<ExecutePipelineJob> logger)
 {
     private const int WorkerCount = 128;
+    private const int PollIntervalMilliseconds = 1000;
     [TickerFunction("ExecutePipeline", TickerTaskPriority.LongRunning)]
     public async Task Execute(CancellationToken ct)
     {
@@ -26,6 +27,8 @@ public sealed partial class ExecutePipelineJob(IServiceScopeFactory scopeFactory
 
     private async Task Run(CancellationToken ct)
     {
+        // Spread the workers across the poll interval so they do not queue on the claim lock holding a connection each.
+        await Task.Delay(Random.Shared.Next(PollIntervalMilliseconds), ct);
         while (!ct.IsCancellationRequested)
         {
             var executed = false;
@@ -45,7 +48,7 @@ public sealed partial class ExecutePipelineJob(IServiceScopeFactory scopeFactory
             if (!executed && !ct.IsCancellationRequested)
             {
                 // Keep the TickerQ job alive; idle runners poll without rescheduling tickers.
-                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                await Task.Delay(PollIntervalMilliseconds, ct);
             }
         }
     }

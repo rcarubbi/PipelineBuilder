@@ -42,7 +42,7 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
             var stopped = await repository.IsStopRequested(run.Id, ct);
             if (!await repository.Complete(run.Id, stopped ? RunStatuses.Stopped : RunStatuses.Succeeded, result, null, null, ct))
                 return new ExecuteNextRunOutput(true);
-            if (!stopped) await QueueCompletionTriggers(run, "Success", ct);
+            if (!stopped) await QueueCompletionTriggers(run, PipelineTriggerValues.Success, ct);
             await transaction.Commit(ct);
         }
         catch (PipelineDataException ex)
@@ -88,7 +88,7 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         if (!await repository.Complete(run.Id, RunStatuses.Failed, null, error, blockId, ct)) return;
         await failureAlerts.Queue(new(run.Id, run.PipelineId, pipelineName, run.Revision, run.Snapshot.Environment,
             run.Snapshot.Trigger, blockId, error), ct);
-        await QueueCompletionTriggers(run, "Error", ct);
+        await QueueCompletionTriggers(run, PipelineTriggerValues.Error, ct);
         await transaction.Commit(ct);
     }
 
@@ -108,7 +108,7 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
                 {
                     if (!string.Equals(trigger.SourcePipelineId, completed.PipelineId.ToString(), StringComparison.OrdinalIgnoreCase) ||
                         trigger.Result != result ||
-                        trigger.SourceEnvironment != "Any" && trigger.SourceEnvironment != completed.Snapshot.Environment)
+                        trigger.SourceEnvironment != PipelineTriggerValues.AnyEnvironment && trigger.SourceEnvironment != completed.Snapshot.Environment)
                         continue;
                     foreach (var environment in trigger.Environments)
                     {

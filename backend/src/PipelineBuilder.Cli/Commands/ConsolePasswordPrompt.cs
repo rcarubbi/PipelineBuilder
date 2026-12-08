@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace PipelineBuilder.Presentation.Commands;
+namespace PipelineBuilder.Cli.Commands;
 
 internal static class ConsolePasswordPrompt
 {

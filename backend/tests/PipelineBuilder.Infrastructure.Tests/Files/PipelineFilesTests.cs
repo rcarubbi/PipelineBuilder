@@ -39,7 +39,7 @@ public sealed partial class PipelineFilesTests
         const string json = """
             {
               "name": "Example",
-              "definition": { "formatVersion": 2, "steps": [
+              "definition": { "formatVersion": 1, "steps": [
                 { "type": "read", "id": "read", "provider": { "providerType": "csv", "id": "source", "path": "input.csv", "schema": [{ "name": "id", "type": "int64" }], "delimiter": ",", "hasHeader": true } },
                 { "type": "join", "id": "join", "provider": { "providerType": "parquet", "id": "join-reference", "path": "reference.parquet", "schema": [{ "name": "id", "type": "int64" }] }, "keys": [{ "leftColumn": "id", "rightColumn": "id" }], "columns": [{ "source": "id", "target": { "name": "reference_id", "type": "int64", "nullable": true } }], "joinType": "Left" },
                 { "type": "lookup", "id": "lookup", "provider": { "providerType": "csv", "id": "lookup-reference", "path": "lookup.csv", "schema": [{ "name": "id", "type": "int64" }], "delimiter": ",", "hasHeader": true }, "key": "id", "lookupKey": "id", "columns": [{ "source": "id", "target": { "name": "lookup_id", "type": "int64", "nullable": true } }], "onMissing": "Fail" },
@@ -54,7 +54,7 @@ public sealed partial class PipelineFilesTests
 
         restored.Name.ShouldBe("Example");
         restored.Environments.ShouldContainKey("development");
-        restored.Definition.FormatVersion.ShouldBe(2);
+        restored.Definition.FormatVersion.ShouldBe(1);
         restored.Definition.Steps[0].ShouldBeOfType<ReadRecord>().Provider.ShouldBeOfType<CsvProviderRecord>();
         restored.Definition.Steps[1].ShouldBeOfType<JoinRecord>().Provider.ShouldBeOfType<ParquetProviderRecord>();
         restored.Definition.Steps[2].ShouldBeOfType<LookupRecord>().Provider.ShouldBeOfType<CsvProviderRecord>();
@@ -64,7 +64,7 @@ public sealed partial class PipelineFilesTests
     [TestMethod]
     public void DefinitionRecord_When_ReadCriteriaSerialize_Then_UsesDesignerShapeAndDomainOwnsContinuity()
     {
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "broker", "5672", "pipeline",
                 "${secret.PASSWORD}", "/", "orders", "", "", [new("id", ColumnTypeRecord.Int64)]),
                 new LogicalReadCriteriaRecord("or", [new ManualStopReadCriteriaRecord(), new EndOfInputReadCriteriaRecord()])),
@@ -82,14 +82,12 @@ public sealed partial class PipelineFilesTests
         var manualOnly = definition with { Steps = [(ReadRecord)definition.Steps[0] with { Criteria = new ManualStopReadCriteriaRecord() }, definition.Steps[1]] };
         JsonSerializer.Serialize(manualOnly, options).ShouldNotContain("\"continuous\"");
         manualOnly.MapTo().Steps[0].ShouldBeOfType<ReadStep>().EffectiveCriteria.IsContinuous.ShouldBeTrue();
-        var oldSnapshot = JsonSerializer.Serialize((ReadRecord)manualOnly.Steps[0] with { LegacyContinuous = true }, options);
-        JsonSerializer.Deserialize<ReadRecord>(oldSnapshot, options)!.LegacyContinuous.ShouldBe(true);
     }
 
     [TestMethod]
     public void StoredDocument_When_RabbitMqProviderAndStopTrigger_Then_RestoresEnvironments()
     {
-        var document = new DocumentRecord("Rabbit", new DefinitionRecord(2, [
+        var document = new DocumentRecord("Rabbit", new DefinitionRecord(1, [
             new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "broker", "5672", "pipeline", "${secret.PASSWORD}",
                 "/", "orders", "", "", [new("id", ColumnTypeRecord.Int64)])),
             new WriteRecord("write", new ParquetProviderRecord("out", "out.parquet"))
@@ -104,7 +102,7 @@ public sealed partial class PipelineFilesTests
         static DocumentRecord Restore(DocumentRecord candidate) =>
             StoredJson.DeserializeDocument(JsonSerializer.Serialize(candidate, StoredJson.Options));
         static bool Restores(DocumentRecord candidate) => Restore(candidate).Environments.ContainsKey("test");
-        var baseline = document with { Triggers = null, Definition = new(2, [
+        var baseline = document with { Triggers = null, Definition = new(1, [
             new ReadRecord("read", new CsvProviderRecord("csv", "in.csv", [new("id", ColumnTypeRecord.Int64)])),
             new WriteRecord("write", new ParquetProviderRecord("out", "out.parquet"))
         ]) };
@@ -152,22 +150,22 @@ public sealed partial class PipelineFilesTests
     }
 
     private static DefinitionRecord Definition() => new(1, [
-        new CsvRecord("csv", "data.csv", [new("age", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)]),
+        TestSteps.CsvIn("csv", "data.csv", [new("age", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)]),
         new MapRecord("map", [new("age", new("age", ColumnTypeRecord.Int64)), new("name", new("full_name", ColumnTypeRecord.String))]),
-        new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")), new ParquetRecord("out", "adults.parquet")
+        new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")), TestSteps.ParquetOut("out", "adults.parquet")
     ]);
 
     [TestMethod]
     public void DefinitionRecord_When_NewStepsSerialize_Then_RoundTripsPolymorphicTypes()
     {
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "input.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Decimal, true)]),
+            TestSteps.CsvIn("csv", "input.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Decimal, true)]),
             new GroupAggregateRecord("aggregate", ["region"], [new("Sum", "sales", new("total", ColumnTypeRecord.Decimal, true))]),
-            new LookupRecord("lookup", "reference.csv", [new("key", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)],
+            TestSteps.Lookup("lookup", "reference.csv", [new("key", ColumnTypeRecord.String), new("name", ColumnTypeRecord.String)],
                 "region", "key", [new("name", new("display_name", ColumnTypeRecord.String, true))], "Keep"),
-            new JoinRecord("join", "accounts.parquet", "parquet", [new("account_id", ColumnTypeRecord.Int64)],
+            TestSteps.Join("join", "accounts.parquet", "parquet", [new("account_id", ColumnTypeRecord.Int64)],
                 [new("id", "account_id")], [new("account_id", new("account_id", ColumnTypeRecord.Int64, true))]),
-            new CsvOutputRecord("out", "result.csv")
+            TestSteps.CsvOut("out", "result.csv")
         ]);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
@@ -175,7 +173,7 @@ public sealed partial class PipelineFilesTests
             ?? throw new AssertFailedException("Definition JSON deserialized to null.");
 
         restored.MapTo().Steps.Select(step => step.GetType()).ShouldBe([
-            typeof(CsvStep), typeof(GroupAggregateStep), typeof(LookupStep), typeof(JoinStep), typeof(CsvOutputStep)
+            typeof(ReadStep), typeof(GroupAggregateStep), typeof(LookupStep), typeof(JoinStep), typeof(WriteStep)
         ]);
         restored.Steps[1].ShouldBeOfType<GroupAggregateRecord>().GroupBy.ShouldBe(["region"]);
         restored.Steps[2].ShouldBeOfType<LookupRecord>().OnMissing.ShouldBe("Keep");
@@ -187,7 +185,7 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n25,\"Lee, Jo\"\n", _ct);
 
-        var result = await _sut.Execute(Definition(), _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, Definition(), _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(3);
         result.RowsWritten.ShouldBe(2);
@@ -206,7 +204,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_V2ReadAndWriteUseSeparateProviders_Then_StreamsRowsAndLogsActions()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age\n32\n17\n25\n", _ct);
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "data.csv", [new("age", ColumnTypeRecord.Int64)])),
             new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")),
@@ -214,7 +212,7 @@ public sealed partial class PipelineFilesTests
         ]);
         List<StepExecutionLogRecord> logs = [];
 
-        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false),
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null,
             (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct);
 
         result.RowsRead.ShouldBe(3);
@@ -225,48 +223,18 @@ public sealed partial class PipelineFilesTests
     }
 
     [TestMethod]
-    public async Task Execute_When_V1AndV2DefinitionsUseSameFixture_Then_PreserveRowsAndOutput()
-    {
-        await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n25,Lee\n", _ct);
-        var schema = new[] { new ColumnRecord("age", ColumnTypeRecord.Int64), new ColumnRecord("name", ColumnTypeRecord.String) };
-        var legacy = new DefinitionRecord(1,
-        [
-            new CsvRecord("csv", "data.csv", schema),
-            new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")),
-            new CsvOutputRecord("csv-output", "legacy.csv")
-        ]);
-        var separated = new DefinitionRecord(2,
-        [
-            new ReadRecord("read", new CsvProviderRecord("source", "data.csv", schema)),
-            new FilterRecord("filter", new ComparisonRecord("age", "greaterOrEqual", "18")),
-            new WriteRecord("write", new CsvProviderRecord("destination", "separated.csv", [], HasHeader: true))
-        ]);
-
-        var legacyResult = await _sut.Execute(legacy, _ => Task.FromResult(false), _ct);
-        var separatedResult = await _sut.Execute(separated, _ => Task.FromResult(false), _ct);
-        var legacyOutput = await File.ReadAllTextAsync(Path.Combine(_root, "output/legacy.csv"), _ct);
-        var separatedOutput = await File.ReadAllTextAsync(Path.Combine(_root, "output/separated.csv"), _ct);
-
-        separatedResult.ShouldBe(legacyResult);
-        separatedOutput.ShouldBe(legacyOutput);
-    }
-
-    [TestMethod]
     public async Task Execute_When_V2JoinUsesSeparateReferenceProvider_Then_JoinsRows()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/labels.csv"), "id,label\n1,North\n2,South\n", _ct);
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "orders.csv", [new("id", ColumnTypeRecord.Int64)])),
-            new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("label", new("label", ColumnTypeRecord.String, true))])
-            {
-                Provider = new CsvProviderRecord("reference", "labels.csv", [new("id", ColumnTypeRecord.Int64), new("label", ColumnTypeRecord.String)])
-            },
+            new JoinRecord("join", new CsvProviderRecord("reference", "labels.csv", [new("id", ColumnTypeRecord.Int64), new("label", ColumnTypeRecord.String)]), Keys: [new("id", "id")], Columns: [new("label", new("label", ColumnTypeRecord.String, true))]),
             new WriteRecord("write", new CsvProviderRecord("destination", "joined.csv", [], HasHeader: true))
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(2);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/joined.csv"), _ct)).ShouldContain("1,North");
@@ -278,17 +246,14 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/labels.csv"), "id,label\n1,North\n2,South\n", _ct);
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "orders.csv", [new("id", ColumnTypeRecord.Int64)])),
-            new LookupRecord("lookup", Key: "id", LookupKey: "id", Columns: [new("label", new("label", ColumnTypeRecord.String, true))])
-            {
-                Provider = new CsvProviderRecord("reference", "labels.csv", [new("id", ColumnTypeRecord.Int64), new("label", ColumnTypeRecord.String)])
-            },
+            new LookupRecord("lookup", new CsvProviderRecord("reference", "labels.csv", [new("id", ColumnTypeRecord.Int64), new("label", ColumnTypeRecord.String)]), Key: "id", LookupKey: "id", Columns: [new("label", new("label", ColumnTypeRecord.String, true))]),
             new WriteRecord("write", new CsvProviderRecord("destination", "looked-up.csv", [], HasHeader: true))
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(2);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/looked-up.csv"), _ct)).ShouldContain("1,North");
@@ -299,7 +264,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_V2ReadProviderSchemaDoesNotMatch_Then_AttributesFailureToProviderBlock()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "wrong\n1\n", _ct);
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("csv-provider", "data.csv", [new("id", ColumnTypeRecord.Int64)])),
             new WriteRecord("write", new ParquetProviderRecord("destination", "output.parquet"))
@@ -307,7 +272,7 @@ public sealed partial class PipelineFilesTests
         List<StepExecutionLogRecord> logs = [];
 
         var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, definition,
-            _ => Task.FromResult(false), (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct));
+            _ => Task.FromResult(false), null, (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct));
 
         error.BlockId.ShouldBe("csv-provider");
         logs.ShouldContain(log => log.StepId == "read" && log.StepType == "Read (CSV)" && log.Status == "Failed");
@@ -319,7 +284,7 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n", _ct);
         List<StepExecutionLogRecord> logs = [];
 
-        await _sut.Execute(Guid.NewGuid(), Definition(), _ => Task.FromResult(false),
+        await _sut.Execute(Guid.NewGuid(), Definition(), _ => Task.FromResult(false), null,
             (record, _) => { logs.Add(record); return Task.CompletedTask; }, _ct);
 
         logs.Where(log => log.Status == "Succeeded").Select(log => log.StepId)
@@ -336,8 +301,8 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"),
             "account_id,ticker,region\n7,ALPHA,West\n7,BETA,East\n", _ct);
 
-        var result = await _sut.Execute(JoinDefinition("reference.csv", "csv", "left.csv", JoinType.Left),
-            _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, JoinDefinition("reference.csv", "csv", "left.csv", JoinType.Left),
+            _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(3);
         result.RowsWritten.ShouldBe(3);
@@ -353,8 +318,8 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"),
             "account_id,ticker,region\n7,ALPHA,West\n", _ct);
 
-        var result = await _sut.Execute(JoinDefinition("reference.csv", "csv", "inner.csv", JoinType.Inner),
-            _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, JoinDefinition("reference.csv", "csv", "inner.csv", JoinType.Inner),
+            _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(1);
@@ -369,11 +334,11 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"),
             "account_id,ticker,region\n7,ALPHA,West\n7,ALPHA,East\n", _ct);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(
-            JoinDefinition("reference.csv", "csv", "duplicate.csv", JoinType.Left), _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, 
+            JoinDefinition("reference.csv", "csv", "duplicate.csv", JoinType.Left), _ => Task.FromResult(false), null, null, _ct));
 
         error.Message.ShouldContain("Join reference key is duplicated");
-        error.BlockId.ShouldBe("join");
+        error.BlockId.ShouldBe("join-provider");
         File.Exists(Path.Combine(_root, "output/duplicate.csv")).ShouldBeFalse();
     }
 
@@ -385,11 +350,11 @@ public sealed partial class PipelineFilesTests
         await using (var stream = new FileStream(oversizedReference, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             stream.SetLength(50L * 1024 * 1024 + 1);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(
-            JoinDefinition("large.csv", "csv", "too-large.csv", JoinType.Left), _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, 
+            JoinDefinition("large.csv", "csv", "too-large.csv", JoinType.Left), _ => Task.FromResult(false), null, null, _ct));
 
         error.Message.ShouldBe("Join reference exceeds the 50 MiB file limit.");
-        error.BlockId.ShouldBe("join");
+        error.BlockId.ShouldBe("join-provider");
         File.Exists(Path.Combine(_root, "output/too-large.csv")).ShouldBeFalse();
     }
 
@@ -399,14 +364,14 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/trades.csv"), "account,symbol,quantity\n7,ALPHA,10\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/reference.csv"), "account_id,ticker,region\n7,ALPHA,West\n", _ct);
         var rightAsParquet = new DefinitionRecord(1, [
-            new CsvRecord("source", "reference.csv", [new("account_id", ColumnTypeRecord.Int64), new("ticker", ColumnTypeRecord.String), new("region", ColumnTypeRecord.String)]),
-            new ParquetRecord("output", "reference.parquet")
+            TestSteps.CsvIn("source", "reference.csv", [new("account_id", ColumnTypeRecord.Int64), new("ticker", ColumnTypeRecord.String), new("region", ColumnTypeRecord.String)]),
+            TestSteps.ParquetOut("output", "reference.parquet")
         ]);
-        await _sut.Execute(rightAsParquet, _ => Task.FromResult(false), _ct);
+        await _sut.Execute(Guid.Empty, rightAsParquet, _ => Task.FromResult(false), null, null, _ct);
         File.Copy(Path.Combine(_root, "output/reference.parquet"), Path.Combine(_root, "input/reference.parquet"));
 
-        var result = await _sut.Execute(JoinDefinition("reference.parquet", "parquet", "parquet-join.csv", JoinType.Inner),
-            _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, JoinDefinition("reference.parquet", "parquet", "parquet-join.csv", JoinType.Inner),
+            _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/parquet-join.csv"), _ct)).Replace("\r\n", "\n")
@@ -414,12 +379,12 @@ public sealed partial class PipelineFilesTests
     }
 
     private static DefinitionRecord JoinDefinition(string rightPath, string format, string outputPath, JoinType type) => new(1, [
-        new CsvRecord("trades", "trades.csv", [new("account", ColumnTypeRecord.Int64, true), new("symbol", ColumnTypeRecord.String), new("quantity", ColumnTypeRecord.Int64)]),
-        new JoinRecord("join", rightPath, format,
+        TestSteps.CsvIn("trades", "trades.csv", [new("account", ColumnTypeRecord.Int64, true), new("symbol", ColumnTypeRecord.String), new("quantity", ColumnTypeRecord.Int64)]),
+        TestSteps.Join("join", rightPath, format,
             [new("account_id", ColumnTypeRecord.Int64), new("ticker", ColumnTypeRecord.String), new("region", ColumnTypeRecord.String)],
             [new("account", "account_id"), new("symbol", "ticker")],
             [new("region", new("region", ColumnTypeRecord.String, type == JoinType.Left))], type.ToString()),
-        new CsvOutputRecord("out", outputPath)
+        TestSteps.CsvOut("out", outputPath)
     ]);
 
     [TestMethod]
@@ -427,12 +392,12 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age\n21\n17\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "data.csv", [new("age", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvIn("csv", "data.csv", [new("age", ColumnTypeRecord.Int64)]),
             new ValidateRowsRecord("validate", [new("adult", new ComparisonRecord("age", "greaterOrEqual", "18"))], "Skip"),
-            new CsvOutputRecord("out", "result.csv")
+            TestSteps.CsvOut("out", "result.csv")
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(1);
@@ -445,12 +410,12 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age\n21\n17\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "data.csv", [new("age", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvIn("csv", "data.csv", [new("age", ColumnTypeRecord.Int64)]),
             new ValidateRowsRecord("validate", [new("adult", new ComparisonRecord("age", "greaterOrEqual", "18"))]),
-            new CsvOutputRecord("out", "result.csv")
+            TestSteps.CsvOut("out", "result.csv")
         ]);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct));
 
         error.Message.ShouldContain("adult");
         error.Message.ShouldContain("source record 2");
@@ -464,16 +429,16 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/sales.csv"), "region,sales\nwest,10.5\neast,7\nwest,5.5\nwest,\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "sales.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Decimal, true)]),
+            TestSteps.CsvIn("csv", "sales.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Decimal, true)]),
             new GroupAggregateRecord("aggregate", ["region"], [
                 new("Count", null, new("rows", ColumnTypeRecord.Int64)),
                 new("Sum", "sales", new("total", ColumnTypeRecord.Decimal, true)),
                 new("Max", "sales", new("max", ColumnTypeRecord.Decimal, true)),
             ]),
-            new CsvOutputRecord("out", "summary.csv")
+            TestSteps.CsvOut("out", "summary.csv")
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(4);
         result.RowsWritten.ShouldBe(2);
@@ -486,17 +451,17 @@ public sealed partial class PipelineFilesTests
     {
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "inventory.xlsx"), Path.Combine(_root, "input/inventory.xlsx"));
         var definition = new DefinitionRecord(1, [
-            new ExcelInputRecord("inventory", "inventory.xlsx", [
+            TestSteps.ExcelIn("inventory", "inventory.xlsx", [
                 new("warehouse", ColumnTypeRecord.String), new("sku", ColumnTypeRecord.String),
                 new("quantity", ColumnTypeRecord.Int64), new("unit_cost", ColumnTypeRecord.Decimal, false, 10, 2),
             ], "Inventory", true),
             new GroupAggregateRecord("aggregate", ["warehouse"], [
                 new("Sum", "quantity", new("units_in_stock", ColumnTypeRecord.Int64))
             ]),
-            new CsvOutputRecord("out", "inventory-summary.csv")
+            TestSteps.CsvOut("out", "inventory-summary.csv")
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(6);
         result.RowsWritten.ShouldBe(3);
@@ -510,13 +475,13 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id,order\n1,A\n2,B\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64), new("order", ColumnTypeRecord.String)]),
-            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+            TestSteps.CsvIn("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64), new("order", ColumnTypeRecord.String)]),
+            TestSteps.Lookup("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))], "Keep"),
-            new CsvOutputRecord("out", "enriched.csv")
+            TestSteps.CsvOut("out", "enriched.csv")
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(2);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/enriched.csv"), _ct)).Replace("\r\n", "\n")
@@ -529,13 +494,13 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
-            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+            TestSteps.CsvIn("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
+            TestSteps.Lookup("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))], "Skip"),
-            new CsvOutputRecord("out", "enriched.csv")
+            TestSteps.CsvOut("out", "enriched.csv")
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(1);
@@ -549,15 +514,15 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n1,east\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
-            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+            TestSteps.CsvIn("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
+            TestSteps.Lookup("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))]),
-            new CsvOutputRecord("out", "enriched.csv")
+            TestSteps.CsvOut("out", "enriched.csv")
         ]);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct));
 
-        error.BlockId.ShouldBe("lookup");
+        error.BlockId.ShouldBe("lookup-provider");
         error.Message.ShouldContain("not unique");
         File.Exists(Path.Combine(_root, "output/enriched.csv")).ShouldBeFalse();
         Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
@@ -569,13 +534,13 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/orders.csv"), "id\n1\n2\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/regions.csv"), "key,region\n1,west\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
-            new LookupRecord("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+            TestSteps.CsvIn("csv", "orders.csv", [new("id", ColumnTypeRecord.Int64)]),
+            TestSteps.Lookup("lookup", "regions.csv", [new("key", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 "id", "key", [new("region", new("region", ColumnTypeRecord.String, true))]),
-            new CsvOutputRecord("out", "enriched.csv")
+            TestSteps.CsvOut("out", "enriched.csv")
         ]);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct));
 
         error.BlockId.ShouldBe("lookup");
         error.Message.ShouldContain("source record 2");
@@ -588,14 +553,14 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/sales.csv"), "region,sales\nwest,1\neast,2\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "sales.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvIn("csv", "sales.csv", [new("region", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
             new GroupAggregateRecord("aggregate", ["region"], [
                 new("Count", null, new("rows", ColumnTypeRecord.Int64))
             ], 1),
-            new CsvOutputRecord("out", "summary.csv")
+            TestSteps.CsvOut("out", "summary.csv")
         ]);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(definition, _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct));
 
         error.BlockId.ShouldBe("aggregate");
         error.Message.ShouldContain("configured limit of 1");
@@ -608,16 +573,16 @@ public sealed partial class PipelineFilesTests
         await File.WriteAllTextAsync(Path.Combine(_root, "input/sales.csv"), "country,sales\nUS,10\nCA,7\nUS,5\n", _ct);
         await File.WriteAllTextAsync(Path.Combine(_root, "input/owners.csv"), "code,owner\nUS,Ana\nCA,Lee\n", _ct);
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "sales.csv", [new("country", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvIn("csv", "sales.csv", [new("country", ColumnTypeRecord.String), new("sales", ColumnTypeRecord.Int64)]),
             new GroupAggregateRecord("aggregate", ["country"], [
                 new("Sum", "sales", new("total", ColumnTypeRecord.Int64))
             ]),
-            new LookupRecord("lookup", "owners.csv", [new("code", ColumnTypeRecord.String), new("owner", ColumnTypeRecord.String)],
+            TestSteps.Lookup("lookup", "owners.csv", [new("code", ColumnTypeRecord.String), new("owner", ColumnTypeRecord.String)],
                 "country", "code", [new("owner", new("owner", ColumnTypeRecord.String, true))]),
-            new CsvOutputRecord("out", "summary.csv")
+            TestSteps.CsvOut("out", "summary.csv")
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(2);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/summary.csv"), _ct)).Replace("\r\n", "\n")
@@ -628,7 +593,7 @@ public sealed partial class PipelineFilesTests
     public async Task DiscoverParquet_When_FileHasPrimitiveFields_Then_UsesParquetMetadata()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n", _ct);
-        await _sut.Execute(Definition(), _ => Task.FromResult(false), _ct);
+        await _sut.Execute(Guid.Empty, Definition(), _ => Task.FromResult(false), null, null, _ct);
         File.Copy(Path.Combine(_root, "output/adults.parquet"), Path.Combine(_root, "input/adults.parquet"));
 
         var schema = await _sut.DiscoverParquet("adults.parquet", _ct);
@@ -653,7 +618,7 @@ public sealed partial class PipelineFilesTests
         {
             Id = pipelineId, Revision = 1,
             Document = JsonSerializer.Serialize(new DocumentRecord("Parts",
-                new DefinitionRecord(2, [
+                new DefinitionRecord(1, [
                     new ReadRecord("read", new CsvProviderRecord("source", "parts.csv", [new("id", ColumnTypeRecord.Int64)]), BatchSize: 2),
                     new WriteRecord("write", new CsvProviderRecord("output", "parts.csv", [], HasHeader: true))
                 ]),
@@ -673,7 +638,7 @@ public sealed partial class PipelineFilesTests
             new PipelineApiClient(_apiHttpClient, Options.Create(_apiOptions)), catalog);
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "parts.csv"), "id\n1\n2\nnot-a-number\n", _ct);
 
-        await Should.ThrowAsync<PipelineDataException>(() => files.Execute(runId, Definition(), _ => Task.FromResult(false), _ct));
+        await Should.ThrowAsync<PipelineDataException>(() => files.Execute(runId, Definition(), _ => Task.FromResult(false), null, null, _ct));
 
         (await catalog.GetOutput(runId, "parts_1.csv", _ct)).ShouldNotBeNull();
         (await catalog.GetOutput(runId, "parts_2.csv", _ct)).ShouldBeNull();
@@ -709,7 +674,7 @@ public sealed partial class PipelineFilesTests
                 await using var insert = new NpgsqlCommand("INSERT INTO public.customers VALUES (7, 'Ana')", db);
                 await insert.ExecuteNonQueryAsync(_ct);
             }
-            var input = new SqlInputStep("postgres", host, connection.Port.ToString(), database,
+            var input = new SqlDataProvider("postgres", host, connection.Port.ToString(), database,
                 username, "${secret.PG_TEST_PASSWORD}", "Disable", "SELECT id, name FROM public.customers", []);
 
             var discovered = await _sut.DiscoverPostgres(input, _ct);
@@ -718,10 +683,10 @@ public sealed partial class PipelineFilesTests
                 ("id", ColumnTypeRecord.Int64, false), ("name", ColumnTypeRecord.String, false)
             ]);
             var definition = new DefinitionRecord(1, [
-                new PostgresInputRecord(input.Id, input.Host, input.Port, input.Database, input.Username, input.Password, input.SslMode, input.Query, discovered),
-                new CsvOutputRecord("out", "postgres.csv")
+                TestSteps.PostgresIn(input.Id, input.Host, input.Port, input.Database, input.Username, input.Password, input.SslMode, input.Query, discovered),
+                TestSteps.CsvOut("out", "postgres.csv")
             ]);
-            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+            var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
             result.RowsRead.ShouldBe(1);
             result.RowsWritten.ShouldBe(1);
@@ -772,15 +737,15 @@ public sealed partial class PipelineFilesTests
             ]);
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n2,Inserted,2026-01-02T12:00:00.0000000Z\n", _ct);
-            var inserted = await _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(false), _ct);
+            var inserted = await _sut.Execute(Guid.Empty, Definition("Insert", "Direct"), _ => Task.FromResult(false), null, null, _ct);
             inserted.RowsWritten.ShouldBe(1);
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n6,Staged,2026-01-08T12:00:00.0000000Z\n", _ct);
-            var stagedInsert = await _sut.Execute(Definition("Insert", "Staging"), _ => Task.FromResult(false), _ct);
+            var stagedInsert = await _sut.Execute(Guid.Empty, Definition("Insert", "Staging"), _ => Task.FromResult(false), null, null, _ct);
             stagedInsert.RowsWritten.ShouldBe(1);
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n1,First,2026-01-03T12:00:00.0000000Z\n1,Last,2026-01-04T12:00:00.0000000Z\n3,New,2026-01-05T12:00:00.0000000Z\n", _ct);
-            var upserted = await _sut.Execute(Definition("Upsert", "Staging", ["id"]), _ => Task.FromResult(false), _ct);
+            var upserted = await _sut.Execute(Guid.Empty, Definition("Upsert", "Staging", ["id"]), _ => Task.FromResult(false), null, null, _ct);
             upserted.RowsWritten.ShouldBe(2);
 
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
@@ -799,7 +764,7 @@ public sealed partial class PipelineFilesTests
             }
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n1,DirectFirst,2026-01-09T12:00:00.0000000Z\n1,DirectLast,2026-01-10T12:00:00.0000000Z\n", _ct);
-            var directUpsert = await _sut.Execute(Definition("Upsert", "Direct", ["id"]), _ => Task.FromResult(false), _ct);
+            var directUpsert = await _sut.Execute(Guid.Empty, Definition("Upsert", "Direct", ["id"]), _ => Task.FromResult(false), null, null, _ct);
             directUpsert.RowsWritten.ShouldBe(2);
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
@@ -824,9 +789,9 @@ public sealed partial class PipelineFilesTests
                     "CREATE TABLE public.customers_batched (id bigint PRIMARY KEY, name text NOT NULL, created_at timestamp without time zone NOT NULL)", db);
                 await createBatchTable.ExecuteNonQueryAsync(_ct);
             }
-            var batched = await _sut.Execute(BatchedDefinition("Direct", "customers"), _ => Task.FromResult(false), _ct);
+            var batched = await _sut.Execute(Guid.Empty, BatchedDefinition("Direct", "customers"), _ => Task.FromResult(false), null, null, _ct);
             batched.RowsWritten.ShouldBe(3);
-            var stagedBatched = await _sut.Execute(BatchedDefinition("Staging", "customers_batched"), _ => Task.FromResult(false), _ct);
+            var stagedBatched = await _sut.Execute(Guid.Empty, BatchedDefinition("Staging", "customers_batched"), _ => Task.FromResult(false), null, null, _ct);
             stagedBatched.RowsWritten.ShouldBe(3);
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
@@ -838,7 +803,7 @@ public sealed partial class PipelineFilesTests
             }
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n4,Transient,2026-01-06T12:00:00.0000000Z\n1,Conflict,2026-01-06T12:00:00.0000000Z\n", _ct);
-            var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(false), _ct));
+            var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, Definition("Insert", "Direct"), _ => Task.FromResult(false), null, null, _ct));
             error.BlockId.ShouldBe("destination");
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
@@ -848,7 +813,7 @@ public sealed partial class PipelineFilesTests
             }
 
             await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "id,name,created_at\n5,Cancelled,2026-01-07T12:00:00.0000000Z\n", _ct);
-            await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Definition("Insert", "Direct"), _ => Task.FromResult(true), _ct));
+            await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Guid.Empty, Definition("Insert", "Direct"), _ => Task.FromResult(true), null, null, _ct));
             await using (var db = new NpgsqlConnection(connection.ConnectionString))
             {
                 await db.OpenAsync(_ct);
@@ -890,14 +855,14 @@ public sealed partial class PipelineFilesTests
         {
             await File.WriteAllTextAsync(Path.Combine(_root, "input/api-write.csv"), "id,name\n1,Ana\n2,Sam\n3,Lee\n", _ct);
             var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64), new ColumnRecord("name", ColumnTypeRecord.String) };
-            var definition = new DefinitionRecord(2,
+            var definition = new DefinitionRecord(1,
             [
                 new ReadRecord("read", new CsvProviderRecord("source", "api-write.csv", schema)),
                 new WriteRecord("write", new ApiProviderRecord("api-destination", $"http://127.0.0.1:{port}/items", [],
                     Method: method, Authentication: "none", BatchSize: batchSize))
             ]);
 
-            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+            var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
             result.RowsWritten.ShouldBe(3);
             await server;
@@ -929,14 +894,14 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/api-write.csv"), "id\n1\n", _ct);
         _apiOptions.AllowedHosts = "api.example.test";
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "api-write.csv", [new("id", ColumnTypeRecord.Int64)])),
             new WriteRecord("write", new ApiProviderRecord("destination", "http://127.0.0.1/items", [], Method: "POST"))
         ]);
         List<StepExecutionLogRecord> stepLogs = [];
 
         var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.NewGuid(), definition,
-            _ => Task.FromResult(false), (step, _) => { stepLogs.Add(step); return Task.CompletedTask; }, _ct));
+            _ => Task.FromResult(false), null, (step, _) => { stepLogs.Add(step); return Task.CompletedTask; }, _ct));
 
         error.BlockId.ShouldBe("destination");
         var failure = stepLogs.Where(step => step.Status == "Failed").ShouldHaveSingleItem();
@@ -949,14 +914,14 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_RowsArriveFasterThanBatchDeadline_Then_KeepsOneBatch()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "deadline.csv"), "id\n1\n2\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "deadline.csv", [new("id", ColumnTypeRecord.Int64)]),
                 BatchSize: 10, MaxBatchIntervalMilliseconds: 20),
             new WriteRecord("write", new CsvProviderRecord("destination", "deadline.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.Outputs!.Select(output => output.Name).ShouldBe(["deadline_1.csv"]);
         var directory = Path.Combine(_root, "output", "runs", runId.ToString("N"));
@@ -990,7 +955,7 @@ public sealed partial class PipelineFilesTests
         }, timeout.Token);
         try
         {
-            var definition = new DefinitionRecord(2, [
+            var definition = new DefinitionRecord(1, [
                 new ReadRecord("read", new ApiProviderRecord("source", $"http://127.0.0.1:{port}/items",
                     [new("id", ColumnTypeRecord.Int64)], "items", UseLinkHeader: true),
                     BatchSize: 3, MaxBatchIntervalMilliseconds: 60000),
@@ -1055,13 +1020,13 @@ public sealed partial class PipelineFilesTests
         try
         {
             var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64) };
-            var definition = new DefinitionRecord(2, [
+            var definition = new DefinitionRecord(1, [
                 new ReadRecord("read", new ApiProviderRecord("source", $"http://127.0.0.1:{inputPort}/items",
                     schema, "items", UseLinkHeader: true), BatchSize: 3, MaxBatchIntervalMilliseconds: 50),
                 new WriteRecord("write", new ApiProviderRecord("destination", $"http://127.0.0.1:{outputPort}/items",
                     schema, Method: "POST"))
             ]);
-            var execution = _sut.Execute(definition, _ => Task.FromResult(false), timeout.Token);
+            var execution = _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, timeout.Token);
 
             var body = await outputServer.WaitAsync(timeout.Token);
             using var json = JsonDocument.Parse(body);
@@ -1103,13 +1068,13 @@ public sealed partial class PipelineFilesTests
         {
             await File.WriteAllTextAsync(Path.Combine(_root, "input/api-inherited-batches.csv"), "id\n1\n2\n3\n4\n5\n", _ct);
             var schema = new[] { new ColumnRecord("id", ColumnTypeRecord.Int64) };
-            var definition = new DefinitionRecord(2, [
+            var definition = new DefinitionRecord(1, [
                 new ReadRecord("read", new CsvProviderRecord("source", "api-inherited-batches.csv", schema), BatchSize: 3),
                 new WriteRecord("write", new ApiProviderRecord("destination", $"http://127.0.0.1:{port}/items",
                     [new ColumnRecord("id", ColumnTypeRecord.Int64)], Method: "POST"))
             ]);
 
-            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+            var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
             await server;
 
             result.RowsWritten.ShouldBe(5);
@@ -1127,13 +1092,13 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ReadUntilConditionIsMet_Then_StopsBeforeAndExcludesFirstMatchingRecord()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "ages.csv"), "age\n16\n21\n17\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "ages.csv", [new("age", ColumnTypeRecord.Int64)]),
                 new RowReadCriteriaRecord(new ComparisonRecord("age", "greaterOrEqual", "18"))),
             new WriteRecord("write", new CsvProviderRecord("destination", "prefix.csv", [], HasHeader: true))
         ]);
 
-        var result = await _sut.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.NewGuid(), definition, _ => Task.FromResult(false), null, null, _ct);
         var output = Directory.GetFiles(Path.Combine(_root, "output", "runs"), "prefix.csv", SearchOption.AllDirectories).Single();
 
         result.RowsRead.ShouldBe(2);
@@ -1145,14 +1110,14 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ReadConditionEndsPartialBatch_Then_FlushesAcceptedRows()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "ages-batched.csv"), "age\n16\n21\n17\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "ages-batched.csv", [new("age", ColumnTypeRecord.Int64)]),
                 new RowReadCriteriaRecord(new ComparisonRecord("age", "greaterOrEqual", "18")), BatchSize: 3),
             new WriteRecord("write", new CsvProviderRecord("destination", "prefix-batched.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsWritten.ShouldBe(1);
         var path = Path.Combine(_root, "output", "runs", runId.ToString("N"), result.Outputs!.Single().Name);
@@ -1163,14 +1128,14 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ReadBatchSizeIsConfigured_Then_WritesNumberedCommittedCsvParts()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "batch.csv"), "id\n1\n2\n3\n4\n5\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "batch.csv", [new("id", ColumnTypeRecord.Int64)]),
                 BatchSize: 2),
             new WriteRecord("write", new CsvProviderRecord("destination", "parts.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
         var runDirectory = Path.Combine(_root, "output", "runs", runId.ToString("N"));
 
         result.RowsRead.ShouldBe(5);
@@ -1185,7 +1150,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ReadBatchBoundariesCrossAggregate_Then_CarriesRunningTotalsForward()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "sales.csv"), "region,amount\nwest,3\nwest,4\neast,2\nwest,5\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "sales.csv", [
                 new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
             ]), BatchSize: 2),
@@ -1196,7 +1161,7 @@ public sealed partial class PipelineFilesTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
         var parts = new List<string>();
         foreach (var output in result.Outputs!)
             parts.Add(await File.ReadAllTextAsync(Path.Combine(_root, "output", "runs", runId.ToString("N"), output.Name), _ct));
@@ -1209,7 +1174,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_WholeRunAggregateHasReadBatches_Then_WritesOnlyFinalSnapshot()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "whole.csv"), "region,amount\nwest,3\nwest,4\neast,2\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "whole.csv", [
                 new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
             ]), BatchSize: 2),
@@ -1220,7 +1185,7 @@ public sealed partial class PipelineFilesTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         var output = result.Outputs!.ShouldHaveSingleItem();
         (await File.ReadAllTextAsync(Path.Combine(_root, "output", "runs", runId.ToString("N"), output.Name), _ct))
@@ -1231,7 +1196,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_FilterDropsBatchTail_Then_CommitsBeforeNextInputFails()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "boundary-error.csv"), "id\n1\n2\ninvalid\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "boundary-error.csv", [new("id", ColumnTypeRecord.Int64)]),
                 BatchSize: 2),
             new FilterRecord("filter", new ComparisonRecord("id", "less", "2")),
@@ -1239,7 +1204,7 @@ public sealed partial class PipelineFilesTests
         ]);
         var runId = Guid.NewGuid();
 
-        await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct));
+        await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct));
 
         var part = Path.Combine(_root, "output", "runs", runId.ToString("N"), "boundary_1.csv");
         (await File.ReadAllTextAsync(part, _ct)).ShouldBe("id\r\n1\r\n");
@@ -1249,7 +1214,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_AggregateBatchCompletes_Then_CommitsBeforeLaterReadFails()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "aggregate-error.csv"), "region,amount\nwest,3\nwest,4\neast,invalid\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "aggregate-error.csv", [
                 new("region", ColumnTypeRecord.String), new("amount", ColumnTypeRecord.Int64)
             ]), BatchSize: 2),
@@ -1260,7 +1225,7 @@ public sealed partial class PipelineFilesTests
         ]);
         var runId = Guid.NewGuid();
 
-        await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct));
+        await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct));
 
         var output = Path.Combine(_root, "output", "runs", runId.ToString("N"), "aggregate.csv");
         (await File.ReadAllTextAsync(output, _ct)).ShouldBe("region,total\r\nwest,7\r\n");
@@ -1270,7 +1235,7 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ReadBatchPassesThroughFilter_Then_PreservesBoundaryWithoutEmptyParts()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "batch-filter.csv"), "id,keep\n1,true\n2,false\n3,true\n4,false\n5,true\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "batch-filter.csv", [
                 new("id", ColumnTypeRecord.Int64), new("keep", ColumnTypeRecord.Boolean)
             ]), BatchSize: 2),
@@ -1279,7 +1244,7 @@ public sealed partial class PipelineFilesTests
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.Outputs!.Select(output => output.Name).ShouldBe(["filtered-parts_1.csv", "filtered-parts_2.csv", "filtered-parts_3.csv"]);
         var contents = new List<string>();
@@ -1292,14 +1257,14 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ReadBatchSizeIsOne_Then_FlushesEachRecordAsInheritedPart()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input", "interval.csv"), "id\n1\n2\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "interval.csv", [new("id", ColumnTypeRecord.Int64)]),
                 BatchSize: 1),
             new WriteRecord("write", new CsvProviderRecord("destination", "interval-parts.csv", [], HasHeader: true))
         ]);
         var runId = Guid.NewGuid();
 
-        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(runId, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.Outputs!.Select(output => output.Name).ShouldBe(["interval-parts_1.csv", "interval-parts_2.csv"]);
     }
@@ -1308,8 +1273,8 @@ public sealed partial class PipelineFilesTests
     public async Task DiscoverExcel_When_HeaderAndRowsExist_Then_InfersColumnTypes()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n25,Bia\n", _ct);
-        var export = Definition() with { Steps = [.. Definition().Steps[..^1], new ExcelOutputRecord("excel", "sample.xlsx", "Data")] };
-        await _sut.Execute(export, _ => Task.FromResult(false), _ct);
+        var export = Definition() with { Steps = [.. Definition().Steps[..^1], TestSteps.ExcelOut("excel", "sample.xlsx", "Data")] };
+        await _sut.Execute(Guid.Empty, export, _ => Task.FromResult(false), null, null, _ct);
         File.Copy(Path.Combine(_root, "output/sample.xlsx"), Path.Combine(_root, "input/sample.xlsx"));
 
         var schema = await _sut.DiscoverExcel("sample.xlsx", "Data", true, _ct);
@@ -1323,9 +1288,9 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_CsvOutputSelected_Then_WritesFilteredRowsWithEscaping()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,\"Lee, Jo\"\n17,Sam\n", _ct);
-        var definition = Definition() with { Steps = [.. Definition().Steps[..^1], new CsvOutputRecord("out", "adults.csv")] };
+        var definition = Definition() with { Steps = [.. Definition().Steps[..^1], TestSteps.CsvOut("out", "adults.csv")] };
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         result.RowsWritten.ShouldBe(1);
@@ -1339,8 +1304,8 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ExcelOutputAndInputUseNamedSheet_Then_RoundTripsRows(string extension)
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n", _ct);
-        var export = Definition() with { Steps = [.. Definition().Steps[..^1], new ExcelOutputRecord("excel", "adults" + extension, "Results")] };
-        var result = await _sut.Execute(export, _ => Task.FromResult(false), _ct);
+        var export = Definition() with { Steps = [.. Definition().Steps[..^1], TestSteps.ExcelOut("excel", "adults" + extension, "Results")] };
+        var result = await _sut.Execute(Guid.Empty, export, _ => Task.FromResult(false), null, null, _ct);
         result.RowsWritten.ShouldBe(1);
         var exported = Path.Combine(_root, "output", "adults" + extension);
         await using (var book = await Excel.OpenAsync(exported, ct: _ct))
@@ -1353,10 +1318,10 @@ public sealed partial class PipelineFilesTests
         }
         File.Copy(exported, Path.Combine(_root, "input", "adults" + extension));
         var import = new DefinitionRecord(1, [
-            new ExcelInputRecord("input", "adults" + extension, [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)], "Results"),
-            new CsvOutputRecord("output", "roundtrip" + extension + ".csv")
+            TestSteps.ExcelIn("input", "adults" + extension, [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)], "Results"),
+            TestSteps.CsvOut("output", "roundtrip" + extension + ".csv")
         ]);
-        var imported = await _sut.Execute(import, _ => Task.FromResult(false), _ct);
+        var imported = await _sut.Execute(Guid.Empty, import, _ => Task.FromResult(false), null, null, _ct);
         imported.RowsWritten.ShouldBe(1);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output", "roundtrip" + extension + ".csv"), _ct)).Replace("\r\n", "\n").ShouldBe("age,full_name\n32,Ana\n");
     }
@@ -1365,13 +1330,13 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ParquetInputSelected_Then_ReadsTypedRows()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n17,Sam\n", _ct);
-        await _sut.Execute(Definition(), _ => Task.FromResult(false), _ct);
+        await _sut.Execute(Guid.Empty, Definition(), _ => Task.FromResult(false), null, null, _ct);
         File.Copy(Path.Combine(_root, "output/adults.parquet"), Path.Combine(_root, "input/adults.parquet"));
         var import = new DefinitionRecord(1, [
-            new ParquetInputRecord("input", "adults.parquet", [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)]),
-            new CsvOutputRecord("output", "from-parquet.csv")
+            TestSteps.ParquetIn("input", "adults.parquet", [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)]),
+            TestSteps.CsvOut("output", "from-parquet.csv")
         ]);
-        var result = await _sut.Execute(import, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, import, _ => Task.FromResult(false), null, null, _ct);
         result.RowsRead.ShouldBe(1);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/from-parquet.csv"), _ct)).Replace("\r\n", "\n").ShouldBe("age,full_name\n32,Ana\n");
     }
@@ -1380,15 +1345,15 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ExcelSheetIsMissing_Then_DoesNotPublishOutput()
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n", _ct);
-        var export = Definition() with { Steps = [.. Definition().Steps[..^1], new ExcelOutputRecord("excel", "source.xlsx", "Actual")] };
-        await _sut.Execute(export, _ => Task.FromResult(false), _ct);
+        var export = Definition() with { Steps = [.. Definition().Steps[..^1], TestSteps.ExcelOut("excel", "source.xlsx", "Actual")] };
+        await _sut.Execute(Guid.Empty, export, _ => Task.FromResult(false), null, null, _ct);
         File.Copy(Path.Combine(_root, "output/source.xlsx"), Path.Combine(_root, "input/source.xlsx"));
         var import = new DefinitionRecord(1, [
-            new ExcelInputRecord("input", "source.xlsx", [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)], "Missing"),
-            new CsvOutputRecord("output", "should-not-exist.csv")
+            TestSteps.ExcelIn("input", "source.xlsx", [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)], "Missing"),
+            TestSteps.CsvOut("output", "should-not-exist.csv")
         ]);
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(import, _ => Task.FromResult(false), _ct));
-        error.BlockId.ShouldBe("input");
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, import, _ => Task.FromResult(false), null, null, _ct));
+        error.BlockId.ShouldBe("input-provider");
         File.Exists(Path.Combine(_root, "output/should-not-exist.csv")).ShouldBeFalse();
         Directory.GetFiles(Path.Combine(_root, "output"), "*.tmp").ShouldBeEmpty();
     }
@@ -1399,15 +1364,15 @@ public sealed partial class PipelineFilesTests
     public async Task Execute_When_ExcelHasNoHeader_Then_FirstRowIsPreserved(string extension)
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n25,Bia\n", _ct);
-        var export = Definition() with { Steps = [.. Definition().Steps[..^1], new ExcelOutputRecord("excel", "noheader" + extension, "Data", HasHeader: false)] };
-        await _sut.Execute(export, _ => Task.FromResult(false), _ct);
+        var export = Definition() with { Steps = [.. Definition().Steps[..^1], TestSteps.ExcelOut("excel", "noheader" + extension, "Data", HasHeader: false)] };
+        await _sut.Execute(Guid.Empty, export, _ => Task.FromResult(false), null, null, _ct);
         File.Copy(Path.Combine(_root, "output", "noheader" + extension), Path.Combine(_root, "input", "noheader" + extension));
         var import = new DefinitionRecord(1, [
-            new ExcelInputRecord("input", "noheader" + extension, [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)], "Data", HasHeader: false),
-            new CsvOutputRecord("output", "noheader.csv")
+            TestSteps.ExcelIn("input", "noheader" + extension, [new("age", ColumnTypeRecord.Int64), new("full_name", ColumnTypeRecord.String)], "Data", HasHeader: false),
+            TestSteps.CsvOut("output", "noheader.csv")
         ]);
 
-        var result = await _sut.Execute(import, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, import, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(2);
         (await File.ReadAllTextAsync(Path.Combine(_root, "output/noheader.csv"), _ct)).Replace("\r\n", "\n").ShouldBe("age,full_name\n32,Ana\n25,Bia\n");
@@ -1439,17 +1404,17 @@ public sealed partial class PipelineFilesTests
         }, _ct);
         try
         {
-            var api = new HttpInputStep("api", $"http://127.0.0.1:{port}/items", [], dataPath, Format: format);
+            var api = new HttpDataProvider("api", $"http://127.0.0.1:{port}/items", [], dataPath, Format: format);
             var discovery = await _sut.DiscoverApi(api, _ct);
             discovery.Schema.Select(column => column.Name).ShouldBe(["id"]);
             discovery.DataPaths.ShouldContain(format == "json" ? "payload.items" : "items");
             var schema = discovery.Schema;
             var definition = new DefinitionRecord(1, [
-                new ApiInputRecord("api", $"http://127.0.0.1:{port}/items", schema, dataPath, Format: format),
-                new CsvOutputRecord("out", "api.csv")
+                TestSteps.ApiIn("api", $"http://127.0.0.1:{port}/items", schema, dataPath, Format: format),
+                TestSteps.CsvOut("out", "api.csv")
             ]);
 
-            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+            var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
             result.RowsRead.ShouldBe(2);
             result.RowsWritten.ShouldBe(2);
@@ -1491,11 +1456,11 @@ public sealed partial class PipelineFilesTests
         try
         {
             var definition = new DefinitionRecord(1, [
-                new ApiInputRecord("api", $"http://127.0.0.1:{port}/items", [new("id", ColumnTypeRecord.Int64)], "items", UseLinkHeader: true),
-                new CsvOutputRecord("out", "pages.csv")
+                TestSteps.ApiIn("api", $"http://127.0.0.1:{port}/items", [new("id", ColumnTypeRecord.Int64)], "items", UseLinkHeader: true),
+                TestSteps.CsvOut("out", "pages.csv")
             ]);
 
-            var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+            var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
             result.RowsRead.ShouldBe(2);
             (await File.ReadAllTextAsync(Path.Combine(_root, "output/pages.csv"), _ct)).Replace("\r\n", "\n").ShouldBe("id\n1\n2\n");
@@ -1533,15 +1498,15 @@ public sealed partial class PipelineFilesTests
         try
         {
             var url = $"http://127.0.0.1:{port}/items";
-            var api = new HttpInputStep("api", url, [], "data.rows");
+            var api = new HttpDataProvider("api", url, [], "data.rows");
             var discovery = await _sut.DiscoverApi(api, _ct);
             discovery.Schema.Select(column => column.Name).ShouldBe(["customer.id"]);
             discovery.DataPaths.ShouldContain("data.rows");
 
-            var result = await _sut.Execute(new DefinitionRecord(1, [
-                new ApiInputRecord("api", url, discovery.Schema, "data.rows"),
-                new CsvOutputRecord("out", "nested.csv")
-            ]), _ => Task.FromResult(false), _ct);
+            var result = await _sut.Execute(Guid.Empty, new DefinitionRecord(1, [
+                TestSteps.ApiIn("api", url, discovery.Schema, "data.rows"),
+                TestSteps.CsvOut("out", "nested.csv")
+            ]), _ => Task.FromResult(false), null, null, _ct);
 
             result.RowsRead.ShouldBe(2);
             (await File.ReadAllTextAsync(Path.Combine(_root, "output/nested.csv"), _ct))
@@ -1559,7 +1524,7 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\nsecret-invalid-value,Ana\n", _ct);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Definition(), _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, Definition(), _ => Task.FromResult(false), null, null, _ct));
 
         error.BlockId.ShouldBe("map");
         error.Message.ShouldNotContain("secret-invalid-value");
@@ -1573,10 +1538,10 @@ public sealed partial class PipelineFilesTests
         var output = Path.Combine(_root, "output/adults.parquet");
         await File.WriteAllTextAsync(output, "keep me", _ct);
 
-        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Definition(), _ => Task.FromResult(false), _ct));
+        var error = await Should.ThrowAsync<PipelineDataException>(() => _sut.Execute(Guid.Empty, Definition(), _ => Task.FromResult(false), null, null, _ct));
 
         error.Message.ShouldBe("Output already exists; choose a different filename.");
-        error.BlockId.ShouldBe("out");
+        error.BlockId.ShouldBe("out-provider");
         (await File.ReadAllTextAsync(output, _ct)).ShouldBe("keep me");
     }
 
@@ -1595,7 +1560,7 @@ public sealed partial class PipelineFilesTests
         }
         async Task<bool> Run()
         {
-            try { await _sut.Execute(Definition(), WaitForBoth, timeout.Token); return true; }
+            try { await _sut.Execute(Guid.Empty, Definition(), WaitForBoth, null, null, timeout.Token); return true; }
             catch (PipelineDataException) { return false; }
         }
 
@@ -1613,7 +1578,7 @@ public sealed partial class PipelineFilesTests
     {
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), "age,name\n32,Ana\n", _ct);
 
-        await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Definition(), _ => Task.FromResult(true), _ct));
+        await Should.ThrowAsync<OperationCanceledException>(() => _sut.Execute(Guid.Empty, Definition(), _ => Task.FromResult(true), null, null, _ct));
 
         Directory.GetFiles(Path.Combine(_root, "output")).ShouldBeEmpty();
     }
@@ -1623,7 +1588,7 @@ public sealed partial class PipelineFilesTests
     {
         var rows = string.Join('\n', Enumerable.Range(1, 1500).Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         await File.WriteAllTextAsync(Path.Combine(_root, "input/data.csv"), $"id\n{rows}\n", _ct);
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new CsvProviderRecord("source", "data.csv", [new("id", ColumnTypeRecord.Int64)]),
                 new EndOfInputReadCriteriaRecord()),
             new WriteRecord("write", new CsvProviderRecord("output", "interrupted.csv", []))

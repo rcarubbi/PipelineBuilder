@@ -1,11 +1,11 @@
-import type { ReadCriterion, V2Step, DataProvider } from './types';
+import type { ReadCriterion, Step, DataProvider } from './types';
 
 // Frontend copy for immediate designer feedback; the backend Domain is authoritative.
 const hasCriterion = (candidate: ReadCriterion | undefined, kind: ReadCriterion['kind']): boolean =>
   candidate !== undefined && (candidate.kind === kind ||
     (candidate.kind === 'logical' && candidate.children.some(child => hasCriterion(child, kind))));
 
-export function validateRunningAggregation(steps: V2Step[]) {
+export function validateRunningAggregation(steps: Step[]) {
   const read = steps[0];
   const write = steps.at(-1);
   const continuous = (criterion: ReadCriterion | undefined) => hasCriterion(criterion, 'manualStop') && !hasCriterion(criterion, 'endOfInput');

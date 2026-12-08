@@ -7,7 +7,7 @@ import { api } from './pipeline/api';
 import { compileWorkspace, definitionToWorkspace, seedWorkspace } from './blockly/workspace';
 import { pipelineTemplates } from './pipeline/templates';
 import { parseImport } from './pipeline/exchange';
-import type { Definition, Run, SavedPipeline } from './pipeline/types';
+import type { Run, SavedPipeline } from './pipeline/types';
 
 vi.mock('./pipeline/api', () => ({ api: {
   load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn(),
@@ -23,12 +23,14 @@ vi.mock('./blockly/BlockEditor', async () => {
   }, ref) {
     const [workspace] = useState(() => new Blockly.Workspace());
     useImperativeHandle(ref, () => ({ workspace: () => workspace }));
+    // Mount-only, like the real BlockEditor: later prop changes must not reload the workspace.
     useEffect(() => {
       setTriggerEnvironmentOptions(workspace, environments);
       if (initialWorkspace) Blockly.serialization.workspaces.load(initialWorkspace, workspace);
       else seedWorkspace(workspace);
       onReady();
       return () => workspace.dispose();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     return <div aria-label="Test block editor" data-environments={JSON.stringify(Object.fromEntries(
      workspace.getTopBlocks(false).filter(block => block.type === 'define_environment').map(block => [
@@ -138,26 +140,6 @@ it('does not save or increment revision when the saved pipeline is unchanged', a
   await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }));
   expect(api.save).not.toHaveBeenCalled();
   expect(screen.getByText('Revision 4 · saved')).toBeInTheDocument();
-});
-
-it('upgrades a saved version 1 definition when saved from the migrated canvas', async () => {
-  const definition: Definition = { formatVersion: 1, steps: [
-    { type: 'csv', id: 'legacy-read', path: 'input.csv', schema: [{ name: 'id', type: 'int64', nullable: false }], delimiter: ',', hasHeader: true },
-    { type: 'parquet', id: 'legacy-write', path: 'output.parquet' },
-  ] };
-  const legacyPipeline = { ...saved, document: { ...saved.document, definition, workspace: {} } };
-  vi.mocked(api.save).mockResolvedValueOnce({ ...legacyPipeline, revision: saved.revision + 1 });
-  const user = userEvent.setup();
-  render(<App pipelineId={legacyPipeline.id} initialPipeline={legacyPipeline} />);
-
-  const save = await screen.findByRole('button', { name: 'Save' });
-  await waitFor(() => expect(save).toBeEnabled());
-  await user.click(save);
-
-  await waitFor(() => expect(api.save).toHaveBeenCalledOnce());
-  const updated = vi.mocked(api.save).mock.calls[0][2];
-  expect(updated.definition.formatVersion).toBe(2);
-  expect(updated.definition.steps.map(step => step.type)).toEqual(['read', 'write']);
 });
 
 it('recognizes reverted edits and saves only actual changes', async () => {
@@ -435,7 +417,7 @@ it('switches between the canvas and a read-only executable JSON view without los
     expect(preview).toBeInTheDocument();
     return preview!;
   });
-  expect(view.textContent).toContain('"formatVersion": 2');
+  expect(view.textContent).toContain('"formatVersion": 1');
   expect(JSON.parse(view.textContent!)).toEqual({ ...saved.document.definition, environments: saved.document.environments });
   expect(view.querySelectorAll('.json-token-property').length).toBeGreaterThan(0);
   expect(json.queryByRole('textbox')).not.toBeInTheDocument();
@@ -492,7 +474,7 @@ it('saves the join example with its default environment so it can run immediatel
     expect.objectContaining({ environments: { development: {} } })));
 });
 
-it('persists the fallback environment before running an older saved join template', async () => {
+it('persists the fallback environment before running a saved pipeline without environments', async () => {
   const template = pipelineTemplates.find(item => item.id === 'api-orders-territory-join')!;
   const existing: SavedPipeline = {
     id: 'pipeline-1', revision: 4,

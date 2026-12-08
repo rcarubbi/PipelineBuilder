@@ -183,8 +183,8 @@ it('imports a JSON definition from the pipeline list', async () => {
   await screen.findByText('Customers');
 
   const definition = { formatVersion: 1, steps: [
-    { type: 'csv', id: 'csv', path: 'input.csv', delimiter: ',', hasHeader: true, schema: [{ name: 'id', type: 'int64', nullable: false }] },
-    { type: 'parquet', id: 'parquet', path: 'output.parquet' },
+    { type: 'read', id: 'csv', provider: { providerType: 'csv', id: 'csv-provider', path: 'input.csv', delimiter: ',', hasHeader: true, schema: [{ name: 'id', type: 'int64', nullable: false }] } },
+    { type: 'write', id: 'parquet', provider: { providerType: 'parquet', id: 'parquet-provider', path: 'output.parquet' } },
   ] };
   const file = new File([JSON.stringify(definition)], 'Imported.json', { type: 'application/json' });
   const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;

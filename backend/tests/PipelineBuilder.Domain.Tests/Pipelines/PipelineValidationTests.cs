@@ -181,10 +181,10 @@ public sealed class PipelineValidationTests
     private PipelineDefinition _sut = null!;
     public PipelineValidationTests() => CreateSut();
     private void CreateSut() => _sut = new(1, [
-        new CsvStep("csv", "customers.csv", [new("Age", ColumnType.String)]),
+        DomainSteps.CsvIn("csv", "customers.csv", [new("Age", ColumnType.String)]),
         new MapStep("map", [new("Age", new("age", ColumnType.Int64))]),
         new FilterStep("filter", new ComparisonPredicate("age", ComparisonOperator.GreaterOrEqual, "18")),
-        new ParquetStep("parquet", "adults.parquet")
+        DomainSteps.ParquetOut("parquet", "adults.parquet")
     ]);
 
     [TestMethod]
@@ -210,8 +210,8 @@ public sealed class PipelineValidationTests
     [TestMethod]
     public void Analyze_When_FilterConstantHasWrongType_Then_RejectsDefinition()
     {
-        _sut = _sut with { Steps = [new CsvStep("csv", "in.csv", [new("age", ColumnType.Int64)]),
-            new FilterStep("filter", new ComparisonPredicate("age", ComparisonOperator.Equal, "not-an-integer")), new ParquetStep("out", "out.parquet")] };
+        _sut = _sut with { Steps = [DomainSteps.CsvIn("csv", "in.csv", [new("age", ColumnType.Int64)]),
+            new FilterStep("filter", new ComparisonPredicate("age", ComparisonOperator.Equal, "not-an-integer")), DomainSteps.ParquetOut("out", "out.parquet")] };
 
         var result = PipelineValidation.Analyze(_sut);
 
@@ -222,9 +222,9 @@ public sealed class PipelineValidationTests
     public void Analyze_When_ValidateRowsUsesCurrentSchema_Then_PreservesSchema()
     {
         _sut = new(1, [
-            new CsvStep("csv", "in.csv", [new("age", ColumnType.Int64)]),
+            DomainSteps.CsvIn("csv", "in.csv", [new("age", ColumnType.Int64)]),
             new ValidateRowsStep("validate", [new("adult", new ComparisonPredicate("age", ComparisonOperator.GreaterOrEqual, "18"))]),
-            new ParquetStep("out", "out.parquet")
+            DomainSteps.ParquetOut("out", "out.parquet")
         ]);
 
         var result = PipelineValidation.Analyze(_sut);
@@ -238,9 +238,9 @@ public sealed class PipelineValidationTests
     public void Analyze_When_ValidationRuleUsesUnknownColumn_Then_RejectsDefinition()
     {
         _sut = new(1, [
-            new CsvStep("csv", "in.csv", [new("age", ColumnType.Int64)]),
+            DomainSteps.CsvIn("csv", "in.csv", [new("age", ColumnType.Int64)]),
             new ValidateRowsStep("validate", [new("adult", new NullPredicate("missing", true))]),
-            new ParquetStep("out", "out.parquet")
+            DomainSteps.ParquetOut("out", "out.parquet")
         ]);
 
         PipelineValidation.Analyze(_sut).Issues.ShouldContain(issue => issue.BlockId == "validate" && issue.Message.Contains("Unknown filter column"));
@@ -250,13 +250,13 @@ public sealed class PipelineValidationTests
     public void Analyze_When_AggregateIsValid_Then_EmitsGroupedOutputSchema()
     {
         _sut = new(1, [
-            new CsvStep("csv", "in.csv", [new("region", ColumnType.String), new("sales", ColumnType.Decimal, true)]),
+            DomainSteps.CsvIn("csv", "in.csv", [new("region", ColumnType.String), new("sales", ColumnType.Decimal, true)]),
             new GroupAggregateStep("aggregate", ["region"], [
                 new(null, new("rows", ColumnType.Int64), AggregateOperation.Count),
                 new("sales", new("total", ColumnType.Decimal, true), AggregateOperation.Sum),
                 new("sales", new("max", ColumnType.Decimal, true), AggregateOperation.Max),
             ]),
-            new CsvOutputStep("out", "out.csv")
+            DomainSteps.CsvOut("out", "out.csv")
         ]);
 
         var result = PipelineValidation.Analyze(_sut);
@@ -272,11 +272,11 @@ public sealed class PipelineValidationTests
     public void Analyze_When_AggregateHasInvalidSourceOrGroupLimit_Then_RejectsDefinition()
     {
         _sut = new(1, [
-            new CsvStep("csv", "in.csv", [new("region", ColumnType.String), new("sales", ColumnType.String)]),
+            DomainSteps.CsvIn("csv", "in.csv", [new("region", ColumnType.String), new("sales", ColumnType.String)]),
             new GroupAggregateStep("aggregate", ["missing"], [
                 new("sales", new("total", ColumnType.Decimal), AggregateOperation.Sum),
             ], 50001),
-            new CsvOutputStep("out", "out.csv")
+            DomainSteps.CsvOut("out", "out.csv")
         ]);
 
         var issues = PipelineValidation.Analyze(_sut).Issues;
@@ -290,10 +290,10 @@ public sealed class PipelineValidationTests
     public void Analyze_When_LookupIsValid_Then_AppendsNullableColumns()
     {
         _sut = new(1, [
-            new CsvStep("csv", "in.csv", [new("id", ColumnType.Int64)]),
+            DomainSteps.CsvIn("csv", "in.csv", [new("id", ColumnType.Int64)]),
             new LookupStep("lookup", new(new CsvDataProvider("reference", "reference.csv", [new("key", ColumnType.Int64), new("region", ColumnType.String)])),
                 "id", "key", [new("region", new("region", ColumnType.String, true))], LookupMissingAction.Keep),
-            new CsvOutputStep("out", "out.csv")
+            DomainSteps.CsvOut("out", "out.csv")
         ]);
 
         var result = PipelineValidation.Analyze(_sut);
@@ -306,10 +306,10 @@ public sealed class PipelineValidationTests
     public void Analyze_When_LookupKeysHaveDifferentTypesOrOutputCollides_Then_RejectsDefinition()
     {
         _sut = new(1, [
-            new CsvStep("csv", "in.csv", [new("id", ColumnType.Int64), new("region", ColumnType.String)]),
+            DomainSteps.CsvIn("csv", "in.csv", [new("id", ColumnType.Int64), new("region", ColumnType.String)]),
             new LookupStep("lookup", new(new CsvDataProvider("reference", "reference.csv", [new("key", ColumnType.String), new("area", ColumnType.String)])),
                 "id", "key", [new("area", new("region", ColumnType.String, true))]),
-            new CsvOutputStep("out", "out.csv")
+            DomainSteps.CsvOut("out", "out.csv")
         ]);
 
         var issues = PipelineValidation.Analyze(_sut).Issues;
@@ -322,12 +322,12 @@ public sealed class PipelineValidationTests
     public void Analyze_When_CompositeLeftJoinIsValid_Then_AppendsNullableReferenceColumns()
     {
         _sut = new(1, [
-            new CsvStep("csv", "trades.csv", [new("account", ColumnType.Int64), new("symbol", ColumnType.String)]),
+            DomainSteps.CsvIn("csv", "trades.csv", [new("account", ColumnType.Int64), new("symbol", ColumnType.String)]),
             new JoinStep("join", new(new ParquetDataProvider("reference", "accounts.parquet",
                 [new("account_id", ColumnType.Int64), new("ticker", ColumnType.String), new("region", ColumnType.String)])),
                 [new("account", "account_id"), new("symbol", "ticker")],
                 [new("region", new("region", ColumnType.String, true))]),
-            new CsvOutputStep("out", "enriched.csv")
+            DomainSteps.CsvOut("out", "enriched.csv")
         ]);
 
         var result = PipelineValidation.Analyze(_sut);
@@ -342,11 +342,11 @@ public sealed class PipelineValidationTests
     public void Analyze_When_JoinHasDuplicateKeyOrOutputCollision_Then_RejectsDefinition()
     {
         _sut = new(1, [
-            new CsvStep("csv", "trades.csv", [new("account", ColumnType.Int64)]),
+            DomainSteps.CsvIn("csv", "trades.csv", [new("account", ColumnType.Int64)]),
             new JoinStep("join", new(new CsvDataProvider("reference", "accounts.csv", [new("account_id", ColumnType.String), new("region", ColumnType.String)])),
                 [new("account", "account_id"), new("account", "account_id")],
                 [new("region", new("account", ColumnType.String, true))]),
-            new CsvOutputStep("out", "enriched.csv")
+            DomainSteps.CsvOut("out", "enriched.csv")
         ]);
 
         var issues = PipelineValidation.Analyze(_sut).Issues;
@@ -360,9 +360,9 @@ public sealed class PipelineValidationTests
     public void Analyze_When_ApiInputUsesServerSecretReference_Then_AcceptsApiSource()
     {
         var pipeline = new PipelineDefinition(1, [
-            new HttpInputStep("api", "https://example.com/items", [new("id", ColumnType.Int64)],
-                Authentication: "bearer", Token: "${secret.API_TOKEN}", DataPath: "data.items"),
-            new CsvOutputStep("out", "items.csv")
+            DomainSteps.HttpIn("api", "https://example.com/items", [new("id", ColumnType.Int64)],
+                authentication: "bearer", token: "${secret.API_TOKEN}", dataPath: "data.items"),
+            DomainSteps.CsvOut("out", "items.csv")
         ]);
 
         PipelineValidation.Analyze(pipeline).Issues.ShouldBeEmpty();
@@ -372,21 +372,21 @@ public sealed class PipelineValidationTests
     public void Analyze_When_ApiInputContainsLiteralCredential_Then_RejectsIt()
     {
         var pipeline = new PipelineDefinition(1, [
-            new HttpInputStep("api", "https://example.com/items", [new("id", ColumnType.Int64)],
-                Authentication: "bearer", Token: "do-not-store"),
-            new CsvOutputStep("out", "items.csv")
+            DomainSteps.HttpIn("api", "https://example.com/items", [new("id", ColumnType.Int64)],
+                authentication: "bearer", token: "do-not-store"),
+            DomainSteps.CsvOut("out", "items.csv")
         ]);
 
-        PipelineValidation.Analyze(pipeline).Issues.ShouldContain(issue => issue.BlockId == "api" && issue.Message.Contains("server-side"));
+        PipelineValidation.Analyze(pipeline).Issues.ShouldContain(issue => issue.BlockId == "api-provider" && issue.Message.Contains("server-side"));
     }
 
     [TestMethod]
     public void Analyze_When_PostgresInputUsesSecretPassword_Then_AcceptsExternalSource()
     {
         var pipeline = new PipelineDefinition(1, [
-            new SqlInputStep("postgres", "db.example", "5432", "customers", "reader", "${secret.PG_PASSWORD}", "Require",
+            DomainSteps.SqlIn("postgres", "db.example", "5432", "customers", "reader", "${secret.PG_PASSWORD}", "Require",
                 "SELECT id FROM customers", [new("id", ColumnType.Int64)]),
-            new CsvOutputStep("out", "customers.csv")
+            DomainSteps.CsvOut("out", "customers.csv")
         ]);
 
         PipelineValidation.Analyze(pipeline).Issues.ShouldBeEmpty();
@@ -396,12 +396,12 @@ public sealed class PipelineValidationTests
     public void Analyze_When_PostgresInputContainsLiteralPassword_Then_RejectsIt()
     {
         var pipeline = new PipelineDefinition(1, [
-            new SqlInputStep("postgres", "db.example", "5432", "customers", "reader", "plain-text", "Require",
+            DomainSteps.SqlIn("postgres", "db.example", "5432", "customers", "reader", "plain-text", "Require",
                 "SELECT id FROM customers", [new("id", ColumnType.Int64)]),
-            new CsvOutputStep("out", "customers.csv")
+            DomainSteps.CsvOut("out", "customers.csv")
         ]);
 
-        PipelineValidation.Analyze(pipeline).Issues.ShouldContain(issue => issue.BlockId == "postgres" && issue.Message.Contains("server-side"));
+        PipelineValidation.Analyze(pipeline).Issues.ShouldContain(issue => issue.BlockId == "postgres-provider" && issue.Message.Contains("server-side"));
     }
 
     [TestMethod]
@@ -410,7 +410,7 @@ public sealed class PipelineValidationTests
         var pipeline = new PipelineDefinition(1, [
             new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("age", ColumnType.Int64)]),
                 ReadCriteria.Match(new ComparisonPredicate("age", ComparisonOperator.Less, "18")), MaxRecords: 100),
-            new ParquetStep("out", "out.parquet")
+            DomainSteps.ParquetOut("out", "out.parquet")
         ]);
 
         PipelineValidation.Analyze(pipeline).Issues.ShouldBeEmpty();
@@ -422,7 +422,7 @@ public sealed class PipelineValidationTests
         var pipeline = new PipelineDefinition(1, [
             new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("age", ColumnType.Int64)]),
                 ReadCriteria.Match(new ComparisonPredicate("age", ComparisonOperator.Less, "18")), MaxRecords: 0),
-            new ParquetStep("out", "out.parquet")
+            DomainSteps.ParquetOut("out", "out.parquet")
         ]);
 
         var issues = PipelineValidation.Analyze(pipeline).Issues;

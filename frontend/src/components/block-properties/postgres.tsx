@@ -10,7 +10,7 @@ import { getBlockData, updateBlockData } from '../../blockly/blockData';
 import type { SectionProps } from './types';
 
 export const postgresSection = {
-  matches: (block: Blockly.Block) => block.type === 'provider_postgres' || block.type === 'pipeline_postgresInput' || block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_postgres',
+  matches: (block: Blockly.Block) => block.type === 'provider_postgres' || block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_postgres',
   Component: PostgresSection,
 };
 

@@ -32,48 +32,19 @@ public sealed class PipelineFilesEndpointsTests
     [TestMethod]
     public async Task Execute_When_EndpointsAreInMemory_Then_ComposesSourceTransformsAndSink()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "in.csv", Schema)),
             new FilterRecord("filter", new ComparisonRecord("id", PredicateOperators.Greater, "1")),
             new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
         ]);
 
-        var result = await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
+        var result = await _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct);
 
         result.RowsRead.ShouldBe(3);
         result.RowsWritten.ShouldBe(2);
         _endpoints.Written.Select(row => row["id"]).ShouldBe([2L, 3L]);
         _endpoints.Disposed.ShouldBe(["source", "sink"], ignoreOrder: true);
-    }
-
-    [TestMethod]
-    public async Task Execute_When_DefinitionUsesLegacyCsvSteps_Then_EndpointsReceiveUpgradedProviders()
-    {
-        var definition = new DefinitionRecord(1,
-        [
-            new CsvRecord("in", "in.csv", Schema),
-            new CsvOutputRecord("out", "out.csv", ";", false)
-        ]);
-
-        await _sut.Execute(definition, _ => Task.FromResult(false), _ct);
-
-        _endpoints.SourceProvider.ShouldBeOfType<CsvDataProvider>().Id.ShouldBe("in");
-        _endpoints.SinkProvider.ShouldBeOfType<CsvDataProvider>().ShouldSatisfyAllConditions(
-            provider => provider.Id.ShouldBe("out"),
-            provider => provider.Delimiter.ShouldBe(";"),
-            provider => provider.HasHeader.ShouldBeFalse());
-    }
-
-    [TestMethod]
-    public void Supports_When_AnyDomainProviderTypeIsChecked_Then_EveryTypeHasEndpoints()
-    {
-        var paths = new ServerPaths(Options.Create(new PipelineFileOptions()), new TestEnvironment { ContentRootPath = Path.GetTempPath() });
-        var endpoints = new RowEndpoints(paths, ResiliencePipeline.Empty,
-            new PipelineApiClient(new HttpClient(), Options.Create(new PipelineApiOptions())), null, null);
-        var providerTypes = typeof(DataProvider).Assembly.GetTypes().Where(type => !type.IsAbstract && type.IsSubclassOf(typeof(DataProvider)));
-
-        providerTypes.ShouldAllBe(type => endpoints.Supports(type));
     }
 
     private sealed class MemoryEndpoints(long[] ids) : IRowEndpoints

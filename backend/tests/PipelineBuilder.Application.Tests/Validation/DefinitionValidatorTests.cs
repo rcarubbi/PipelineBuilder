@@ -16,7 +16,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public async Task ValidateAsync_When_V2ReadAndWriteUseSeparateProviders_Then_AcceptsDefinition()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new ParquetProviderRecord("destination", "output.parquet"))
@@ -31,7 +31,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public async Task ValidateAsync_When_ProviderCapabilityDoesNotMatchAction_Then_RejectsDefinition()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new ApiProviderRecord("destination", "https://example.test", Schema))
@@ -45,7 +45,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public async Task ValidateAsync_When_PostgresIsWriteDestination_Then_AcceptsItsSettings()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new PostgresProviderRecord("destination", "db.example", "5432", "sales", "writer",
@@ -61,7 +61,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public async Task ValidateAsync_When_ApiIsWriteDestination_Then_AcceptsWriteVerbs()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new ApiProviderRecord("destination", "https://api.example.test/items", [], Method: "PATCH", BatchSize: 4))
@@ -76,7 +76,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public void Analyze_When_ApiWriteBatchSizeExceedsLimit_Then_RejectsDefinition()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new ApiProviderRecord("destination", "https://api.example.test/items", [], Method: "POST", BatchSize: 1025))
@@ -90,7 +90,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public void Analyze_When_PostgresUpsertKeyIsNotAnOutputColumn_Then_RejectsDefinition()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new PostgresProviderRecord("destination", "db.example", "5432", "sales", "writer",
@@ -106,7 +106,7 @@ public sealed class DefinitionValidatorTests
     public void Create_When_PostgresTargetUsesEnvironmentVariables_Then_ResolvesTargetIdentifiers()
     {
         using var workspace = JsonDocument.Parse("{}");
-        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("PostgreSQL output", new DefinitionRecord(2,
+        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("PostgreSQL output", new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
             new WriteRecord("write", new PostgresProviderRecord("destination", "db.example", "5432", "sales", "writer",
@@ -127,13 +127,10 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public async Task ValidateAsync_When_JoinUsesUnsupportedProvider_Then_RejectsDefinition()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "input.csv", Schema)),
-            new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("name", new("joined_name", ColumnTypeRecord.String, true))])
-            {
-                Provider = new RabbitMqProviderRecord("reference", "broker", "5672", "user", "", "/", "rows", "", "", Schema)
-            },
+            new JoinRecord("join", new RabbitMqProviderRecord("reference", "broker", "5672", "user", "", "/", "rows", "", "", Schema), Keys: [new("id", "id")], Columns: [new("name", new("joined_name", ColumnTypeRecord.String, true))]),
             new WriteRecord("write", new ParquetProviderRecord("destination", "output.parquet"))
         ]);
 
@@ -145,7 +142,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public async Task ValidateAsync_When_ActionAndProviderIdsAreDuplicated_Then_RejectsDefinition()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("same", new CsvProviderRecord("same", "input.csv", Schema)),
             new WriteRecord("write", new ParquetProviderRecord("destination", "output.parquet"))
@@ -160,7 +157,7 @@ public sealed class DefinitionValidatorTests
     public void Create_When_V2ProviderUsesEnvironmentExpression_Then_ResolvesItIntoRunSnapshot()
     {
         using var workspace = JsonDocument.Parse("{}");
-        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("Input", new DefinitionRecord(2,
+        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("Input", new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "expression", Schema, PathExpression: new TextEnvironmentRecord("input-path", "INPUT_FILE"))),
             new WriteRecord("write", new ParquetProviderRecord("destination", "result.parquet"))
@@ -182,7 +179,7 @@ public sealed class DefinitionValidatorTests
         var provider = new RabbitMqProviderRecord("stop-provider", "${env.RMQ_HOST}", "5672", "pipeline",
             "${secret.RMQ_PASSWORD}", "/", "", "control", "stop", []);
         var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 3, new DocumentRecord("Continuous input",
-            new DefinitionRecord(2, [
+            new DefinitionRecord(1, [
                 new ReadRecord("read", new RabbitMqProviderRecord("source", "broker", "5672", "pipeline", "${secret.PASSWORD}",
                     "/", "orders", "", "", [new("id", ColumnTypeRecord.Int64)], AcknowledgmentMode: "OnReceipt"),
                     new ManualStopReadCriteriaRecord()),
@@ -203,7 +200,7 @@ public sealed class DefinitionValidatorTests
     [TestMethod]
     public void Analyze_When_V2ProviderSettingsAreInvalid_Then_AttributesIssueToProviderBlock()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new PostgresProviderRecord("postgres-provider", "db", "5432", "sales", "reader", "plaintext", "Require", "SELECT id FROM orders", Schema)),
             new WriteRecord("write", new ParquetProviderRecord("destination", "out.parquet"))
@@ -215,36 +212,19 @@ public sealed class DefinitionValidatorTests
     }
 
     [TestMethod]
-    public async Task ValidateAsync_When_V1ProviderSpecificStepsAreStored_Then_AcceptsLegacyDefinition()
+    public void Serialization_When_V2ActionsContainProviders_Then_RoundTripsProviderDiscriminators()
     {
         var definition = new DefinitionRecord(1,
         [
-            new CsvRecord("read", "input.csv", Schema),
-            new ParquetRecord("write", "output.parquet")
-        ]);
-
-        var result = await new DefinitionValidator().ValidateAsync(definition);
-
-        result.IsValid.ShouldBeTrue();
-    }
-
-    [TestMethod]
-    public void Serialization_When_V2ActionsContainProviders_Then_RoundTripsProviderDiscriminators()
-    {
-        var definition = new DefinitionRecord(2,
-        [
             new ReadRecord("read", new PostgresProviderRecord("source", "db", "5432", "sales", "reader", "${secret.PASSWORD}", "Require", "SELECT id FROM orders", Schema)),
-            new LookupRecord("lookup", Key: "id", LookupKey: "id", Columns: [new("id", new("order_id", ColumnTypeRecord.Int64, true))])
-            {
-                Provider = new CsvProviderRecord("reference", "lookup.csv", Schema)
-            },
+            new LookupRecord("lookup", new CsvProviderRecord("reference", "lookup.csv", Schema), Key: "id", LookupKey: "id", Columns: [new("id", new("order_id", ColumnTypeRecord.Int64, true))]),
             new WriteRecord("write", new ExcelProviderRecord("destination", "output.xlsx", Sheet: "Results"))
         ]);
 
         var restored = JsonSerializer.Deserialize<DefinitionRecord>(JsonSerializer.Serialize(definition));
 
         restored.ShouldNotBeNull();
-        restored.FormatVersion.ShouldBe(2);
+        restored.FormatVersion.ShouldBe(1);
         restored.Steps[0].ShouldBeOfType<ReadRecord>().Provider.ShouldBeOfType<PostgresProviderRecord>().Query.ShouldBe("SELECT id FROM orders");
         restored.Steps[1].ShouldBeOfType<LookupRecord>().Provider.ShouldBeOfType<CsvProviderRecord>().Path.ShouldBe("lookup.csv");
         restored.Steps[2].ShouldBeOfType<WriteRecord>().Provider.ShouldBeOfType<ExcelProviderRecord>().Sheet.ShouldBe("Results");

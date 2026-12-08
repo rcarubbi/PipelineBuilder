@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <Using Include="PipelineBuilder.TestSupport" />
     <ProjectReference Include="../../src/PipelineBuilder.Application/PipelineBuilder.Application.csproj" />
     <PackageReference Include="Moq" />
   </ItemGroup>

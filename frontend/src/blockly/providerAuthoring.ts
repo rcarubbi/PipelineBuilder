@@ -19,12 +19,9 @@ export function providerRole(block: Block) {
 
 export function fileProviderFormat(block: Block) {
   switch (block.type) {
-    case 'provider_csv':
-    case 'pipeline_csv': return 'csv';
-    case 'provider_parquet':
-    case 'pipeline_parquetInput': return 'parquet';
-    case 'provider_excel':
-    case 'pipeline_excelInput': return 'excel';
+    case 'provider_csv': return 'csv';
+    case 'provider_parquet': return 'parquet';
+    case 'provider_excel': return 'excel';
     default: return undefined;
   }
 }

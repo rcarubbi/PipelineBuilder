@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UserSecretsId>PipelineBuilder-Development</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../PipelineBuilder.Application/PipelineBuilder.Application.csproj" />
+    <ProjectReference Include="../PipelineBuilder.Infrastructure/PipelineBuilder.Infrastructure.csproj" />
+    <PackageReference Include="System.CommandLine" />
+    <PackageReference Include="System.Security.Cryptography.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../PipelineBuilder.Presentation/appsettings*.json" LinkBase="." CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

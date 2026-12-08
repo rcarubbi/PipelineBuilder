@@ -42,12 +42,12 @@ public sealed class DesignerQueriesTests
     {
         var pipelineId = Guid.NewGuid();
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("input", "trades.csv", [new("account", ColumnTypeRecord.Int64)]),
-            new JoinRecord("join", "accounts.csv", "csv",
+            TestSteps.CsvIn("input", "trades.csv", [new("account", ColumnTypeRecord.Int64)]),
+            TestSteps.Join("join", "accounts.csv", "csv",
                 [new("account_id", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 [new("account", "account_id")],
                 [new("region", new("region", ColumnTypeRecord.String, true))]),
-            new CsvOutputRecord("output", "joined.csv")
+            TestSteps.CsvOut("output", "joined.csv")
         ]);
         var document = new DocumentRecord("Join persistence", definition, JsonSerializer.SerializeToElement(new { }),
             new() { ["development"] = new() });
@@ -74,7 +74,7 @@ public sealed class DesignerQueriesTests
     {
         var repository = new PipelineRepository(_db);
         var pipelineId = Guid.NewGuid();
-        var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]);
+        var definition = new DefinitionRecord(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]);
         var environment = Guid.NewGuid().ToString("N");
         var document = new DocumentRecord("History test", definition, JsonSerializer.SerializeToElement(new { }), new() { [environment] = new() });
         List<Guid> ids = [];
@@ -199,7 +199,7 @@ public sealed class DesignerQueriesTests
         await File.WriteAllTextAsync(Path.Combine(root, "input/in.csv"), "age\n32\n", _ct);
         var repository = new PipelineRepository(_db);
         var pipelineId = Guid.NewGuid();
-        var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]);
+        var definition = new DefinitionRecord(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "existing.parquet")]);
         var document = new DocumentRecord("File output", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
         await using var transaction = await new UnitOfWork(_db).Begin(_ct);
         await repository.Save(pipelineId, 0, document, _ct);

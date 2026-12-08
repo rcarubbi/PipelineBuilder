@@ -127,8 +127,8 @@ public sealed partial class ExecutePipelineJobTests
         {
             await db.Initialize(_timeout.Token);
             var document = new DocumentRecord("Recovery", new DefinitionRecord(1, [
-                new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]),
-                new ParquetRecord("out", "out.parquet")
+                TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]),
+                TestSteps.ParquetOut("out", "out.parquet")
             ]), JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
             db.Pipelines.Add(new PipelineEntity
             {
@@ -164,7 +164,7 @@ public sealed partial class ExecutePipelineJobTests
         _worker.IsRunning.ShouldBeTrue();
         var schedulerOnly = new WorkerHealthCheck(_app.Services.GetRequiredService<ITickerHost>(), new PipelineWorkerState());
         (await schedulerOnly.CheckHealthAsync(new(), _timeout.Token)).Status.ShouldBe(HealthStatus.Unhealthy);
-        var definition = new DefinitionRecord(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "existing.parquet")]);
+        var definition = new DefinitionRecord(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "existing.parquet")]);
         await using (var scope = _app.Services.CreateAsyncScope())
         {
             var save = scope.ServiceProvider.GetRequiredService<IUseCase<SavePipelineInput, SavePipelineOutput>>();

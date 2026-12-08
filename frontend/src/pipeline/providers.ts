@@ -1,7 +1,7 @@
 export const providerTypes = ['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq'] as const;
 export type ProviderType = typeof providerTypes[number];
 
-export interface ProviderInfo { label: string; blockType: `provider_${ProviderType}`; canWrite: boolean }
+interface ProviderInfo { label: string; blockType: `provider_${ProviderType}`; canWrite: boolean }
 
 export const providers: Record<ProviderType, ProviderInfo> = {
   csv: { label: 'CSV', blockType: 'provider_csv', canWrite: true },

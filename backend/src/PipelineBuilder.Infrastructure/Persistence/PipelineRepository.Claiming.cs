@@ -7,7 +7,17 @@ namespace PipelineBuilder.Infrastructure.Persistence;
 
 public sealed partial class PipelineRepository
 {
+    // Claims already serialize on a database advisory lock; queue in-process first so waiting workers hold no connection.
+    private static readonly SemaphoreSlim ClaimGate = new(1, 1);
+
     public async Task<ClaimedRunRecord?> ClaimNext(CancellationToken ct, int regularCapacity = int.MaxValue, int longRunningCapacity = int.MaxValue)
+    {
+        await ClaimGate.WaitAsync(ct);
+        try { return await ClaimNextExclusive(regularCapacity, longRunningCapacity, ct); }
+        finally { ClaimGate.Release(); }
+    }
+
+    private async Task<ClaimedRunRecord?> ClaimNextExclusive(int regularCapacity, int longRunningCapacity, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"pipeline-runner-pools"}))", ct);
@@ -29,11 +39,10 @@ public sealed partial class PipelineRepository
 
     private async Task<RunEntity?> SelectNextEligibleRun(int regularCapacity, int longRunningCapacity, CancellationToken ct)
     {
-        // shortcut: honor old nested continuity flags until pre-upgrade queued snapshots drain.
         var runs = await db.Runs.FromSqlInterpolated($$"""
             WITH classified_runs AS NOT MATERIALIZED (
                 SELECT "Id", "Status",
-                       COALESCE("Snapshot" #>> '{isContinuous}', "Snapshot" #>> '{definition,steps,0,continuous}', 'false') = 'true' AS is_continuous
+                       COALESCE("Snapshot" #>> '{isContinuous}', 'false') = 'true' AS is_continuous
                 FROM "Runs"
             ), pool_usage AS (
                 SELECT COUNT(*) FILTER (WHERE is_continuous) AS continuous_count,

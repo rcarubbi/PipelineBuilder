@@ -21,7 +21,7 @@ public sealed class StartRunCommandTests
     private void CreateSut()
     {
         _queries.Reset(); _repository.Reset();
-        _pipeline = new(Guid.NewGuid(), 2, new("Example", new(1, [new CsvRecord("csv", "${INPUT}", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "${OUTPUT}")]),
+        _pipeline = new(Guid.NewGuid(), 2, new("Example", new(1, [TestSteps.CsvIn("csv", "${INPUT}", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "${OUTPUT}")]),
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() { ["INPUT"] = "test.csv", ["OUTPUT"] = "test.parquet" } }));
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
         _repository.Setup(r => r.Enqueue(_pipeline.Id, 2, It.IsAny<RunSnapshotRecord>(), _ct)).ReturnsAsync(new RunRecord(Guid.NewGuid(), _pipeline.Id, 2, "test", "Queued", DateTimeOffset.UtcNow, null, null, 0, 0, null, null));
@@ -34,8 +34,8 @@ public sealed class StartRunCommandTests
         var result = await _sut.Handle(new(_pipeline.Id, 2, "test"), _ct);
 
         result.IsError.ShouldBeFalse();
-        _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(s => ((CsvRecord)s.Definition.Steps[0]).Path == "test.csv" && ((ParquetRecord)s.Definition.Steps[1]).Path == "test.parquet"), _ct), Times.Once);
-        ((CsvRecord)_pipeline.Document.Definition.Steps[0]).Path.ShouldBe("${INPUT}");
+        _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(s => s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "test.csv" && s.Definition.Steps[1].Provider<ParquetProviderRecord>().Path == "test.parquet"), _ct), Times.Once);
+        _pipeline.Document.Definition.Steps[0].Provider<CsvProviderRecord>().Path.ShouldBe("${INPUT}");
     }
 
     [TestMethod]
@@ -46,8 +46,8 @@ public sealed class StartRunCommandTests
             Document = _pipeline.Document with
             {
                 Definition = new DefinitionRecord(1, [
-                    new CsvRecord("csv", "trades.csv", [new("account", ColumnTypeRecord.Int64)]),
-                    new ParquetRecord("out", "result.parquet")
+                    TestSteps.CsvIn("csv", "trades.csv", [new("account", ColumnTypeRecord.Int64)]),
+                    TestSteps.ParquetOut("out", "result.parquet")
                 ]),
                 Environments = new() { ["development"] = new() { ["name"] = "" } }
             }
@@ -99,8 +99,8 @@ public sealed class StartRunCommandTests
         var input = new TextEnvironmentRecord("env", "INPUT");
         var output = new TextConcatRecord("concat", new TextVariableRecord("ref", "prefix"), new TextUtcRecord("clock", "yyyyMMdd"));
         var definition = new DefinitionRecord(1,
-            [new CsvRecord("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: input),
-             new ParquetRecord("out", "expression", output)],
+            [TestSteps.CsvIn("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: input),
+             TestSteps.ParquetOut("out", "expression", output)],
             [new VariableRecord("prefix", new TextLiteralRecord("literal", "export-"))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
@@ -109,21 +109,21 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(s =>
-            ((CsvRecord)s.Definition.Steps[0]).Path == "test.csv" &&
-            ((ParquetRecord)s.Definition.Steps[1]).Path.StartsWith("export-") &&
-            ((ParquetRecord)s.Definition.Steps[1]).Path.Length == 15 &&
-            ((ParquetRecord)s.Definition.Steps[1]).PathExpression == null), _ct), Times.Once);
+            s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "test.csv" &&
+            s.Definition.Steps[1].Provider<ParquetProviderRecord>().Path.StartsWith("export-") &&
+            s.Definition.Steps[1].Provider<ParquetProviderRecord>().Path.Length == 15 &&
+            s.Definition.Steps[1].Provider<ParquetProviderRecord>().PathExpression == null), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_JoinPathUsesEnvironmentExpression_Then_ResolvesReferencePathInSnapshot()
     {
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "${INPUT}", [new("account", ColumnTypeRecord.Int64)]),
-            new JoinRecord("join", "expression", "csv", [new("account_id", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
+            TestSteps.CsvIn("csv", "${INPUT}", [new("account", ColumnTypeRecord.Int64)]),
+            TestSteps.Join("join", "expression", "csv", [new("account_id", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 [new("account", "account_id")], [new("region", new("region", ColumnTypeRecord.String, true))],
                 PathExpression: new TextEnvironmentRecord("join-path", "REFERENCE")),
-            new CsvOutputRecord("out", "${OUTPUT}")
+            TestSteps.CsvOut("out", "${OUTPUT}")
         ]);
         _pipeline = _pipeline with
         {
@@ -139,15 +139,15 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(repository => repository.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(snapshot =>
-            ((JoinRecord)snapshot.Definition.Steps[1]).Path == "accounts.csv" &&
-            ((JoinRecord)snapshot.Definition.Steps[1]).PathExpression == null), _ct), Times.Once);
+            snapshot.Definition.Steps[1].Provider<CsvProviderRecord>().Path == "accounts.csv" &&
+            snapshot.Definition.Steps[1].Provider<CsvProviderRecord>().PathExpression == null), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_ApiTextPropertiesUseVariableScopes_Then_ResolvesAllAndKeepsSecretReference()
     {
         var definition = new DefinitionRecord(1, [
-            new ApiInputRecord("api", "https://${env.HOST}/v1", [new("${var.COLUMN}", ColumnTypeRecord.String, true,
+            TestSteps.ApiIn("api", "https://${env.HOST}/v1", [new("${var.COLUMN}", ColumnTypeRecord.String, true,
                 TypeVariable: "${env.COLUMN_TYPE}", NullableVariable: "${env.COLUMN_NULLABLE}")],
                 DataPath: "${var.DATA_PATH}", Method: "${var.API_METHOD}", Authentication: "bearer", Token: "${secret.API_TOKEN}",
                 Headers: new() { ["X-Tenant"] = "${env.TENANT}" }, UseLinkHeaderVariable: "${env.LINK_HEADER}"),
@@ -157,7 +157,7 @@ public sealed class StartRunCommandTests
                 new ComparisonRecord("amount", "equal", "7", OperatorVariable: "${env.OPERATOR}"),
                 new NullRecord("amount", true, "${env.IS_NULL}")
             ])),
-            new CsvOutputRecord("out", "result.csv", "${env.DELIMITER}", HasHeaderVariable: "${env.HAS_HEADER}")
+            TestSteps.CsvOut("out", "result.csv", "${env.DELIMITER}", HasHeaderVariable: "${env.HAS_HEADER}")
         ], [new VariableRecord("COLUMN", new TextLiteralRecord("column", "id")),
             new VariableRecord("DATA_PATH", new TextLiteralRecord("path", "payload.items")),
             new VariableRecord("API_METHOD", new TextLiteralRecord("method", "POST"))]);
@@ -175,34 +175,34 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(snapshot =>
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).Url == "https://api.example.com/v1" &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).Method == "POST" &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).Schema[0].Name == "id" &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).Schema[0].Type == ColumnTypeRecord.Int64 &&
-            !((ApiInputRecord)snapshot.Definition.Steps[0]).Schema[0].Nullable &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).DataPath == "payload.items" &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).Token == "${secret.API_TOKEN}" &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).Headers!["X-Tenant"] == "tenant-1" &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).UseLinkHeader &&
-            ((ApiInputRecord)snapshot.Definition.Steps[0]).UseLinkHeaderVariable == null &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Url == "https://api.example.com/v1" &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Method == "POST" &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Schema[0].Name == "id" &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Schema[0].Type == ColumnTypeRecord.Int64 &&
+            !snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Schema[0].Nullable &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().DataPath == "payload.items" &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Token == "${secret.API_TOKEN}" &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().Headers!["X-Tenant"] == "tenant-1" &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().UseLinkHeader &&
+            snapshot.Definition.Steps[0].Provider<ApiProviderRecord>().UseLinkHeaderVariable == null &&
             ((MapRecord)snapshot.Definition.Steps[1]).Mappings[0].Target.Precision == 12 &&
             ((MapRecord)snapshot.Definition.Steps[1]).Mappings[0].Target.Scale == 3 &&
             ((MapRecord)snapshot.Definition.Steps[1]).Mappings[0].Target.PrecisionVariable == null &&
             ((ComparisonRecord)((LogicalRecord)((FilterRecord)snapshot.Definition.Steps[2]).Criteria).Children[0]).Operator == "greater" &&
             ((ComparisonRecord)((LogicalRecord)((FilterRecord)snapshot.Definition.Steps[2]).Criteria).Children[0]).OperatorVariable == null &&
             !((NullRecord)((LogicalRecord)((FilterRecord)snapshot.Definition.Steps[2]).Criteria).Children[1]).IsNull &&
-            ((CsvOutputRecord)snapshot.Definition.Steps[3]).Delimiter == ";" &&
-            !((CsvOutputRecord)snapshot.Definition.Steps[3]).HasHeader &&
-            ((CsvOutputRecord)snapshot.Definition.Steps[3]).HasHeaderVariable == null), _ct), Times.Once);
+            snapshot.Definition.Steps[3].Provider<CsvProviderRecord>().Delimiter == ";" &&
+            !snapshot.Definition.Steps[3].Provider<CsvProviderRecord>().HasHeader &&
+            snapshot.Definition.Steps[3].Provider<CsvProviderRecord>().HasHeaderVariable == null), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_PostgresPropertiesUseVariables_Then_ResolvesConnectionAndQuery()
     {
         var definition = new DefinitionRecord(1, [
-            new PostgresInputRecord("postgres", "${env.PG_HOST}", "${env.PG_PORT}", "${var.DB_NAME}", "${env.PG_USER}",
+            TestSteps.PostgresIn("postgres", "${env.PG_HOST}", "${env.PG_PORT}", "${var.DB_NAME}", "${env.PG_USER}",
                 "${secret.PG_PASSWORD}", "${env.PG_SSL_MODE}", "SELECT id FROM ${var.TABLE}", [new("id", ColumnTypeRecord.Int64)]),
-            new CsvOutputRecord("out", "result.csv")
+            TestSteps.CsvOut("out", "result.csv")
         ], [new VariableRecord("DB_NAME", new TextLiteralRecord("database", "customers")),
             new VariableRecord("TABLE", new TextLiteralRecord("table", "public.customers"))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with {
@@ -215,16 +215,16 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(snapshot =>
-            ((PostgresInputRecord)snapshot.Definition.Steps[0]).Host == "db.example" && ((PostgresInputRecord)snapshot.Definition.Steps[0]).Port == "5432" &&
-            ((PostgresInputRecord)snapshot.Definition.Steps[0]).Database == "customers" && ((PostgresInputRecord)snapshot.Definition.Steps[0]).Username == "reader" &&
-            ((PostgresInputRecord)snapshot.Definition.Steps[0]).Password == "${secret.PG_PASSWORD}" && ((PostgresInputRecord)snapshot.Definition.Steps[0]).SslMode == "Require" &&
-            ((PostgresInputRecord)snapshot.Definition.Steps[0]).Query == "SELECT id FROM public.customers"), _ct), Times.Once);
+            snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().Host == "db.example" && snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().Port == "5432" &&
+            snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().Database == "customers" && snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().Username == "reader" &&
+            snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().Password == "${secret.PG_PASSWORD}" && snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().SslMode == "Require" &&
+            snapshot.Definition.Steps[0].Provider<PostgresProviderRecord>().Query == "SELECT id FROM public.customers"), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_RabbitPropertiesUseEnvironmentVariables_ThenResolvesBrokerButKeepsSecretReference()
     {
-        var definition = new DefinitionRecord(2, [
+        var definition = new DefinitionRecord(1, [
             new ReadRecord("read", new RabbitMqProviderRecord("rabbit", "${env.RABBIT_HOST}", "${env.RABBIT_PORT}",
                 "${env.RABBIT_USER}", "${secret.RABBIT_PASSWORD}", "${env.RABBIT_VHOST}", "${env.RABBIT_QUEUE}",
                 "", "", [new("id", ColumnTypeRecord.Int64)], IdleTimeoutMilliseconds: 700,
@@ -254,8 +254,8 @@ public sealed class StartRunCommandTests
     public async Task Handle_When_BooleanPropertyVariableIsNotBoolean_Then_RejectsRun()
     {
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
-            new CsvOutputRecord("out", "output.csv", HasHeaderVariable: "${env.HAS_HEADER}")
+            TestSteps.CsvIn("csv", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvOut("out", "output.csv", HasHeaderVariable: "${env.HAS_HEADER}")
         ]);
         _pipeline = _pipeline with
         {
@@ -278,8 +278,8 @@ public sealed class StartRunCommandTests
     public async Task Handle_When_ColumnTypeVariableResolvesToUndefinedNumericEnum_Then_RejectsRun()
     {
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "input.csv", [new("id", ColumnTypeRecord.String, TypeVariable: "${env.COLUMN_TYPE}")]),
-            new CsvOutputRecord("out", "output.csv")
+            TestSteps.CsvIn("csv", "input.csv", [new("id", ColumnTypeRecord.String, TypeVariable: "${env.COLUMN_TYPE}")]),
+            TestSteps.CsvOut("out", "output.csv")
         ]);
         _pipeline = _pipeline with
         {
@@ -302,9 +302,9 @@ public sealed class StartRunCommandTests
     public async Task Handle_When_ComparisonOperatorVariableIsUnsupported_Then_RejectsRun()
     {
         var definition = new DefinitionRecord(1, [
-            new CsvRecord("csv", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
+            TestSteps.CsvIn("csv", "input.csv", [new("id", ColumnTypeRecord.Int64)]),
             new FilterRecord("filter", new ComparisonRecord("id", "equal", "1", OperatorVariable: "${env.OPERATOR}")),
-            new CsvOutputRecord("out", "output.csv")
+            TestSteps.CsvOut("out", "output.csv")
         ]);
         _pipeline = _pipeline with
         {
@@ -328,8 +328,8 @@ public sealed class StartRunCommandTests
     {
         _pipeline.Document.Environments["test"]["CURRENT_ENVIRONMENT"] = "other";
         var definition = new DefinitionRecord(1,
-            [new CsvRecord("csv", "${CURRENT_ENVIRONMENT}.csv", [new("age", ColumnTypeRecord.Int64)]),
-             new ParquetRecord("out", "expression", new TextConcatRecord("concat",
+            [TestSteps.CsvIn("csv", "${CURRENT_ENVIRONMENT}.csv", [new("age", ColumnTypeRecord.Int64)]),
+             TestSteps.ParquetOut("out", "expression", new TextConcatRecord("concat",
                  new TextEnvironmentRecord("env", "CURRENT_ENVIRONMENT"), new TextLiteralRecord("suffix", ".parquet")))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
@@ -338,18 +338,18 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(s =>
-            ((CsvRecord)s.Definition.Steps[0]).Path == "test.csv" &&
-            ((ParquetRecord)s.Definition.Steps[1]).Path == "test.parquet"), _ct), Times.Once);
+            s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "test.csv" &&
+            s.Definition.Steps[1].Provider<ParquetProviderRecord>().Path == "test.parquet"), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_ComparisonAndUtcFormatUseVariables_Then_ResolvesBeforeValidation()
     {
         var definition = new DefinitionRecord(1,
-            [new CsvRecord("csv", "input.csv", [new("age", ColumnTypeRecord.Int64)]),
+            [TestSteps.CsvIn("csv", "input.csv", [new("age", ColumnTypeRecord.Int64)]),
              new FilterRecord("filter", new ComparisonRecord("missing", "greater", "invalid",
                  new TextVariableRecord("column-ref", "column"), new TextVariableRecord("value-ref", "threshold"))),
-             new ParquetRecord("out", "expression", new TextUtcRecord("utc", "invalid", new TextVariableRecord("format-ref", "format")))],
+             TestSteps.ParquetOut("out", "expression", new TextUtcRecord("utc", "invalid", new TextVariableRecord("format-ref", "format")))],
             [new VariableRecord("column", new TextLiteralRecord("column-value", "age")),
              new VariableRecord("threshold", new TextLiteralRecord("threshold-value", "18")),
              new VariableRecord("format", new TextLiteralRecord("format-value", "'fixed.parquet'"))]);
@@ -363,7 +363,7 @@ public sealed class StartRunCommandTests
             ((ComparisonRecord)((FilterRecord)s.Definition.Steps[1]).Criteria).Column == "age" &&
             ((ComparisonRecord)((FilterRecord)s.Definition.Steps[1]).Criteria).Value == "18" &&
             ((ComparisonRecord)((FilterRecord)s.Definition.Steps[1]).Criteria).ColumnExpression == null &&
-            ((ParquetRecord)s.Definition.Steps[2]).Path == "fixed.parquet"), _ct), Times.Once);
+            s.Definition.Steps[2].Provider<ParquetProviderRecord>().Path == "fixed.parquet"), _ct), Times.Once);
     }
 
     [TestMethod]
@@ -376,8 +376,8 @@ public sealed class StartRunCommandTests
                 new TextConcatRecord("timestamp", new TextUtcRecord("utc", "yyyyMMdd_HHmmss"),
                     new TextLiteralRecord("extension", ".parquet"))));
         var definition = new DefinitionRecord(1,
-            [new CsvRecord("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: new TextEnvironmentRecord("input", "name")),
-             new ParquetRecord("out", "expression", new TextVariableRecord("output-ref", "outputname"))],
+            [TestSteps.CsvIn("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: new TextEnvironmentRecord("input", "name")),
+             TestSteps.ParquetOut("out", "expression", new TextVariableRecord("output-ref", "outputname"))],
             [new VariableRecord("outputname", output)]);
         _pipeline.Document.Environments["test"]["name"] = "customers.csv";
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
@@ -387,17 +387,17 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(s =>
-            ((CsvRecord)s.Definition.Steps[0]).Path == "customers.csv" &&
-            ((ParquetRecord)s.Definition.Steps[1]).Path.StartsWith("customers_test_") &&
-            ((ParquetRecord)s.Definition.Steps[1]).Path.EndsWith(".parquet")), _ct), Times.Once);
+            s.Definition.Steps[0].Provider<CsvProviderRecord>().Path == "customers.csv" &&
+            s.Definition.Steps[1].Provider<ParquetProviderRecord>().Path.StartsWith("customers_test_") &&
+            s.Definition.Steps[1].Provider<ParquetProviderRecord>().Path.EndsWith(".parquet")), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_ExcelPathsUseEnvironment_Then_ResolvesInputAndOutput()
     {
         var definition = new DefinitionRecord(1,
-            [new ExcelInputRecord("input", "${INPUT}", [new("age", ColumnTypeRecord.Int64)], "Source"),
-             new ExcelOutputRecord("out", "expression", "Results", PathExpression: new TextEnvironmentRecord("env", "OUTPUT"))]);
+            [TestSteps.ExcelIn("input", "${INPUT}", [new("age", ColumnTypeRecord.Int64)], "Source"),
+             TestSteps.ExcelOut("out", "expression", "Results", PathExpression: new TextEnvironmentRecord("env", "OUTPUT"))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
 
@@ -405,17 +405,17 @@ public sealed class StartRunCommandTests
 
         result.IsError.ShouldBeFalse();
         _repository.Verify(r => r.Enqueue(_pipeline.Id, 2, It.Is<RunSnapshotRecord>(s =>
-            ((ExcelInputRecord)s.Definition.Steps[0]).Path == "test.csv" &&
-            ((ExcelOutputRecord)s.Definition.Steps[1]).Path == "test.parquet" &&
-            ((ExcelOutputRecord)s.Definition.Steps[1]).Sheet == "Results"), _ct), Times.Once);
+            s.Definition.Steps[0].Provider<ExcelProviderRecord>().Path == "test.csv" &&
+            s.Definition.Steps[1].Provider<ExcelProviderRecord>().Path == "test.parquet" &&
+            s.Definition.Steps[1].Provider<ExcelProviderRecord>().Sheet == "Results"), _ct), Times.Once);
     }
 
     [TestMethod]
     public async Task Handle_When_VariableIsCircular_Then_RejectsRun()
     {
         var definition = new DefinitionRecord(1,
-            [new CsvRecord("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: new TextVariableRecord("ref", "loop")),
-             new ParquetRecord("out", "out.parquet")],
+            [TestSteps.CsvIn("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: new TextVariableRecord("ref", "loop")),
+             TestSteps.ParquetOut("out", "out.parquet")],
             [new VariableRecord("loop", new TextVariableRecord("cycle", "loop"))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);

@@ -3,14 +3,16 @@ using Microsoft.Extensions.DependencyInjection;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Accounts;
 
-namespace PipelineBuilder.Presentation.Commands;
+namespace PipelineBuilder.Cli.Commands;
 
 internal static class ResetPasswordCommand
 {
-    public static Option<bool> CreateOption() => new("--reset-password")
+    public static Command Create(IServiceScopeFactory scopes)
     {
-        Description = "Reset an account password directly."
-    };
+        var command = new Command("reset-password", "Reset an account password directly.");
+        command.SetAction((_, ct) => ExecuteAsync(scopes, ct));
+        return command;
+    }
 
     public static async Task<int> ExecuteAsync(IServiceScopeFactory scopes, CancellationToken ct)
     {

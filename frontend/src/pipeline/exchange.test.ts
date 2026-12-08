@@ -1,5 +1,5 @@
 import * as Blockly from 'blockly/core';
-import { compileEnvironments, compileWorkspace, definitionToWorkspace, seedWorkspace, upgradeDefinition } from '../blockly/workspace';
+import { compileEnvironments, compileWorkspace, definitionToWorkspace, seedWorkspace } from '../blockly/workspace';
 import type { SavedPipeline } from './types';
 import { downloadPipeline, parseImport } from './exchange';
 
@@ -109,28 +109,28 @@ it('imports an exported pipeline with an API input', async () => {
   workspace.dispose();
 
   const imported = await parseImport(JSON.stringify({ format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document }), 'api.json');
-  expect(imported.definition).toEqual(upgradeDefinition(document.definition));
+  expect(imported.definition).toEqual(document.definition);
   expect(imported.name).toBe(document.name);
 });
 
 it('round-trips an exported PostgreSQL pipeline with secret and variable references', async () => {
   const definition = { formatVersion: 1 as const, variables: [], steps: [
-    { type: 'postgresInput' as const, id: 'postgres', host: '${env.PG_HOST}', port: '5432', database: 'customers', username: 'reader',
+    { type: 'read' as const, id: 'postgres', criteria: { kind: 'endOfInput' as const }, provider: { providerType: 'postgres' as const, id: 'postgres-provider', host: '${env.PG_HOST}', port: '5432', database: 'customers', username: 'reader',
       password: '${secret.PG_PASSWORD}', sslMode: 'Require', query: 'SELECT id FROM customers', schema: [
         { name: 'id', type: 'int64' as const, nullable: false, precision: 18, scale: 2 },
-      ] },
-    { type: 'parquet' as const, id: 'output', path: 'expression', pathExpression: { kind: 'literal' as const, id: 'output-path', value: 'customers.parquet' } },
+      ] } },
+    { type: 'write' as const, id: 'output', provider: { providerType: 'parquet' as const, id: 'output-provider', path: 'expression', pathExpression: { kind: 'literal' as const, id: 'output-path', value: 'customers.parquet' } } },
   ] };
   const document = { name: 'PostgreSQL import', definition, workspace: definitionToWorkspace(definition), environments: { dev: { PG_HOST: 'db.example' } } };
   const envelope = { format: 'pipeline-builder/pipeline', formatVersion: 1, pipeline: document };
 
   const imported = await parseImport(JSON.stringify(envelope), 'postgres.json');
-  expect(imported.definition).toEqual(upgradeDefinition(definition));
+  expect(imported.definition).toEqual(definition);
   expect(imported.environments).toEqual(document.environments);
 });
 
 it('round-trips a RabbitMQ provider in an exported pipeline', async () => {
-  const definition = { formatVersion: 2 as const, variables: [], steps: [
+  const definition = { formatVersion: 1 as const, variables: [], steps: [
     { type: 'read' as const, id: 'read', provider: { providerType: 'rabbitmq' as const, id: 'source', host: 'broker', port: '5672',
       username: 'pipeline', password: '${secret.PASSWORD}', virtualHost: '/', queue: 'orders', exchange: '', routingKey: '',
       schema: [{ name: 'id', type: 'int64' as const, nullable: false, precision: 18, scale: 2 }], acknowledgmentMode: 'OnReceipt' as const } },

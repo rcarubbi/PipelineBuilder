@@ -32,19 +32,16 @@ public sealed partial class PipelineRepositoryTests
         next!.Id.ShouldBe(retried.Value.Id);
         next.Snapshot.Environment.ShouldBe("test");
         next.Snapshot.Variables["INPUT"].ShouldBe("fixed.csv");
-        ((CsvRecord)next.Snapshot.Definition.Steps[0]).Path.ShouldBe("in.csv");
+        next.Snapshot.Definition.Steps[0].Provider<CsvProviderRecord>().Path.ShouldBe("in.csv");
     }
 
     [TestMethod]
     public async Task Retry_When_V2SnapshotContainsAttachedProviders_Then_PreservesActionProviderDefinitions()
     {
-        var definition = new DefinitionRecord(2,
+        var definition = new DefinitionRecord(1,
         [
             new ReadRecord("read", new CsvProviderRecord("source", "in.csv", [new("id", ColumnTypeRecord.Int64)])),
-            new JoinRecord("join", Keys: [new("id", "id")], Columns: [new("name", new("name", ColumnTypeRecord.String, true))])
-            {
-                Provider = new ParquetProviderRecord("reference", "reference.parquet", [new("id", ColumnTypeRecord.Int64), new("name", ColumnTypeRecord.String)])
-            },
+            new JoinRecord("join", new ParquetProviderRecord("reference", "reference.parquet", [new("id", ColumnTypeRecord.Int64), new("name", ColumnTypeRecord.String)]), Keys: [new("id", "id")], Columns: [new("name", new("name", ColumnTypeRecord.String, true))]),
             new WriteRecord("write", new ExcelProviderRecord("destination", "out.xlsx", Sheet: "Result"))
         ]);
         var document = new DocumentRecord("V2 pipeline", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });

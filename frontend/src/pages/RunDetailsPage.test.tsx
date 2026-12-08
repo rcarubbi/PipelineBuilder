@@ -50,7 +50,7 @@ it('shows the exact failed attempt and its failing step', async () => {
   vi.mocked(api.getRun).mockResolvedValue({ ...queued, pipelineName: 'Example', status: 'Failed', error: 'Output already exists.', blockId: 'output-1' });
   vi.mocked(api.load).mockResolvedValue({
     id: 'pipeline-1', revision: 3, document: { name: 'Example', workspace: {}, environments: {},
-      definition: { formatVersion: 1, steps: [{ type: 'csvOutput', id: 'output-1', path: 'out.csv', delimiter: ',', hasHeader: true }] } },
+      definition: { formatVersion: 1, steps: [{ type: 'write', id: 'output-1', provider: { providerType: 'csv', id: 'out-provider', path: 'out.csv', schema: [], delimiter: ',', hasHeader: true } }] } },
   });
 
   render(<RunDetailsPage runId="run-1" />);
@@ -67,14 +67,14 @@ it('shows persisted step execution status and timing', async () => {
     ...queued,
     status: 'Failed',
     stepLogs: [{
-      stepId: 'input-1', stepType: 'CsvStep', status: 'Succeeded',
+      stepId: 'input-1', stepType: 'Read (CSV)', status: 'Succeeded',
       startedAt: '2026-11-20T10:00:00Z', finishedAt: '2026-11-20T10:00:01Z', error: null,
     }],
   });
 
   render(<RunDetailsPage runId="run-1" />);
 
-  expect(await screen.findByRole('region', { name: 'Step execution log' })).toHaveTextContent('CSV input');
+  expect(await screen.findByRole('region', { name: 'Step execution log' })).toHaveTextContent('Read CSV');
   expect(screen.getByRole('region', { name: 'Step execution log' })).toHaveTextContent('Succeeded');
 });
 

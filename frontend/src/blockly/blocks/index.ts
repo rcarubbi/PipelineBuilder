@@ -1,4 +1,4 @@
-import type { DefinitionV2, V2Step } from '../../pipeline/types';
+import type { Definition, Step } from '../../pipeline/types';
 import { triggerDefinitions, triggerBlockTypes } from './triggers';
 import { readDefinitions, restoreRead } from './read';
 import { writeDefinitions, restoreWrite } from './write';
@@ -8,7 +8,6 @@ import { validateRowsDefinitions, restoreValidateRows } from './validateRows';
 import { groupAggregateDefinitions, restoreGroupAggregate } from './groupAggregate';
 import { lookupDefinitions, restoreLookup } from './lookup';
 import { joinDefinitions, restoreJoin } from './join';
-import { legacyStepDefinitions } from './legacySteps';
 import { providerDefinitions } from './providers';
 import { valueDefinitions, textToBlock } from './values';
 import { predicateDefinitions, predicateToBlock, criteriaToBlock } from './predicates';
@@ -17,7 +16,7 @@ import type { RestoreContext, SerializedBlock, StepRestorer, StepType } from './
 export { triggerBlockTypes };
 
 export const blockDefinitions = [
-  ...triggerDefinitions, ...readDefinitions, ...writeDefinitions, ...providerDefinitions, ...legacyStepDefinitions,
+  ...triggerDefinitions, ...readDefinitions, ...writeDefinitions, ...providerDefinitions,
   ...mapDefinitions, ...filterDefinitions, ...validateRowsDefinitions, ...groupAggregateDefinitions,
   ...lookupDefinitions, ...joinDefinitions, ...valueDefinitions, ...predicateDefinitions,
 ];
@@ -27,11 +26,11 @@ const stepRestorers: { [T in StepType]?: StepRestorer<T> } = {
   validateRows: restoreValidateRows, groupAggregate: restoreGroupAggregate, lookup: restoreLookup, join: restoreJoin,
 };
 
-export function restoreStepBlock(step: V2Step, block: SerializedBlock, ctx: RestoreContext): void {
+export function restoreStepBlock(step: Step, block: SerializedBlock, ctx: RestoreContext): void {
   (stepRestorers[step.type] as StepRestorer<StepType> | undefined)?.(step as never, block, ctx);
 }
 
-export function createRestoreContext(definition: DefinitionV2) {
+export function createRestoreContext(definition: Definition) {
   const ids = new Set(definition.steps.flatMap(step => [step.id, ...(step.type === 'read' || step.type === 'write' || (step.type === 'join' || step.type === 'lookup') && step.provider ? [step.provider.id] : [])]));
   let nextId = 0;
   const variableIds = new Map<string, string>();

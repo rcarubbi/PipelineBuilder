@@ -29,86 +29,6 @@ internal static class ReadStepRules
     }
 }
 
-internal static class InputStepRules
-{
-    public static void ValidateCsv(PipelineStepValidationContext context)
-    {
-        var csv = (CsvStep)context.Step;
-        if (!context.IsFirst) context.AddIssue("CSV input must be first and unique.");
-        if (string.IsNullOrWhiteSpace(csv.Path)) context.AddIssue("Input path is required.");
-        if (!PipelineProviderValidation.HasVariable(csv.Delimiter) && !PipelineProviderValidation.IsValidDelimiter(csv.Delimiter))
-            context.AddIssue("Choose one valid delimiter character.");
-        context.Current = csv.Schema;
-    }
-
-    public static void ValidateParquet(PipelineStepValidationContext context)
-    {
-        var input = (ParquetInputStep)context.Step;
-        if (!context.IsFirst || string.IsNullOrWhiteSpace(input.Path)) context.AddIssue("Parquet input must be first and have a path.");
-        context.Current = input.Schema;
-    }
-
-    public static void ValidateExcel(PipelineStepValidationContext context)
-    {
-        var input = (ExcelInputStep)context.Step;
-        if (!context.IsFirst || string.IsNullOrWhiteSpace(input.Path) || string.IsNullOrWhiteSpace(input.Sheet))
-            context.AddIssue("Excel input must be first and have a path and sheet name.");
-        context.Current = input.Schema;
-    }
-
-    public static void ValidateHttp(PipelineStepValidationContext context)
-    {
-        var input = (HttpInputStep)context.Step;
-        if (!context.IsFirst || !PipelineProviderValidation.HasVariable(input.Url) &&
-            (!Uri.TryCreate(input.Url, UriKind.Absolute, out var uri) || uri.Scheme is not (ProviderSettings.HttpScheme or ProviderSettings.HttpsScheme)))
-            context.AddIssue("HTTP input needs an absolute HTTP or HTTPS URL.");
-        if (input.Url.Length > 4096 || input.DataPath.Length > 512 || (input.NextPath?.Length ?? 0) > 512)
-            context.AddIssue("HTTP URL and response paths exceed their length limits.");
-        if ((input.Body?.Length ?? 0) > 1_048_576 || input.Headers?.Count > 50)
-            context.AddIssue("HTTP request body is limited to 1 MiB and custom headers to 50.");
-        if (!PipelineProviderValidation.HasVariable(input.Method) && input.Method is not (ProviderSettings.HttpGet or ProviderSettings.HttpPost))
-            context.AddIssue("HTTP method must be GET or POST.");
-        if (!PipelineProviderValidation.HasVariable(input.Format) && input.Format is not
-            (ProviderSettings.HttpFormatAuto or ProviderSettings.HttpFormatJson or ProviderSettings.HttpFormatXml))
-            context.AddIssue("HTTP format must be auto, json or xml.");
-        if (!PipelineProviderValidation.HasVariable(input.Authentication) &&
-            input.Authentication is not (ProviderSettings.AuthenticationNone or ProviderSettings.AuthenticationBasic or
-                ProviderSettings.AuthenticationBearer or ProviderSettings.AuthenticationApiKey or ProviderSettings.AuthenticationOAuth2))
-            context.AddIssue("Unsupported HTTP authentication mode.");
-        if (input.Authentication == ProviderSettings.AuthenticationOAuth2 && (string.IsNullOrWhiteSpace(input.OAuthTokenUrl) ||
-            string.IsNullOrWhiteSpace(input.ClientId) || string.IsNullOrWhiteSpace(input.ClientSecret)))
-            context.AddIssue("OAuth 2.0 Client Credentials requires token URL, client ID and client secret.");
-        if (input.Authentication == ProviderSettings.AuthenticationBasic && !PipelineProviderValidation.IsSecretReference(input.Password) ||
-            input.Authentication == ProviderSettings.AuthenticationBearer && !PipelineProviderValidation.IsSecretReference(input.Token) ||
-            input.Authentication == ProviderSettings.AuthenticationApiKey && !PipelineProviderValidation.IsSecretReference(input.ApiKey) ||
-            input.Authentication == ProviderSettings.AuthenticationOAuth2 && !PipelineProviderValidation.IsSecretReference(input.ClientSecret))
-            context.AddIssue("Credentials must use a server-side ${secret.NAME} reference.");
-        if (input.Headers?.Any(header => header.Key.Length > 128 || header.Value.Length > 4096 ||
-            (header.Key.Equals(HttpHeaderNames.Authorization, StringComparison.OrdinalIgnoreCase) ||
-             header.Key.Contains(HttpHeaderNames.ApiKey, StringComparison.OrdinalIgnoreCase)) &&
-            !PipelineProviderValidation.IsSecretReference(header.Value)) == true)
-            context.AddIssue("Sensitive custom headers must use ${secret.NAME}; header values are limited to 4096 characters.");
-        context.Current = input.Schema;
-    }
-
-    public static void ValidateSql(PipelineStepValidationContext context)
-    {
-        var input = (SqlInputStep)context.Step;
-        if (!context.IsFirst || string.IsNullOrWhiteSpace(input.Host) || string.IsNullOrWhiteSpace(input.Database) ||
-            string.IsNullOrWhiteSpace(input.Username) || string.IsNullOrWhiteSpace(input.Query))
-            context.AddIssue("SQL input needs a host, database, username and query.");
-        if (!PipelineProviderValidation.HasVariable(input.Port) && !PipelineProviderValidation.IsValidPort(input.Port))
-            context.AddIssue("SQL port must be between 1 and 65535.");
-        if (!PipelineProviderValidation.HasVariable(input.SslMode) && input.SslMode is not (ProviderSettings.SslDisable or
-            ProviderSettings.SslPrefer or ProviderSettings.SslRequire or ProviderSettings.SslVerifyCA or ProviderSettings.SslVerifyFull))
-            context.AddIssue("Choose a supported SQL SSL mode.");
-        if (input.Query.Length > 65536) context.AddIssue("SQL query is limited to 64 KiB.");
-        if (!string.IsNullOrEmpty(input.Password) && !PipelineProviderValidation.IsSecretReference(input.Password))
-            context.AddIssue("SQL passwords must use a server-side ${secret.NAME} reference.");
-        context.Current = input.Schema;
-    }
-}
-
 internal static class WriteStepRules
 {
     public static void Validate(PipelineStepValidationContext context)
@@ -118,32 +38,6 @@ internal static class WriteStepRules
         if (!context.IsLast) context.AddIssue("Write must be last and unique.");
         if (!provider.SupportsWrite) context.AddIssue(provider.Id, "Choose a supported write provider.");
         PipelineProviderValidation.ValidateDestination(provider, context.Current, context.Issues);
-    }
-}
-
-internal static class OutputStepRules
-{
-    public static void ValidateParquet(PipelineStepValidationContext context)
-    {
-        var output = (ParquetStep)context.Step;
-        if (!context.IsLast) context.AddIssue("Parquet output must be last and unique.");
-        if (string.IsNullOrWhiteSpace(output.Path)) context.AddIssue("Output path is required.");
-    }
-
-    public static void ValidateCsv(PipelineStepValidationContext context)
-    {
-        var output = (CsvOutputStep)context.Step;
-        if (!context.IsLast) context.AddIssue("CSV output must be last and unique.");
-        if (string.IsNullOrWhiteSpace(output.Path)) context.AddIssue("Output path is required.");
-        if (!PipelineProviderValidation.HasVariable(output.Delimiter) && !PipelineProviderValidation.IsValidDelimiter(output.Delimiter))
-            context.AddIssue("Choose one valid delimiter character.");
-    }
-
-    public static void ValidateExcel(PipelineStepValidationContext context)
-    {
-        var output = (ExcelOutputStep)context.Step;
-        if (!context.IsLast || string.IsNullOrWhiteSpace(output.Path) || string.IsNullOrWhiteSpace(output.Sheet))
-            context.AddIssue("Excel output must be last and have a path and sheet name.");
     }
 }
 

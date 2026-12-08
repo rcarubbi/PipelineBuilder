@@ -29,7 +29,7 @@ internal interface IRowEndpoints
     IRowSink CreateSink(SinkRequest request);
 }
 
-/// <summary>Maps each provider type to its source and sink. Legacy single-purpose steps are upgraded to providers here, once.</summary>
+/// <summary>Maps each provider type to its source and sink.</summary>
 internal sealed class RowEndpoints : IRowEndpoints
 {
     private sealed record Endpoint(Func<DataProvider, ReadStep?, IRowSource> Source, Func<SinkRequest, IRowSink> Sink);
@@ -60,8 +60,6 @@ internal sealed class RowEndpoints : IRowEndpoints
         };
     }
 
-    public bool Supports(Type providerType) => _endpoints.ContainsKey(providerType);
-
     public IRowSource CreateSource(DataProvider provider, ReadStep? read) => EndpointOf(provider, "read").Source(provider, read);
 
     public IRowSink CreateSink(SinkRequest request) => EndpointOf(request.Provider, "write").Sink(request);
@@ -69,29 +67,6 @@ internal sealed class RowEndpoints : IRowEndpoints
     private Endpoint EndpointOf(DataProvider provider, string direction) => _endpoints.TryGetValue(provider.GetType(), out var endpoint)
         ? endpoint : throw new PipelineDataException($"Unsupported {direction} provider.", provider.Id);
 
-}
-
-internal static class LegacyStepProviders
-{
-    public static DataProvider Input(PipelineStep input) => input.ConnectedProvider ?? input switch
-    {
-        CsvStep csv => new CsvDataProvider(csv.Id, csv.Path, csv.Schema, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-        ExcelInputStep excel => new ExcelDataProvider(excel.Id, excel.Path, excel.Schema, excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ParquetInputStep parquet => new ParquetDataProvider(parquet.Id, parquet.Path, parquet.Schema),
-        HttpInputStep api => new HttpDataProvider(api.Id, api.Url, api.Schema, api.DataPath, api.Method, api.Format, api.Authentication,
-            api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope,
-            api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable),
-        SqlInputStep sql => new SqlDataProvider(sql.Id, sql.Host, sql.Port, sql.Database, sql.Username, sql.Password, sql.SslMode, sql.Query, sql.Schema),
-        _ => throw new PipelineDataException("Unsupported input.", input.Id)
-    };
-
-    public static DataProvider Output(PipelineStep output) => output.ConnectedProvider ?? output switch
-    {
-        CsvOutputStep csv => new CsvDataProvider(csv.Id, csv.Path, [], csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-        ExcelOutputStep excel => new ExcelDataProvider(excel.Id, excel.Path, null, excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ParquetStep parquet => new ParquetDataProvider(parquet.Id, parquet.Path, null),
-        _ => throw new PipelineDataException("Unsupported output.", output.Id)
-    };
 }
 
 internal sealed class ProviderRowSource(DataProvider provider, string? path, PipelineApiClient apiClient,

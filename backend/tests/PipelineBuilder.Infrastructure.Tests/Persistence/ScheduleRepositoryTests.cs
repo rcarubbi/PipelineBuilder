@@ -44,7 +44,7 @@ public sealed class ScheduleRepositoryTests
 
     private async Task<Guid> CreatePipeline(string name)
     {
-        var document = new DocumentRecord(name, new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+        var document = new DocumentRecord(name, new(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]),
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
         var saved = await InTransaction(() => new PipelineRepository(_db).Save(Guid.NewGuid(), 0, document, _ct));
         return saved.Value.Id;
@@ -79,7 +79,7 @@ public sealed class ScheduleRepositoryTests
         var id = Guid.NewGuid();
         await InTransaction(() => _sut.Save(id, 0, "Daily", "0 8 * * *", true, _ct));
         var document = new DocumentRecord("Customers",
-            new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
+            new(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]),
             JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() },
             [new ScheduleTriggerRecord("schedule-block", "Daily", ["test"])]);
         var saved = await InTransaction(() => new PipelineRepository(_db).Save(Guid.NewGuid(), 0, document, _ct));
@@ -88,26 +88,6 @@ public sealed class ScheduleRepositoryTests
 
         schedule.IsActive.ShouldBeTrue();
         schedule.Pipelines.ShouldHaveSingleItem().ShouldBe(new ScheduledPipelineRecord(saved.Value.Id, "Customers", "test"));
-    }
-
-    [TestMethod]
-    public async Task GetSchedules_When_StoredDocumentContainsRemovedPlayTrigger_Then_StartupScheduleSyncCanLoadIt()
-    {
-        var document = new DocumentRecord("Legacy draft",
-            new(1, [new CsvRecord("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), new ParquetRecord("out", "out.parquet")]),
-            JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
-        var saved = await InTransaction(() => new PipelineRepository(_db).Save(Guid.NewGuid(), 0, document, _ct));
-        await _db.Database.ExecuteSqlInterpolatedAsync(
-            $"UPDATE \"Pipelines\" SET \"Document\" = jsonb_set(\"Document\", '{{triggers}}', '[{{\"type\":\"play\",\"id\":\"trigger-play\"}}]'::jsonb) WHERE \"Id\" = {saved.Value.Id}",
-            _ct);
-
-        var schedules = await new ScheduleQueries(_db).GetSchedules(_ct);
-
-        schedules.ShouldBeEmpty();
-
-        var loaded = await new DesignerQueries(_db).GetPipeline(saved.Value.Id, _ct);
-        loaded.ShouldNotBeNull();
-        loaded.Document.Triggers.ShouldBeEmpty();
     }
 
     [TestMethod]
@@ -178,27 +158,5 @@ public sealed class ScheduleRepositoryTests
         run.Trigger.ShouldBe("Scheduled: daily");
         run.Error.ShouldBe("Missing environment variable 'INPUT'.");
         (await new DesignerQueries(_db).HasActiveRun(pipeline, "test", _ct)).ShouldBeFalse();
-    }
-
-    [TestMethod]
-    public async Task Initialize_When_UpgradingDatabaseWithoutScheduleTables_Then_AddsThemIdempotently()
-    {
-        await _db.Database.ExecuteSqlRawAsync("""
-            DROP TABLE IF EXISTS "Schedules";
-            DROP TABLE IF EXISTS "RunSteps";
-            DROP TABLE IF EXISTS "FileTriggerObservations";
-            ALTER TABLE "Runs" DROP COLUMN IF EXISTS "Trigger";
-            ALTER TABLE "Runs" DROP COLUMN IF EXISTS "TriggeredBy";
-            ALTER TABLE "ManagedInputs" DROP COLUMN IF EXISTS "RunId";
-            DROP TABLE IF EXISTS "AuditEvents";
-            DROP TABLE IF EXISTS "EmailOutbox";
-            DROP TABLE IF EXISTS "AspNetRoleClaims", "AspNetUserClaims", "AspNetUserLogins", "AspNetUserRoles", "AspNetUserTokens", "AspNetRoles", "AspNetUsers";
-            DROP TABLE IF EXISTS "__EFMigrationsHistory";
-            """, _ct);
-
-        await _db.Initialize(_ct);
-        await _db.Initialize(_ct);
-
-        (await InTransaction(() => _sut.Save(Guid.NewGuid(), 0, "after-upgrade", "0 8 * * *", true, _ct))).IsError.ShouldBeFalse();
     }
 }

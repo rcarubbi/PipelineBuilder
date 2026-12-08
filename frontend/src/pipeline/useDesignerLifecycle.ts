@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { PipelineDraftSnapshot } from './document';
 
-type SavedBaseline = { draft: PipelineDraftSnapshot; needsUpgrade: boolean };
+type SavedBaseline = { draft: PipelineDraftSnapshot };
 export type DesignerLeaveGuard = (leave: () => void) => void;
 
 export function useDesignerLifecycle(canEdit: boolean, leaveGuard?: RefObject<DesignerLeaveGuard | null>) {
@@ -14,7 +14,7 @@ export function useDesignerLifecycle(canEdit: boolean, leaveGuard?: RefObject<De
 
   const hasChanges = useCallback((draft: PipelineDraftSnapshot | null) => {
     const saved = baseline.current;
-    return !saved || saved.needsUpgrade || !draft ||
+    return !saved || !draft ||
       draft.name !== saved.draft.name ||
       JSON.stringify(draft.workspace) !== JSON.stringify(saved.draft.workspace) ||
       JSON.stringify(draft.environments) !== JSON.stringify(saved.draft.environments);
@@ -25,8 +25,8 @@ export function useDesignerLifecycle(canEdit: boolean, leaveGuard?: RefObject<De
     setDirty(hasChanges(draft));
   }, [hasChanges]);
 
-  const restoreSaved = useCallback((revision: number, draft: PipelineDraftSnapshot, needsUpgrade: boolean) => {
-    baseline.current = { draft, needsUpgrade };
+  const restoreSaved = useCallback((revision: number, draft: PipelineDraftSnapshot) => {
+    baseline.current = { draft };
     setRevision(revision);
     updateDraft(draft);
   }, [updateDraft]);
@@ -36,7 +36,7 @@ export function useDesignerLifecycle(canEdit: boolean, leaveGuard?: RefObject<De
   }
 
   function acknowledgeSave(revision: number, submitted: PipelineDraftSnapshot) {
-    baseline.current = { draft: submitted, needsUpgrade: false };
+    baseline.current = { draft: submitted };
     setRevision(revision);
     setDirty(hasChanges(currentDraft.current));
   }

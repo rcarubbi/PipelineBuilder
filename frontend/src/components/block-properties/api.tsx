@@ -11,7 +11,7 @@ import { getBlockData, updateBlockData } from '../../blockly/blockData';
 import type { SectionProps } from './types';
 
 export const apiSection = {
-  matches: (block: Blockly.Block) => block.type === 'provider_api' || block.type === 'pipeline_apiInput' || block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_api',
+  matches: (block: Blockly.Block) => block.type === 'provider_api' || block.type === 'pipeline_write' && block.getInputTargetBlock('PROVIDER')?.type === 'provider_api',
   Component: ApiSection,
 };
 

@@ -1,12 +1,12 @@
 export const columnTypes = ['string', 'boolean', 'int64', 'decimal', 'double', 'date', 'timestamp'] as const;
-export type ColumnType = typeof columnTypes[number];
+type ColumnType = typeof columnTypes[number];
 export interface Column {
   name: string; type: ColumnType; nullable: boolean; precision?: number; scale?: number;
   typeVariable?: string; nullableVariable?: string; precisionVariable?: string; scaleVariable?: string;
 }
 export interface Mapping { source: string; target: Column; format?: string | null }
-export interface JoinKey { leftColumn: string; rightColumn: string }
-export interface JoinColumn { source: string; target: Column }
+interface JoinKey { leftColumn: string; rightColumn: string }
+interface JoinColumn { source: string; target: Column }
 export type AggregateOperation = 'Count' | 'Sum' | 'Min' | 'Max';
 export interface Aggregation { operation: AggregateOperation; source?: string; target: Column }
 export type ComparisonOperator = 'equal' | 'notEqual' | 'greater' | 'greaterOrEqual' | 'less' | 'lessOrEqual';
@@ -37,25 +37,13 @@ export const providerTypesMatch: _ProviderTypesMatch = true;
 export type Step =
   | { type: 'read'; id: string; provider: DataProvider; criteria?: ReadCriterion; maxRecords?: number; batchSize?: number; maxBatchIntervalMilliseconds?: number }
   | { type: 'write'; id: string; provider: DataProvider }
-  | { type: 'csv'; id: string; path: string; pathExpression?: TextExpression; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string; schema: Column[] }
-  | { type: 'parquetInput'; id: string; path: string; pathExpression?: TextExpression; schema: Column[] }
-  | { type: 'excelInput'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; sheet: string; hasHeader: boolean; hasHeaderVariable?: string }
-  | { type: 'apiInput'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string> }
-  | { type: 'postgresInput'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[] }
   | { type: 'map'; id: string; mappings: Mapping[] }
   | { type: 'filter'; id: string; criteria: Predicate }
   | { type: 'validateRows'; id: string; rules: { name: string; criteria: Predicate }[]; onInvalid: 'Fail' | 'Skip' }
   | { type: 'groupAggregate'; id: string; groupBy: string[]; aggregations: Aggregation[]; maxGroups: number; mode?: 'wholeRun' | 'running' }
-  | { type: 'lookup'; id: string; provider?: DataProvider; path?: string; pathExpression?: TextExpression; schema?: Column[]; key: string; lookupKey: string; columns: Mapping[]; onMissing: 'Fail' | 'Keep' | 'Skip'; delimiter?: string }
-  | { type: 'join'; id: string; provider?: DataProvider; path?: string; pathExpression?: TextExpression; format?: 'csv' | 'parquet'; rightSchema?: Column[]; keys: JoinKey[]; columns: JoinColumn[]; joinType: 'Inner' | 'Left'; delimiter?: string; hasHeader?: boolean }
-  | { type: 'parquet'; id: string; path: string; pathExpression?: TextExpression }
-  | { type: 'csvOutput'; id: string; path: string; pathExpression?: TextExpression; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
-  | { type: 'excelOutput'; id: string; path: string; pathExpression?: TextExpression; sheet: string; hasHeader: boolean; hasHeaderVariable?: string };
-export interface Definition { formatVersion: 1 | 2; steps: Step[]; variables?: { name: string; value: TextExpression }[] }
-export type V2Step = Exclude<Step, { type: 'csv' | 'parquetInput' | 'excelInput' | 'apiInput' | 'postgresInput' | 'parquet' | 'csvOutput' | 'excelOutput' | 'lookup' | 'join' }>
-  | (Extract<Step, { type: 'lookup' }> & { provider: DataProvider })
-  | (Extract<Step, { type: 'join' }> & { provider: DataProvider });
-export interface DefinitionV2 { formatVersion: 2; steps: V2Step[]; variables?: { name: string; value: TextExpression }[] }
+  | { type: 'lookup'; id: string; provider: DataProvider; key: string; lookupKey: string; columns: Mapping[]; onMissing: 'Fail' | 'Keep' | 'Skip' }
+  | { type: 'join'; id: string; provider: DataProvider; keys: JoinKey[]; columns: JoinColumn[]; joinType: 'Inner' | 'Left' };
+export interface Definition { formatVersion: 1; steps: Step[]; variables?: { name: string; value: TextExpression }[] }
 export interface PipelineDocument {
   name: string;
   definition: Definition;
@@ -79,7 +67,7 @@ export interface Analysis {
   issues: { blockId: string; message: string }[];
   schemas: { blockId: string; input: Column[]; output: Column[] }[];
 }
-export interface StepExecutionLog {
+interface StepExecutionLog {
   stepId: string; stepType: string; status: string; startedAt: string; finishedAt: string | null; error: string | null;
 }
 export interface Run {
@@ -91,7 +79,7 @@ export interface Run {
   stopState?: 'None' | 'Requested' | 'Completed';
 }
 export interface RunHistory { runs: Run[]; page: number; hasMore: boolean; totalCount: number; pipelineName?: string | null }
-export interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }
+interface ScheduledPipeline { pipelineId: string; pipelineName: string; environment: string }
 export interface Schedule {
   id: string; alias: string; cronExpression: string; isEnabled: boolean; revision: number;
   pipelines: ScheduledPipeline[]; nextRuns: string[];
@@ -101,7 +89,6 @@ export function inferSchemas(definition: Definition): Analysis['schemas'] {
   return definition.steps.map(step => {
     const input = current;
     if (step.type === 'read') current = step.provider.schema ?? [];
-    if (step.type === 'csv' || step.type === 'parquetInput' || step.type === 'excelInput' || step.type === 'apiInput' || step.type === 'postgresInput') current = step.schema;
     if (step.type === 'map') current = step.mappings.map(m => m.target);
     if (step.type === 'groupAggregate') current = [
       ...step.groupBy.flatMap(name => { const column = current.find(c => c.name === name); return column ? [column] : []; }),
@@ -110,13 +97,7 @@ export function inferSchemas(definition: Definition): Analysis['schemas'] {
     if (step.type === 'lookup') current = [...current, ...step.columns.map(mapping => mapping.target)];
     if (step.type === 'join') current = [...current, ...step.columns.map(column => column.target)];
     if (step.type === 'validateRows') { /* validation preserves schema */ }
-    return { blockId: step.id, input, output: step.type === 'write' || step.type === 'parquet' || step.type === 'csvOutput' || step.type === 'excelOutput' ? [] : current };
+    return { blockId: step.id, input, output: step.type === 'write' ? [] : current };
   });
 }
 
-export function resolvePath(path: string, variables: Record<string, string>): string {
-  return path.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, key: string) => {
-    if (!Object.hasOwn(variables, key)) throw new Error(`Missing environment variable '${key}'.`);
-    return variables[key];
-  });
-}

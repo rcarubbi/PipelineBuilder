@@ -22,7 +22,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
     private const int MaxRows = 100_000;
     private const int MaxResponseBytes = 10 * 1024 * 1024;
 
-    public async Task<ApiSchemaDiscoveryRecord> Discover(HttpInputStep api, CancellationToken ct)
+    public async Task<ApiSchemaDiscoveryRecord> Discover(HttpDataProvider api, CancellationToken ct)
     {
         var uri = await SafeUri(api.Url, api.Id, options.Value,
             api.Authentication != "none" || api.Headers is { Count: > 0 }, ct);
@@ -123,7 +123,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         }
     }
 
-    public async IAsyncEnumerable<Dictionary<string, object?>> Read(HttpInputStep api, [EnumeratorCancellation] CancellationToken ct,
+    public async IAsyncEnumerable<Dictionary<string, object?>> Read(HttpDataProvider api, [EnumeratorCancellation] CancellationToken ct,
         Func<CancellationToken, Task<bool>>? stopRequested = null)
     {
         using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -181,7 +181,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         throw new PipelineDataException($"API exceeded the {MaxPages} page limit.", api.Id);
     }
 
-    private Task<string?> GetToken(HttpInputStep api, PipelineApiOptions options, CancellationToken ct) =>
+    private Task<string?> GetToken(HttpDataProvider api, PipelineApiOptions options, CancellationToken ct) =>
         GetToken(api.Id, api.Authentication, api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, options, ct);
 
     private async Task<string?> GetToken(string blockId, string authentication, string? oauthTokenUrl, string? clientId,
@@ -217,7 +217,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         catch (JsonException ex) { throw new PipelineDataException("OAuth token endpoint returned invalid JSON.", blockId, ex); }
     }
 
-    private Task<HttpResponseMessage> SendApiRequest(HttpRequestMessage request, HttpInputStep api, string? token, CancellationToken ct)
+    private Task<HttpResponseMessage> SendApiRequest(HttpRequestMessage request, HttpDataProvider api, string? token, CancellationToken ct)
     {
         request.Options.Set(ApiRequestContext.OptionKey, new ApiRequestContext(api.Id,
             api.Authentication, api.Username, api.Password, api.Authentication == "oauth2" ? token : api.Token,
@@ -293,7 +293,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         return node;
     }
 
-    private static IEnumerable<Dictionary<string, object?>> JsonRecords(JsonNode? node, HttpInputStep api)
+    private static IEnumerable<Dictionary<string, object?>> JsonRecords(JsonNode? node, HttpDataProvider api)
     {
         var records = FlattenRows(node);
         foreach (var item in records)
@@ -361,7 +361,7 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         catch (XmlException ex) { throw new PipelineDataException("API returned invalid or unsafe XML.", blockId, ex); }
     }
 
-    private static IEnumerable<Dictionary<string, object?>> XmlRecords(XDocument document, HttpInputStep api)
+    private static IEnumerable<Dictionary<string, object?>> XmlRecords(XDocument document, HttpDataProvider api)
     {
         var element = string.IsNullOrWhiteSpace(api.DataPath) ? document.Root : SelectXml(document.Root, api.DataPath);
         var nodes = XmlRows(element);

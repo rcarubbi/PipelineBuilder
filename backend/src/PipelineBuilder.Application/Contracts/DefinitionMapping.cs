@@ -14,7 +14,6 @@ public static class DefinitionMapping
             read.Criteria is null ? null : read.Criteria.MapTo(), read.MaxRecords,
             read.BatchSize, read.MaxBatchIntervalMilliseconds),
         WriteRecord write => new WriteStep(write.Id, write.Provider.MapToDomain()),
-        CsvRecord csv => new CsvStep(csv.Id, csv.Path, csv.Schema.Select(MapTo).ToArray(), csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
         MapRecord map => new MapStep(map.Id, map.Mappings.Select(m => new ColumnMapping(m.Source, m.Target.MapTo(), m.Format)).ToArray()),
         FilterRecord filter => new FilterStep(filter.Id, filter.Criteria.MapTo()),
         ValidateRowsRecord validate => new ValidateRowsStep(validate.Id, validate.Rules.Select(r => new ValidationRule(r.Name, r.Criteria.MapTo())).ToArray(),
@@ -22,22 +21,13 @@ public static class DefinitionMapping
         GroupAggregateRecord aggregate => new GroupAggregateStep(aggregate.Id, aggregate.GroupBy,
             aggregate.Aggregations.Select(a => new AggregateColumn(a.Source, a.Target.MapTo(), Enum.Parse<AggregateOperation>(a.Operation, true))).ToArray(),
             aggregate.MaxGroups, Enum.TryParse<AggregateMode>(aggregate.Mode, true, out var aggregateMode) ? aggregateMode : AggregateMode.WholeRun),
-        LookupRecord lookup => new LookupStep(lookup.Id, lookup.Provider is { } reference ? new(reference.MapToDomain()) :
-            new(new CsvDataProvider(lookup.Id, lookup.Path ?? "", (lookup.Schema ?? []).Select(MapTo).ToArray(), lookup.Delimiter ?? ","), IsInline: true),
+        LookupRecord lookup => new LookupStep(lookup.Id, new(lookup.Provider.MapToDomain()),
             lookup.Key, lookup.LookupKey, (lookup.Columns ?? []).Select(m => new LookupMapping(m.Source, m.Target.MapTo())).ToArray(),
             Enum.Parse<LookupMissingAction>(lookup.OnMissing, true)),
-        JoinRecord join => new JoinStep(join.Id, MapJoinReference(join),
+        JoinRecord join => new JoinStep(join.Id, new(join.Provider.MapToDomain()),
             (join.Keys ?? []).Select(key => new JoinKeyPair(key.LeftColumn, key.RightColumn)).ToArray(),
             (join.Columns ?? []).Select(column => new JoinColumnMapping(column.Source, column.Target.MapTo())).ToArray(),
             Enum.Parse<JoinType>(join.JoinType, true)),
-        ParquetRecord parquet => new ParquetStep(parquet.Id, parquet.Path),
-        CsvOutputRecord csv => new CsvOutputStep(csv.Id, csv.Path, csv.Delimiter, csv.HasHeader, csv.HasHeaderVariable),
-        ParquetInputRecord parquet => new ParquetInputStep(parquet.Id, parquet.Path, parquet.Schema.Select(MapTo).ToArray()),
-        ExcelInputRecord excel => new ExcelInputStep(excel.Id, excel.Path, excel.Schema.Select(MapTo).ToArray(), excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ExcelOutputRecord excel => new ExcelOutputStep(excel.Id, excel.Path, excel.Sheet, excel.HasHeader, excel.HasHeaderVariable),
-        ApiInputRecord api => MapApi(api.Id, api),
-        PostgresInputRecord postgres => new SqlInputStep(postgres.Id, postgres.Host, postgres.Port, postgres.Database, postgres.Username,
-            postgres.Password, postgres.SslMode, postgres.Query, postgres.Schema.Select(MapTo).ToArray()),
         _ => throw new ArgumentException("Unsupported step.")
     };
 
@@ -69,24 +59,6 @@ public static class DefinitionMapping
 
     private static bool IsOperator(LogicalReadCriteriaRecord criteria, string expected) =>
         string.Equals(criteria.Operator, expected, StringComparison.OrdinalIgnoreCase);
-
-    private static ReferenceSource MapJoinReference(JoinRecord join)
-    {
-        if (join.Provider is { } provider) return new(provider.MapToDomain());
-        var schema = (join.RightSchema ?? []).Select(MapTo).ToArray();
-        DataProvider reference = join.Format switch
-        {
-            ProviderSettings.ParquetFormat => new ParquetDataProvider(join.Id, join.Path ?? "", schema),
-            ProviderSettings.CsvFormat or null => new CsvDataProvider(join.Id, join.Path ?? "", schema, join.Delimiter ?? ",", join.HasHeader ?? true),
-            _ => throw new PipelineDataException("Join reference format must be CSV or Parquet.", join.Id)
-        };
-        return new(reference, IsInline: true);
-    }
-
-    private static HttpInputStep MapApi(string id, ApiInputRecord api) => new(id, api.Url, api.Schema.Select(MapTo).ToArray(), api.DataPath, api.Method,
-        api.Format, api.Authentication, api.Username, api.Password, api.Token, api.ApiKeyName, api.ApiKey,
-        api.OAuthTokenUrl, api.ClientId, api.ClientSecret, api.Scope, api.NextPath, api.UseLinkHeader, api.Body, api.Headers, api.UseLinkHeaderVariable);
-
 }
 
 internal sealed class DeferredComparisonPredicate : IRowPredicate

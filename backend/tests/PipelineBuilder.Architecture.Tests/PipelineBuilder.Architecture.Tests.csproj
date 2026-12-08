@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <Using Include="PipelineBuilder.TestSupport" />
+    <Compile Include="../PipelineBuilder.Application.Tests/Support/TestSteps.cs" Link="Support/TestSteps.cs" />
     <ProjectReference Include="../../src/PipelineBuilder.Presentation/PipelineBuilder.Presentation.csproj" />
+    <ProjectReference Include="../../src/PipelineBuilder.Cli/PipelineBuilder.Cli.csproj" />
     <PackageReference Include="NetArchTest.Rules" />
     <PackageReference Include="System.Security.Cryptography.Xml" />
   </ItemGroup>
