@@ -5,6 +5,7 @@ import 'blockly/blocks';
 import * as En from 'blockly/msg/en';
 import { type Column, type DataProvider, type Definition, type DefinitionV2, type Mapping, type Predicate, type ReadCriterion, type V2Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
 import { stepCompilers } from './stepCompilers';
+import { blockDefinitions, createRestoreContext, restoreStepBlock, triggerBlockTypes } from './blocks';
 import { upgradeDefinition } from '../pipeline/upgrade';
 import { getBlockData } from './blockData';
 import { compileDataProvider, serializeProvider } from './providerAuthoring';
@@ -52,104 +53,7 @@ Blockly.Extensions.register('trigger_pipeline_options', function () {
 Blockly.Extensions.register('trigger_environment_options', function () {
   applyOptions(this.getField('ENVIRONMENT') as Blockly.FieldDropdown, targetEnvironmentMenu());
 });
-Blockly.common.defineBlocksWithJsonArray([
-  { type: 'trigger_schedule', message0: 'When schedule %1 runs in environment %2', args0: [
-    { type: 'field_dropdown', name: 'SCHEDULE', options: [['Select schedule', '']] },
-    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
-  ], extensions: ['trigger_schedule_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a saved schedule and target environment.' },
-  { type: 'trigger_file', message0: 'When file %1 is %2 in environment %3', args0: [
-    { type: 'field_input', name: 'PATH', text: '' },
-    { type: 'field_dropdown', name: 'CHANGE', options: [['added', 'added'], ['updated', 'updated']] },
-    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
-  ], extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Watch a path in the backend input directory.' },
-  { type: 'trigger_pipeline', message0: 'When pipeline %1 in environment %2 finishes with %3 in environment %4', args0: [
-    { type: 'field_dropdown', name: 'SOURCE_PIPELINE', options: [['Select pipeline', '']] },
-    { type: 'field_dropdown', name: 'SOURCE_ENVIRONMENT', options: [['Any environment', 'Any']] },
-    { type: 'field_dropdown', name: 'RESULT', options: [['Success', 'Success'], ['Error', 'Error']] },
-    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
-  ], extensions: ['trigger_pipeline_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a source pipeline, source environment, and target environment.' },
-  { type: 'trigger_rabbitmqStart', message0: 'When RabbitMQ Start message arrives in environment %1', args0: [
-    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
-  ], message1: 'using %1', args1: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
-    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Listen on this environment’s control queue (the provider queue) and start one run per message ID.' },
-  { type: 'trigger_rabbitmqStop', message0: 'When RabbitMQ Stop message arrives in environment %1', args0: [
-    { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
-  ], message1: 'using %1', args1: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
-    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Bind the provider exchange and routing key while a run is active; a Stop message drains that run.' },
-  { type: 'pipeline_read', message0: 'Read %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
-    message1: 'until %1', args1: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }],
-    nextStatement: 'Pipeline', colour: 165, tooltip: 'Read rows until the connected criterion is met; the stopping row is not emitted.' },
-  { type: 'criteria_end_of_input', message0: 'end of input', output: 'Boolean', colour: 285,
-    tooltip: 'Stop when the source has no more records; RabbitMQ ends after its idle timeout.' },
-  { type: 'criteria_manual_stop', message0: 'manual stop', output: 'Boolean', colour: 285,
-    tooltip: 'Keep reading through idle periods until an operator stops the run. Valid only for messaging providers.' },
-  { type: 'pipeline_write', message0: 'Write %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', colour: 20, tooltip: 'Write rows to a connected data provider.' },
-  { type: 'provider_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
-    { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'DELIMITER', text: ',' },
-    { type: 'field_checkbox', name: 'HEADER', checked: true },
-  ], output: 'DataProvider', colour: 165, tooltip: 'CSV data provider.' },
-  { type: 'provider_excel', message0: 'Excel %1 sheet %2 header %3', args0: [
-    { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'SHEET', text: 'Sheet1' },
-    { type: 'field_checkbox', name: 'HEADER', checked: true },
-  ], output: 'DataProvider', colour: 165, tooltip: 'Excel data provider.' },
-  { type: 'provider_parquet', message0: 'Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], output: 'DataProvider', colour: 165, tooltip: 'Parquet data provider.' },
-  { type: 'provider_api', message0: 'API', output: 'DataProvider', colour: 165, tooltip: 'HTTP API data provider.' },
-  { type: 'provider_postgres', message0: 'PostgreSQL', output: 'DataProvider', colour: 165, tooltip: 'PostgreSQL data provider.' },
-  { type: 'provider_rabbitmq', message0: 'RabbitMQ', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using RabbitMQ.' },
-  { type: 'pipeline_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
-    { type: 'input_value', name: 'PATH', check: 'String' },
-    { type: 'field_input', name: 'DELIMITER', text: ',' },
-    { type: 'field_checkbox', name: 'HEADER', checked: true },
-  ], nextStatement: 'Pipeline', colour: 165, tooltip: 'Select this block to edit or discover its schema.' },
-  { type: 'pipeline_map', message0: 'Map / Convert columns', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Select this block to configure its output columns.' },
-  { type: 'pipeline_filter', message0: 'Keep rows where %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230 },
-  { type: 'pipeline_validateRows', message0: 'Validate rows: %1', args0: [{ type: 'input_value', name: 'CRITERIA', check: 'Boolean' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 20 },
-  { type: 'pipeline_groupAggregate', message0: 'Group & aggregate rows', previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 230, tooltip: 'Group rows and calculate Count, Sum, Min or Max.' },
-  { type: 'pipeline_lookup', message0: 'Lookup using %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Enrich rows from a provider with unique keys.' },
-  { type: 'pipeline_join', message0: 'Join rows using %1', args0: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }], previousStatement: 'Pipeline', nextStatement: 'Pipeline', colour: 165, tooltip: 'Join current rows to rows from a connected provider.' },
-  { type: 'pipeline_parquet', message0: 'Write Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], previousStatement: 'Pipeline', colour: 20 },
-  { type: 'pipeline_csvOutput', message0: 'Write CSV %1 delimiter %2 header %3', args0: [
-    { type: 'input_value', name: 'PATH', check: 'String' },
-    { type: 'field_input', name: 'DELIMITER', text: ',' },
-    { type: 'field_checkbox', name: 'HEADER', checked: true },
-  ], previousStatement: 'Pipeline', colour: 20 },
-  { type: 'pipeline_parquetInput', message0: 'Read Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], nextStatement: 'Pipeline', colour: 165 },
-  { type: 'pipeline_apiInput', message0: 'Fetch API', nextStatement: 'Pipeline', colour: 165, tooltip: 'Fetch JSON or XML data into rows.' },
-  { type: 'pipeline_postgresInput', message0: 'Read PostgreSQL', nextStatement: 'Pipeline', colour: 165, tooltip: 'Read query results from an external PostgreSQL database.' },
-  { type: 'pipeline_excelInput', message0: 'Read Excel %1 sheet %2 header %3', args0: [
-    { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'SHEET', text: 'Sheet1' },
-    { type: 'field_checkbox', name: 'HEADER', checked: true },
-  ], nextStatement: 'Pipeline', colour: 165 },
-  { type: 'pipeline_excelOutput', message0: 'Write Excel %1 sheet %2 header %3', args0: [
-    { type: 'input_value', name: 'PATH', check: 'String' }, { type: 'field_input', name: 'SHEET', text: 'Sheet1' },
-    { type: 'field_checkbox', name: 'HEADER', checked: true },
-  ], previousStatement: 'Pipeline', colour: 20 },
-  { type: 'value_literal', message0: 'text %1', args0: [{ type: 'field_input', name: 'VALUE', text: '' }], output: 'String', colour: 160 },
-  { type: 'value_concat', message0: 'join %1 and %2', args0: [{ type: 'input_value', name: 'LEFT', check: 'String' }, { type: 'input_value', name: 'RIGHT', check: 'String' }], output: 'String', colour: 160 },
-  { type: 'value_utc', message0: 'UTC now format %1 override format %2', args0: [{ type: 'field_input', name: 'FORMAT', text: 'yyyyMMdd_HHmmss' }, { type: 'input_value', name: 'FORMAT_EXPRESSION', check: 'String' }], output: 'String', colour: 160 },
-  { type: 'value_current_environment', message0: 'current environment', output: 'String', colour: 300 },
-  { type: 'value_variable', message0: 'variable %1', args0: [{ type: 'field_input', name: 'NAME', text: 'name' }], output: 'String', colour: 300 },
-  { type: 'value_environment', message0: 'environment variable %1', args0: [{ type: 'field_input', name: 'NAME', text: 'name' }], output: 'String', colour: 300 },
-  { type: 'define_variable', message0: 'define variable %1 as %2', args0: [{ type: 'field_input', name: 'NAME', text: 'name' }, { type: 'input_value', name: 'VALUE', check: 'String' }], colour: 300 },
-  { type: 'define_environment', message0: 'environment %1 variable %2 value %3', args0: [{ type: 'field_input', name: 'ENVIRONMENT', text: 'development' }, { type: 'field_input', name: 'NAME', text: 'name' }, { type: 'field_input', name: 'VALUE', text: '' }], colour: 300 },
-  { type: 'predicate_compare', message0: 'column %1 override %2 %3 value %4 override %5', args0: [
-    { type: 'field_input', name: 'COLUMN', text: 'age' },
-    { type: 'input_value', name: 'COLUMN_EXPRESSION', check: 'String' },
-    { type: 'field_dropdown', name: 'OP', options: [['=', 'equal'], ['≠', 'notEqual'], ['>', 'greater'], ['≥', 'greaterOrEqual'], ['<', 'less'], ['≤', 'lessOrEqual']] },
-    { type: 'field_input', name: 'VALUE', text: '18' },
-    { type: 'input_value', name: 'VALUE_EXPRESSION', check: 'String' },
-  ], output: 'Boolean', colour: 285 },
-  { type: 'predicate_logic', message0: '%1 %2 %3', args0: [
-    { type: 'input_value', name: 'LEFT', check: 'Boolean' },
-    { type: 'field_dropdown', name: 'OP', options: [['AND', 'and'], ['OR', 'or']] },
-    { type: 'input_value', name: 'RIGHT', check: 'Boolean' },
-  ], output: 'Boolean', colour: 285 },
-  { type: 'predicate_not', message0: 'NOT %1', args0: [{ type: 'input_value', name: 'VALUE', check: 'Boolean' }], output: 'Boolean', colour: 285 },
-  { type: 'predicate_null', message0: 'column %1 %2', args0: [
-    { type: 'field_input', name: 'COLUMN', text: 'age' },
-    { type: 'field_dropdown', name: 'IS_NULL', options: [['is null', 'TRUE'], ['is not null', 'FALSE']] },
-  ], output: 'Boolean', colour: 285 },
-]);
+Blockly.common.defineBlocksWithJsonArray(blockDefinitions);
 
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
@@ -186,7 +90,7 @@ export function setTriggerBlockOptions(
 export function setTriggerEnvironmentOptions(workspace: Blockly.Workspace, environments: string[]): void {
   environmentNames = [...new Set(environments)];
   for (const block of workspace.getAllBlocks(false)) {
-    if (['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'].includes(block.type)) {
+    if (triggerBlockTypes.includes(block.type)) {
       const field = block.getField('ENVIRONMENT') as Blockly.FieldDropdown;
       if (field) applyOptions(field, targetEnvironmentMenu());
     }
@@ -223,8 +127,7 @@ export function compileWorkspace(workspace: Blockly.Workspace): DefinitionV2 {
   const roots = workspace.getTopBlocks(false);
   const inputTypes = ['pipeline_read'];
   const pipelines = roots.filter(block => inputTypes.includes(block.type));
-  const triggerTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'];
-  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
+  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerBlockTypes, 'define_variable', 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
   for (const root of roots.filter(block => block.type === 'variables_set'))
     for (let block: Blockly.Block | null = root; block; block = block.getNextBlock())
       if (block.type !== 'variables_set') throw new Error('Only variable assignments can be connected together.');
@@ -544,96 +447,11 @@ export function seedWorkspace(workspace: Blockly.Workspace): void {
 
 export function definitionToWorkspace(source: Definition, previousWorkspace?: Record<string, unknown>): Record<string, unknown> {
   const definition = upgradeDefinition(source);
-  const ids = new Set(definition.steps.flatMap(step => [step.id, ...(step.type === 'read' || step.type === 'write' || (step.type === 'join' || step.type === 'lookup') && step.provider ? [step.provider.id] : [])]));
-  let nextId = 0;
-  const variableIds = new Map<string, string>();
-  const variableId = (name: string) => {
-    if (!variableIds.has(name)) variableIds.set(name, `variable-${variableIds.size + 1}`);
-    return variableIds.get(name)!;
-  };
-  const textBlock = (expression: TextExpression): Record<string, unknown> => {
-    switch (expression.kind) {
-      case 'literal': return { type: 'value_literal', id: expression.id, fields: { VALUE: expression.value } };
-      case 'utc': return { type: 'value_utc', id: expression.id, fields: { FORMAT: expression.format }, ...(expression.formatExpression ? { inputs: { FORMAT_EXPRESSION: { block: textBlock(expression.formatExpression) } } } : {}) };
-      case 'variable': return { type: 'variables_get', id: expression.id, fields: { VAR: { id: variableId(expression.name) } } };
-      case 'environment': return expression.name === 'CURRENT_ENVIRONMENT' ? { type: 'value_current_environment', id: expression.id } : { type: 'value_environment', id: expression.id, fields: { NAME: expression.name } };
-      case 'concat': return { type: 'value_concat', id: expression.id, inputs: { LEFT: { block: textBlock(expression.left) }, RIGHT: { block: textBlock(expression.right) } } };
-    }
-  };
-  const predicateBlock = (predicate: Predicate): Record<string, unknown> => {
-    const id = () => {
-      let candidate: string;
-      do { candidate = `predicate-${++nextId}`; } while (ids.has(candidate));
-      ids.add(candidate);
-      return candidate;
-    };
-    switch (predicate.kind) {
-      case 'compare': return { type: 'predicate_compare', id: id(), data: JSON.stringify({ predicate: { operatorVariable: predicate.operatorVariable ?? '' } }), fields: { COLUMN: predicate.column, OP: predicate.operator, VALUE: predicate.value }, inputs: { ...(predicate.columnExpression ? { COLUMN_EXPRESSION: { block: textBlock(predicate.columnExpression) } } : {}), ...(predicate.valueExpression ? { VALUE_EXPRESSION: { block: textBlock(predicate.valueExpression) } } : {}) } };
-      case 'null': return { type: 'predicate_null', id: id(), data: JSON.stringify({ predicate: { isNullVariable: predicate.isNullVariable ?? '' } }), fields: { COLUMN: predicate.column, IS_NULL: predicate.isNull ? 'TRUE' : 'FALSE' } };
-      case 'logical':
-        if (predicate.operator === 'not' && predicate.children.length === 1)
-          return { type: 'predicate_not', id: id(), inputs: { VALUE: { block: predicateBlock(predicate.children[0]) } } };
-        if ((predicate.operator === 'and' || predicate.operator === 'or') && predicate.children.length === 2)
-          return { type: 'predicate_logic', id: id(), fields: { OP: predicate.operator }, inputs: {
-            LEFT: { block: predicateBlock(predicate.children[0]) }, RIGHT: { block: predicateBlock(predicate.children[1]) },
-          } };
-        throw new Error('Invalid logical expression in definition.');
-      default: throw new Error('Unsupported predicate in definition.');
-    }
-  };
-  const criteriaBlock = (criterion: ReadCriterion): Record<string, unknown> => {
-    const id = () => {
-      let candidate: string;
-      do { candidate = `criteria-${++nextId}`; } while (ids.has(candidate));
-      ids.add(candidate);
-      return candidate;
-    };
-    switch (criterion.kind) {
-      case 'endOfInput': return { type: 'criteria_end_of_input', id: id() };
-      case 'manualStop': return { type: 'criteria_manual_stop', id: id() };
-      case 'row': return predicateBlock(criterion.predicate);
-      case 'logical':
-        if (criterion.operator === 'not' && criterion.children.length === 1)
-          return { type: 'predicate_not', id: id(), inputs: { VALUE: { block: criteriaBlock(criterion.children[0]) } } };
-        if ((criterion.operator === 'and' || criterion.operator === 'or') && criterion.children.length === 2)
-          return { type: 'predicate_logic', id: id(), fields: { OP: criterion.operator }, inputs: {
-            LEFT: { block: criteriaBlock(criterion.children[0]) }, RIGHT: { block: criteriaBlock(criterion.children[1]) },
-          } };
-        throw new Error('Invalid logical Read criterion.');
-    }
-  };
+  const { ctx, variableIds, variableId } = createRestoreContext(definition);
   const blocks = definition.steps.map((step, index): Record<string, unknown> => {
     const block: Record<string, unknown> = { type: `pipeline_${step.type}`, id: step.id };
     if (index === 0) { block.x = 30; block.y = 30; }
-    if (step.type === 'read') {
-      block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock, step.type) },
-        CRITERIA: { block: criteriaBlock(step.criteria ?? { kind: 'endOfInput' }) } };
-      block.data = JSON.stringify({
-        ...(step.maxRecords ? { maxRecords: step.maxRecords } : {}),
-        ...(step.batchSize ? { batchSize: step.batchSize } : {}),
-        ...(step.maxBatchIntervalMilliseconds && step.maxBatchIntervalMilliseconds !== 1000
-          ? { maxBatchIntervalMilliseconds: step.maxBatchIntervalMilliseconds } : {}),
-      });
-    }
-    else if (step.type === 'write') block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock, step.type) } };
-    else if (step.type === 'map') block.data = JSON.stringify({ mappings: step.mappings });
-    else if (step.type === 'filter') block.inputs = { CRITERIA: { block: predicateBlock(step.criteria) } };
-    else if (step.type === 'validateRows') {
-      block.inputs = { CRITERIA: { block: predicateBlock(step.rules[0].criteria) } };
-      block.data = JSON.stringify({ ruleName: step.rules[0].name, onInvalid: step.onInvalid });
-    }
-    else if (step.type === 'groupAggregate') block.data = JSON.stringify({ groupBy: step.groupBy, aggregations: step.aggregations, maxGroups: step.maxGroups,
-      ...(step.mode === 'running' ? { aggregateMode: 'running' } : {}) });
-    else if (step.type === 'lookup') {
-      if (!step.provider) throw new Error('Lookup is missing its provider.');
-      block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock) } };
-      block.data = JSON.stringify({ key: step.key, lookupKey: step.lookupKey, columns: step.columns, onMissing: step.onMissing });
-    }
-    else if (step.type === 'join') {
-      if (!step.provider) throw new Error('Join is missing its provider.');
-      block.inputs = { PROVIDER: { block: serializeProvider(step.provider, textBlock) } };
-      block.data = JSON.stringify({ keys: step.keys, joinColumns: step.columns, joinType: step.joinType });
-    }
+    restoreStepBlock(step, block, ctx);
     return block;
   });
   for (let index = blocks.length - 2; index >= 0; index--) blocks[index].next = { block: blocks[index + 1] };
@@ -660,7 +478,7 @@ export function definitionToWorkspace(source: Definition, previousWorkspace?: Re
   const surroundingBlocks = previousBlocks.filter(block => typeof block.type === 'string' &&
     (block.type.startsWith('trigger_') || block.type === 'define_environment'));
   const variables = (definition.variables ?? []).map((variable, index) => ({
-    type: 'variables_set', x: 400, y: 30 + index * 80, fields: { VAR: { id: variableId(variable.name) } }, inputs: { VALUE: { block: textBlock(variable.value) } },
+    type: 'variables_set', x: 400, y: 30 + index * 80, fields: { VAR: { id: variableId(variable.name) } }, inputs: { VALUE: { block: ctx.textBlock(variable.value) } },
   }));
   return { variables: [...variableIds].map(([name, id]) => ({ name, id })), blocks: { languageVersion: 0, blocks: [
     ...blocks.slice(0, 1), ...variables, ...surroundingBlocks,
