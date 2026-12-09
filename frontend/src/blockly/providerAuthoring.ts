@@ -60,11 +60,13 @@ function fileProviderSettings(block: Block) {
   };
 }
 
-export function readProviderSettings(block: Block, kind: 'api' | 'postgres' | 'rabbitmq' | 'kafka') {
+export type ProviderSettingsKind = 'api' | 'postgres' | 'sqlserver' | 'sqlite' | 'oracle' | 'mongodb' | 'rabbitmq' | 'kafka';
+
+export function readProviderSettings(block: Block, kind: ProviderSettingsKind) {
   return getBlockData(block)[kind] ?? {};
 }
 
-export function updateProviderSetting(block: Block, kind: 'api' | 'postgres' | 'rabbitmq' | 'kafka', name: string, value: unknown) {
+export function updateProviderSetting(block: Block, kind: ProviderSettingsKind, name: string, value: unknown) {
   updateBlockData(block, { [kind]: { ...readProviderSettings(block, kind), [name]: value } });
 }
 
@@ -207,6 +209,165 @@ const providerCodecs: { [T in ProviderType]: ProviderCodec<T> } = {
       } }) };
     },
   },
+  sqlserver: {
+    compile: ({ block, action, data, schema, hasSchema, schemaBefore }) => {
+      const settings = data.sqlserver ?? {};
+      const writing = action === 'write';
+      if (!writing && !hasSchema()) throw new Error('Discover or define the SQL Server schema first.');
+      const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+      const connection = { host: value('host'), port: value('port', '1433'), database: value('database'),
+        username: value('username'), password: value('password'), query: writing ? '' : value('query'),
+        trustServerCertificate: Boolean(settings.trustServerCertificate) };
+      if (!writing) return { providerType: 'sqlserver', id: block.id, schema, ...connection };
+      const writeMode = value('writeMode', 'Insert');
+      const destination = value('destination', 'Direct');
+      const targetSchema = value('targetSchema', 'dbo');
+      const targetTable = value('targetTable');
+      const conflictColumns = Array.isArray(settings.conflictColumns) ? settings.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
+      const outputSchema = schemaBefore(block);
+      if (!targetSchema.trim() || !targetTable.trim()) throw new Error('Set a SQL Server target schema and table.');
+      if (writeMode === 'Upsert' && (!conflictColumns.length || new Set(conflictColumns).size !== conflictColumns.length ||
+          !conflictColumns.every(name => outputSchema.some(column => column.name === name && !column.nullable))))
+        throw new Error('Select non-nullable output columns for the SQL Server upsert key.');
+      if (writeMode !== 'Insert' && writeMode !== 'Upsert') throw new Error('Choose Insert or Upsert for the SQL Server write mode.');
+      if (destination !== 'Direct' && destination !== 'Staging') throw new Error('Choose Direct or Staging for SQL Server writes.');
+      return { providerType: 'sqlserver', id: block.id, schema: [], ...connection, writeMode, destination,
+        targetSchema, targetTable, conflictColumns: writeMode === 'Upsert' ? conflictColumns : [] };
+    },
+    serialize: provider => {
+      const host = variableProperty(provider.host), port = variableProperty(provider.port), database = variableProperty(provider.database);
+      const username = variableProperty(provider.username), password = variableProperty(provider.password);
+      const query = variableProperty(provider.query), targetSchema = variableProperty(provider.targetSchema ?? 'dbo');
+      const targetTable = variableProperty(provider.targetTable ?? '');
+      return { type: 'provider_sqlserver', id: provider.id, data: JSON.stringify({ schema: provider.schema, sqlserver: {
+        host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
+        database: database.value, databaseVariable: database.variable, username: username.value, usernameVariable: username.variable,
+        password: password.value, passwordVariable: password.variable, query: query.value, queryVariable: query.variable,
+        targetSchema: targetSchema.value, targetSchemaVariable: targetSchema.variable,
+        targetTable: targetTable.value, targetTableVariable: targetTable.variable,
+        writeMode: provider.writeMode ?? 'Insert', destination: provider.destination ?? 'Direct',
+        conflictColumns: provider.conflictColumns ?? [], trustServerCertificate: provider.trustServerCertificate ?? false,
+      } }) };
+    },
+  },
+  sqlite: {
+    compile: ({ block, action, data, schema, hasSchema, schemaBefore }) => {
+      const settings = data.sqlite ?? {};
+      const writing = action === 'write';
+      if (!writing && !hasSchema()) throw new Error('Discover or define the SQLite schema first.');
+      const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+      const path = value('path');
+      const query = value('query');
+      if (writing) {
+        const writeMode = value('writeMode', 'Insert');
+        const destination = value('destination', 'Direct');
+        const targetTable = value('targetTable');
+        const conflictColumns = Array.isArray(settings.conflictColumns) ? settings.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
+        const outputSchema = schemaBefore(block);
+        if (!path.trim() || !targetTable.trim()) throw new Error('Set a SQLite database path and target table.');
+        if (writeMode === 'Upsert' && (!conflictColumns.length || new Set(conflictColumns).size !== conflictColumns.length ||
+            !conflictColumns.every(name => outputSchema.some(column => column.name === name && !column.nullable))))
+          throw new Error('Select non-nullable output columns for the SQLite upsert key.');
+        if (writeMode !== 'Insert' && writeMode !== 'Upsert') throw new Error('Choose Insert or Upsert for the SQLite write mode.');
+        if (destination !== 'Direct' && destination !== 'Staging') throw new Error('Choose Direct or Staging for SQLite writes.');
+        return { providerType: 'sqlite', id: block.id, path, query: '', schema: [], writeMode, destination, targetTable,
+          conflictColumns: writeMode === 'Upsert' ? conflictColumns : [] };
+      }
+      if (!path.trim() || !query.trim()) throw new Error('Set a SQLite database path and SQL query.');
+      return { providerType: 'sqlite', id: block.id, path, query, schema };
+    },
+    serialize: provider => {
+      const path = variableProperty(provider.path), query = variableProperty(provider.query);
+      const targetTable = variableProperty(provider.targetTable ?? '');
+      return { type: 'provider_sqlite', id: provider.id, data: JSON.stringify({ schema: provider.schema, sqlite: {
+        path: path.value, pathVariable: path.variable, query: query.value, queryVariable: query.variable,
+        targetTable: targetTable.value, targetTableVariable: targetTable.variable,
+        writeMode: provider.writeMode ?? 'Insert', destination: provider.destination ?? 'Direct',
+        conflictColumns: provider.conflictColumns ?? [],
+      } }) };
+    },
+  },
+  oracle: {
+    compile: ({ block, action, data, schema, hasSchema, schemaBefore }) => {
+      const settings = data.oracle ?? {};
+      const writing = action === 'write';
+      if (!writing && !hasSchema()) throw new Error('Discover or define the Oracle schema first.');
+      const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+      const connection = { host: value('host'), port: value('port', '1521'), serviceName: value('serviceName'),
+        username: value('username'), password: value('password'), query: writing ? '' : value('query'),
+        disableTls: Boolean(settings.disableTls) };
+      if (!writing) return { providerType: 'oracle', id: block.id, schema, ...connection };
+      const writeMode = value('writeMode', 'Insert');
+      const targetSchema = value('targetSchema');
+      const targetTable = value('targetTable');
+      const conflictColumns = Array.isArray(settings.conflictColumns) ? settings.conflictColumns.filter((name): name is string => typeof name === 'string') : [];
+      const outputSchema = schemaBefore(block);
+      if (!targetSchema.trim() || !targetTable.trim()) throw new Error('Set an Oracle target schema and table.');
+      if (writeMode === 'Upsert' && (!conflictColumns.length || new Set(conflictColumns).size !== conflictColumns.length ||
+          !conflictColumns.every(name => outputSchema.some(column => column.name === name && !column.nullable))))
+        throw new Error('Select non-nullable output columns for the Oracle upsert key.');
+      if (writeMode !== 'Insert' && writeMode !== 'Upsert') throw new Error('Choose Insert or Upsert for the Oracle write mode.');
+      return { providerType: 'oracle', id: block.id, schema: [], ...connection, writeMode, targetSchema, targetTable,
+        conflictColumns: writeMode === 'Upsert' ? conflictColumns : [] };
+    },
+    serialize: provider => {
+      const host = variableProperty(provider.host), port = variableProperty(provider.port), serviceName = variableProperty(provider.serviceName);
+      const username = variableProperty(provider.username), password = variableProperty(provider.password), query = variableProperty(provider.query);
+      const targetSchema = variableProperty(provider.targetSchema ?? ''), targetTable = variableProperty(provider.targetTable ?? '');
+      return { type: 'provider_oracle', id: provider.id, data: JSON.stringify({ schema: provider.schema, oracle: {
+        host: host.value, hostVariable: host.variable, port: port.value, portVariable: port.variable,
+        serviceName: serviceName.value, serviceNameVariable: serviceName.variable,
+        username: username.value, usernameVariable: username.variable, password: password.value, passwordVariable: password.variable,
+        query: query.value, queryVariable: query.variable, targetSchema: targetSchema.value, targetSchemaVariable: targetSchema.variable,
+        targetTable: targetTable.value, targetTableVariable: targetTable.variable, writeMode: provider.writeMode ?? 'Insert',
+        conflictColumns: provider.conflictColumns ?? [], disableTls: provider.disableTls ?? false,
+      } }) };
+    },
+  },
+  mongodb: {
+    compile: ({ block, action, data, schema, hasSchema, schemaBefore }) => {
+      const settings = data.mongodb ?? {};
+      const writing = action === 'write';
+      if (!writing && !hasSchema()) throw new Error('Discover or define the MongoDB schema first.');
+      const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+      const connectionUri = value('connectionUri');
+      const database = value('database');
+      const collection = value('collection');
+      const query = value('query', '[]');
+      const disableTls = Boolean(settings.disableTls);
+      if (connectionUri.includes('@') && !/^\$\{secret\.[A-Za-z0-9_]{1,128}\}$/.test(connectionUri))
+        throw new Error('MongoDB URIs containing credentials must use a full URI secret reference.');
+      if (!writing) {
+        try {
+          const stages: unknown = JSON.parse(query);
+          if (!Array.isArray(stages) || stages.some(stage => !stage || typeof stage !== 'object' || Array.isArray(stage)))
+            throw new Error();
+        } catch { throw new Error('Enter a valid JSON array of MongoDB aggregation stages.'); }
+        return { providerType: 'mongodb', id: block.id, connectionUri, database, collection, query, schema, disableTls };
+      }
+      const writeMode = value('writeMode', 'Insert');
+      const keyColumns = Array.isArray(settings.keyColumns) ? settings.keyColumns.filter((name): name is string => typeof name === 'string') : [];
+      const outputSchema = schemaBefore(block);
+      if (!connectionUri.trim() || !database.trim() || !collection.trim()) throw new Error('Set a MongoDB URI, database and collection.');
+      if (writeMode !== 'Insert' && writeMode !== 'Upsert') throw new Error('Choose Insert or Upsert for MongoDB writes.');
+      if (writeMode === 'Upsert' && (!keyColumns.length || new Set(keyColumns).size !== keyColumns.length ||
+          !keyColumns.every(name => outputSchema.some(column => column.name === name && !column.nullable))))
+        throw new Error('Select non-nullable output columns for the MongoDB upsert key.');
+      return { providerType: 'mongodb', id: block.id, connectionUri, database, collection, query: '[]', schema: [], disableTls,
+        writeMode, keyColumns: writeMode === 'Upsert' ? keyColumns : [] };
+    },
+    serialize: provider => {
+      const uri = variableProperty(provider.connectionUri), database = variableProperty(provider.database);
+      const collection = variableProperty(provider.collection), query = variableProperty(provider.query);
+      return { type: 'provider_mongodb', id: provider.id, data: JSON.stringify({ schema: provider.schema, mongodb: {
+        connectionUri: uri.value, connectionUriVariable: uri.variable,
+        database: database.value, databaseVariable: database.variable,
+        collection: collection.value, collectionVariable: collection.variable,
+        query: query.value, queryVariable: query.variable,
+        writeMode: provider.writeMode ?? 'Insert', keyColumns: provider.keyColumns ?? [], disableTls: provider.disableTls ?? false,
+      } }) };
+    },
+  },
   rabbitmq: {
     compile: ({ block, action, data, schema, hasSchema }) => {
       if (action === 'reference') throw new Error('Lookup and Join need a bounded reference dataset. Use a materialized snapshot instead of a live queue.');
@@ -331,7 +492,7 @@ export function serializeProvider(
   textBlock: (expression: TextExpression) => Record<string, unknown>,
   action: 'read' | 'write' = 'read',
 ): Record<string, unknown> {
-  const pathInput = 'path' in provider
+  const pathInput = provider.providerType === 'csv' || provider.providerType === 'excel' || provider.providerType === 'parquet'
     ? { PATH: { block: textBlock(provider.pathExpression ?? { kind: 'literal', id: `${provider.id}-path`, value: provider.path }) } }
     : {};
   return (providerCodecs[provider.providerType] as ProviderCodec<ProviderType>).serialize(provider, { pathInput, action });
@@ -339,6 +500,57 @@ export function serializeProvider(
 
 export async function discoverProvider(block: Block, resolveText: (value: string) => string,
   secretContext?: { pipelineId: string; environment: string }) {
+  if (block.type === 'provider_sqlserver') {
+    const settings = readProviderSettings(block, 'sqlserver');
+    const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+    const sqlServer = {
+      id: block.id, host: resolveText(value('host')), port: resolveText(value('port', '1433')),
+      database: resolveText(value('database')), username: resolveText(value('username')),
+      password: resolveText(value('password')), query: resolveText(value('query')), schema: [],
+      trustServerCertificate: Boolean(settings.trustServerCertificate),
+    };
+    const { schema } = await api.discover('', ',', true, 'sqlserver', undefined, undefined, undefined,
+      secretContext?.pipelineId, secretContext?.environment, { sqlServer });
+    updateBlockData(block, { schema });
+    return 'SQL Server schema discovered. Review the columns and save the pipeline.';
+  }
+  if (block.type === 'provider_sqlite') {
+    const settings = readProviderSettings(block, 'sqlite');
+    const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+    const sqlite = {
+      id: block.id, path: resolveText(value('path')), query: resolveText(value('query')), schema: [],
+    };
+    const { schema } = await api.discover('', ',', true, 'sqlite', undefined, undefined, undefined, undefined, undefined, { sqlite });
+    updateBlockData(block, { schema });
+    return 'SQLite schema discovered. Review the columns and save the pipeline.';
+  }
+  if (block.type === 'provider_oracle') {
+    const settings = readProviderSettings(block, 'oracle');
+    const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+    const oracle = {
+      id: block.id, host: resolveText(value('host')), port: resolveText(value('port', '1521')),
+      serviceName: resolveText(value('serviceName')), username: resolveText(value('username')),
+      password: resolveText(value('password')), query: resolveText(value('query')), schema: [],
+      disableTls: Boolean(settings.disableTls),
+    };
+    const { schema } = await api.discover('', ',', true, 'oracle', undefined, undefined, undefined,
+      secretContext?.pipelineId, secretContext?.environment, { oracle });
+    updateBlockData(block, { schema });
+    return 'Oracle schema discovered. Review the columns and save the pipeline.';
+  }
+  if (block.type === 'provider_mongodb') {
+    const settings = readProviderSettings(block, 'mongodb');
+    const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+    const mongo = {
+      id: block.id, connectionUri: resolveText(value('connectionUri')), database: resolveText(value('database')),
+      collection: resolveText(value('collection')), query: resolveText(value('query', '[]')), schema: [],
+      disableTls: Boolean(settings.disableTls),
+    };
+    const { schema } = await api.discover('', ',', true, 'mongodb', undefined, undefined, undefined,
+      secretContext?.pipelineId, secretContext?.environment, { mongo });
+    updateBlockData(block, { schema });
+    return 'MongoDB schema discovered. Review the columns and save the pipeline.';
+  }
   if (block.type === 'provider_postgres') {
     const { host, port, database, username, password, sslMode, query } = postgresConnection(readProviderSettings(block, 'postgres'), 'localhost');
     const { schema } = await api.discover('', ',', true, 'postgres', undefined, undefined, {

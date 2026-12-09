@@ -1,5 +1,6 @@
 import { apiSection } from './api';
 import { postgresSection } from './postgres';
+import { mongoSection, oracleSection, sqlServerSection, sqliteSection } from './databases';
 import { rabbitmqSection } from './rabbitmq';
 import { kafkaSection } from './kafka';
 import { groupAggregateSection } from './groupAggregate';
@@ -14,6 +15,6 @@ import { filterSection } from './filter';
 import { validateRowsSection } from './validateRows';
 import { readSection } from './read';
 
-export const blockSections = [apiSection, postgresSection, rabbitmqSection, kafkaSection, groupAggregateSection, lookupSection, joinSection,
+export const blockSections = [apiSection, postgresSection, sqlServerSection, sqliteSection, oracleSection, mongoSection, rabbitmqSection, kafkaSection, groupAggregateSection, lookupSection, joinSection,
   triggerFileSection, triggerRabbitmqSection, csvSection, mapSection, predicateColumnSection,
   predicateCompareSection, predicateNullSection, predicateLogicSection, filterSection, validateRowsSection, readSection];

@@ -22,7 +22,7 @@ function LookupSection({ block, configuration, inputSchema, data }: SectionProps
         return { ...next, target: { ...next.target, ...(source ?? {}), ...changes.target, nullable: true } };
       }) });
       return <>
-        <p className="muted">Connect a CSV, Excel, Parquet, API or PostgreSQL reference provider. Reference keys must be unique.</p>
+        <p className="muted">Connect a bounded file, API, SQL Server, SQLite, PostgreSQL, Oracle or MongoDB reference provider. Reference keys must be unique.</p>
         <label>Input key<Select value={String(configuration.key ?? '')} onChange={event => data({ key: event.target.value })}>
           <option value="">Select input key</option>{inputSchema.map(column => <option key={column.name}>{column.name}</option>)}
         </Select></label>

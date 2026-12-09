@@ -59,6 +59,38 @@ public sealed record SqlDataProvider(string Id, string Host, string Port, string
     public override bool SupportsWrite => true;
     public override bool SupportsRunningAggregationOutput => WriteMode == ProviderSettings.SqlWriteUpsert;
 }
+public sealed record SqlServerDataProvider(string Id, string Host, string Port, string Database, string Username, string Password,
+    string Query, Column[] Schema, string WriteMode = ProviderSettings.SqlWriteInsert,
+    string Destination = ProviderSettings.SqlDestinationDirect, string TargetSchema = ProviderSettings.SqlServerDefaultSchema,
+    string TargetTable = "", string[]? ConflictColumns = null, bool TrustServerCertificate = false) : DataProvider(Id), IProviderSchema
+{
+    public override bool SupportsRead => true;
+    public override bool SupportsWrite => true;
+    public override bool SupportsRunningAggregationOutput => WriteMode == ProviderSettings.SqlWriteUpsert;
+}
+public sealed record SqliteDataProvider(string Id, string Path, string Query, Column[] Schema,
+    string WriteMode = ProviderSettings.SqlWriteInsert, string Destination = ProviderSettings.SqlDestinationDirect,
+    string TargetTable = "", string[]? ConflictColumns = null) : DataProvider(Id), IProviderSchema
+{
+    public override bool SupportsRead => true;
+    public override bool SupportsWrite => true;
+    public override bool SupportsRunningAggregationOutput => WriteMode == ProviderSettings.SqlWriteUpsert;
+}
+public sealed record OracleDataProvider(string Id, string Host, string Port, string ServiceName, string Username, string Password,
+    string Query, Column[] Schema, string WriteMode = ProviderSettings.SqlWriteInsert,
+    string TargetSchema = "", string TargetTable = "", string[]? ConflictColumns = null, bool DisableTls = false) : DataProvider(Id), IProviderSchema
+{
+    public override bool SupportsRead => true;
+    public override bool SupportsWrite => true;
+    public override bool SupportsRunningAggregationOutput => WriteMode == ProviderSettings.SqlWriteUpsert;
+}
+public sealed record MongoDataProvider(string Id, string ConnectionUri, string Database, string Collection, string Query,
+    Column[] Schema, string WriteMode = ProviderSettings.MongoWriteInsert, string[]? KeyColumns = null, bool DisableTls = false) : DataProvider(Id), IProviderSchema
+{
+    public override bool SupportsRead => true;
+    public override bool SupportsWrite => true;
+    public override bool SupportsRunningAggregationOutput => WriteMode == ProviderSettings.MongoWriteUpsert;
+}
 public sealed record MessageDataProvider(string Id, string Host, string Port, string Username, string Password, string VirtualHost,
     string Queue, string Exchange, string RoutingKey, Column[] Schema, int IdleTimeoutMilliseconds = 5000,
     string AcknowledgmentMode = ProviderSettings.MessageAcknowledgmentAfterDownstreamCommit,

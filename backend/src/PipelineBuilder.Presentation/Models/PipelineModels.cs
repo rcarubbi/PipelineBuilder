@@ -190,7 +190,9 @@ public sealed record ValidateRowsModel(string Id, ValidationRuleModel[] Rules, s
 public sealed record ValidateEnvironmentRequest(DocumentModel Document, string Environment);
 public sealed record ValidateEnvironmentResponse(bool Valid);
 public sealed record DiscoverSchemaRequest(string Path = "", string Delimiter = ",", bool HasHeader = true, string Format = "csv", string? Sheet = null,
-    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null, Guid? PipelineId = null, string? Environment = null);
+    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null, Guid? PipelineId = null, string? Environment = null,
+    SqlServerDiscoveryRecord? SqlServer = null, SqliteDiscoveryRecord? Sqlite = null,
+    OracleDiscoveryRecord? Oracle = null, MongoDiscoveryRecord? Mongo = null);
 public sealed record DiscoverSchemaResponse(ColumnModel[] Schema, int SampleLimit, string[]? DataPaths = null);
 public sealed record SetPipelineSecretRequest([property: JsonRequired] string Value);
 public sealed record SetPipelineSecretResponse(bool Saved);

@@ -7,9 +7,13 @@ describe('provider registry', () => {
   it('derives block types, labels and guards', () => {
     expect(providerBlockTypes).toEqual(providerTypes.map(type => `provider_${type}`));
     expect(providerLabel('postgres')).toBe('PostgreSQL');
+    expect(providerLabel('sqlserver')).toBe('SQL Server');
+    expect(providerLabel('sqlite')).toBe('SQLite');
+    expect(providerLabel('oracle')).toBe('Oracle');
+    expect(providerLabel('mongodb')).toBe('MongoDB');
     expect(isProviderType('rabbitmq')).toBe(true);
     expect(isProviderType('ftp')).toBe(false);
-    expect(writeSupportMessage).toBe('Write supports CSV, Excel, Parquet, API, PostgreSQL, RabbitMQ, or Kafka providers.');
+    expect(writeSupportMessage).toBe('Write supports CSV, Excel, Parquet, API, PostgreSQL, SQL Server, SQLite, Oracle, MongoDB, RabbitMQ, or Kafka providers.');
   });
   it('identifies reactive provider blocks from registry capabilities', () => {
     expect(isTriggerProviderBlockType('provider_rabbitmq')).toBe(true);

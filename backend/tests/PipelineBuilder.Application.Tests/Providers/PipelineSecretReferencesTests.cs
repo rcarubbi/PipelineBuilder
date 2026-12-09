@@ -46,6 +46,26 @@ public sealed class PipelineSecretReferencesTests
     }
 
     [TestMethod]
+    public void InDocument_WhenNewDatabaseCredentialsUseSecrets_ThenFindsEachCredentialReference()
+    {
+        var document = new DocumentRecord("Database credentials", new(1, [
+            new ReadRecord("sql-read", new SqlServerProviderRecord("sqlserver", "db.example", "1433", "sales",
+                "${secret.SQL_USER}", "${secret.SQL_PASSWORD}", "SELECT 1", [])),
+            new ReadRecord("oracle-read", new OracleProviderRecord("oracle", "oracle.example", "1521", "FREEPDB1",
+                "${secret.ORACLE_USER}", "${secret.ORACLE_PASSWORD}", "SELECT 1 FROM dual", [])),
+            new ReadRecord("mongo-read", new MongoProviderRecord("mongo", "${secret.MONGO_URI}", "sales", "customers", "[]", []))
+        ]), System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), new() { ["test"] = new() });
+
+        var references = PipelineSecretReferences.InDocument(document).ToArray();
+
+        references.ShouldContain(new PipelineSecretReference("SQL_USER", "sqlserver"));
+        references.ShouldContain(new PipelineSecretReference("SQL_PASSWORD", "sqlserver"));
+        references.ShouldContain(new PipelineSecretReference("ORACLE_USER", "oracle"));
+        references.ShouldContain(new PipelineSecretReference("ORACLE_PASSWORD", "oracle"));
+        references.ShouldContain(new PipelineSecretReference("MONGO_URI", "mongo"));
+    }
+
+    [TestMethod]
     public void TryParse_WhenReferenceIsMalformed_ThenRejectsIt()
     {
         PipelineSecretReferences.TryParse("${secret.DB_PASSWORD}", out var name).ShouldBeTrue();

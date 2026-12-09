@@ -28,7 +28,7 @@ function JoinSection({ block, configuration, inputSchema, data }: SectionProps) 
         data({ joinColumns: joinColumns.map((column, columnIndex) => columnIndex === index ? { source, target } : column) });
       };
       return <>
-        <p className="muted">Connect a CSV, Excel, Parquet, API or PostgreSQL reference provider. Key types must match, null keys do not match, and duplicate reference keys fail. The reference is limited to 100,000 rows and the index to 50 MiB.</p>
+        <p className="muted">Connect a bounded file, API, SQL Server, SQLite, PostgreSQL, Oracle or MongoDB reference provider. Key types must match, null keys do not match, and duplicate reference keys fail. The reference is limited to 100,000 rows and the index to 50 MiB.</p>
         <label>Join type<Select value={String(configuration.joinType ?? 'Left')} onChange={event => {
           const joinType = event.target.value as 'Inner' | 'Left';
           data({ joinType, joinColumns: joinColumns.map(column => ({ ...column,

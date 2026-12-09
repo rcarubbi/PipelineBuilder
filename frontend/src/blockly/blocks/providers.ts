@@ -12,6 +12,10 @@ export const providerDefinitions: BlockDefinition[] = [
   { type: 'provider_parquet', message0: 'Parquet %1', args0: [{ type: 'input_value', name: 'PATH', check: 'String' }], output: 'DataProvider', colour: 165, tooltip: 'Parquet data provider.' },
   { type: 'provider_api', message0: 'API', output: 'DataProvider', colour: 165, tooltip: 'HTTP API data provider.' },
   { type: 'provider_postgres', message0: 'PostgreSQL', output: 'DataProvider', colour: 165, tooltip: 'PostgreSQL data provider.' },
+  { type: 'provider_sqlserver', message0: 'SQL Server', output: 'DataProvider', colour: 165, tooltip: 'SQL Server data provider.' },
+  { type: 'provider_sqlite', message0: 'SQLite', output: 'DataProvider', colour: 165, tooltip: 'SQLite data provider.' },
+  { type: 'provider_oracle', message0: 'Oracle', output: 'DataProvider', colour: 165, tooltip: 'Oracle data provider.' },
+  { type: 'provider_mongodb', message0: 'MongoDB', output: 'DataProvider', colour: 165, tooltip: 'MongoDB data provider.' },
   { type: 'provider_rabbitmq', message0: 'RabbitMQ', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using RabbitMQ.' },
   { type: 'provider_kafka', message0: 'Kafka', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using Kafka.' },
 ];

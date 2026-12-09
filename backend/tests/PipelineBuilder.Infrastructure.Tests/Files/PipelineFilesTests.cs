@@ -125,7 +125,7 @@ public sealed partial class PipelineFilesTests
         {
             InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
         });
-        var options = Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output" });
+        var options = Options.Create(new PipelineFileOptions { InputRoot = "input", OutputRoot = "output", DatabaseRoot = "input" });
         _sut = new(new ServerPaths(options, new TestEnvironment { ContentRootPath = _root }), ResiliencePipeline.Empty,
             new PipelineApiClient(_apiHttpClient, Options.Create(_apiOptions)));
     }

@@ -20,6 +20,14 @@ public sealed class ServerPaths(IOptions<PipelineFileOptions> options, IHostEnvi
         }
         return Resolve(options.Value.InputRoot, path, true);
     }
+    public string Database(string path)
+    {
+        if (string.IsNullOrWhiteSpace(options.Value.DatabaseRoot))
+            throw new PipelineDataException("Configure Files:DatabaseRoot before using SQLite.");
+        if (Path.IsPathRooted(path) || path.Contains(':') || path.Replace('\\', '/').Split('/').Any(part => part is "" or "." or ".."))
+            throw new PipelineDataException("Database path must be relative to the configured database directory.");
+        return Resolve(options.Value.DatabaseRoot, path, true);
+    }
     internal string InputRoot => Root(options.Value.InputRoot);
     public string WatchInput(string path) => Resolve(options.Value.InputRoot, path, true, requireExists: false);
 

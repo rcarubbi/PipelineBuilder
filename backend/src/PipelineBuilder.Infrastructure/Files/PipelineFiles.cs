@@ -40,6 +40,18 @@ public sealed partial class PipelineFiles : IPipelineFiles
     public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) =>
         discovery.DiscoverPostgres(postgres, secrets, ct);
 
+    public Task<ColumnRecord[]> DiscoverSqlServer(SqlServerDataProvider sqlServer, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) => discovery.DiscoverSqlServer(sqlServer, secrets, ct);
+
+    public Task<ColumnRecord[]> DiscoverSqlite(SqliteDataProvider sqlite, CancellationToken ct) =>
+        discovery.DiscoverSqlite(sqlite, ct);
+
+    public Task<ColumnRecord[]> DiscoverOracle(OracleDataProvider oracle, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) => discovery.DiscoverOracle(oracle, secrets, ct);
+
+    public Task<ColumnRecord[]> DiscoverMongo(MongoDataProvider mongo, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) => SchemaDiscovery.DiscoverMongo(mongo, secrets, ct);
+
     public Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct) =>

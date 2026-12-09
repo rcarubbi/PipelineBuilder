@@ -444,4 +444,100 @@ public sealed class PipelineValidationTests
         var issues = PipelineValidation.Analyze(pipeline).Issues;
         issues.ShouldContain(issue => issue.BlockId == "read" && issue.Message.Contains("record limit"));
     }
+
+    [TestMethod]
+    [DataRow("SQL Server", DisplayName = "SQL Server source, destination and reference")]
+    [DataRow("SQLite", DisplayName = "SQLite source, destination and reference")]
+    [DataRow("Oracle", DisplayName = "Oracle source, destination and reference")]
+    [DataRow("MongoDB", DisplayName = "MongoDB source, destination and reference")]
+    public void Analyze_WhenNewDatabaseProviderIsUsedForEveryRole_ThenAcceptsDefinition(string database)
+    {
+        var schema = new[] { new Column("id", ColumnType.Int64), new Column("name", ColumnType.String, true) };
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", CreateDatabaseProvider(database, "source", schema)),
+            new JoinStep("join", new ReferenceSource(CreateDatabaseProvider(database, "reference", schema)),
+                [new("id", "id")], [new("name", new("reference_name", ColumnType.String, true))]),
+            new WriteStep("write", CreateDatabaseProvider(database, "destination", schema, write: true))
+        ]);
+
+        var analysis = PipelineValidation.Analyze(definition);
+
+        analysis.Issues.ShouldBeEmpty();
+        definition.Steps[0].ConnectedProvider!.SupportsRead.ShouldBeTrue();
+        definition.Steps[1].ConnectedProvider!.SupportsReferenceRead.ShouldBeTrue();
+        definition.Steps[2].ConnectedProvider!.SupportsWrite.ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void Analyze_WhenSqlitePathEscapesConfiguredRoot_ThenRejectsDefinition()
+    {
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", new SqliteDataProvider("sqlite-source", "../secrets.db", "SELECT id FROM data",
+                [new("id", ColumnType.Int64)])),
+            DomainSteps.CsvOut("out", "out.csv")
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldContain(issue =>
+            issue.BlockId == "sqlite-source" && issue.Message.Contains("relative to the configured database root"));
+    }
+
+    [TestMethod]
+    public void Analyze_WhenMongoConnectionUriContainsPlaintextCredentials_ThenRejectsDefinition()
+    {
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", new MongoDataProvider("mongo-source", "mongodb://user:password@db.example:27017",
+                "sales", "customers", "[]", [new("id", ColumnType.Int64)])),
+            DomainSteps.CsvOut("out", "out.csv")
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldContain(issue =>
+            issue.BlockId == "mongo-source" && issue.Message.Contains("must be stored as a ${secret.NAME} reference"));
+    }
+
+    [TestMethod]
+    public void Analyze_WhenMongoAggregationIsNotAnArrayOfStages_ThenRejectsDefinition()
+    {
+        var definition = new PipelineDefinition(1, [
+            new ReadStep("read", new MongoDataProvider("mongo-source", "mongodb://db.example:27017",
+                "sales", "customers", "{\"$match\":{}}", [new("id", ColumnType.Int64)])),
+            DomainSteps.CsvOut("out", "out.csv")
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldContain(issue =>
+            issue.BlockId == "mongo-source" && issue.Message.Contains("JSON array of stage objects"));
+    }
+
+    [TestMethod]
+    public void Analyze_WhenOracleUpsertKeyIsMissing_ThenRejectsDestination()
+    {
+        var provider = (OracleDataProvider)CreateDatabaseProvider("Oracle", "destination",
+            [new("id", ColumnType.Int64)], write: true);
+        var definition = new PipelineDefinition(1, [
+            DomainSteps.CsvIn("in", "in.csv", [new("id", ColumnType.Int64)]),
+            new WriteStep("write", provider with { ConflictColumns = [] })
+        ]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldContain(issue =>
+            issue.BlockId == "destination" && issue.Message.Contains("Oracle upsert requires unique key columns"));
+    }
+
+    private static DataProvider CreateDatabaseProvider(string database, string id, Column[] schema, bool write = false) => database switch
+    {
+        "SQL Server" => new SqlServerDataProvider(id, "db.example", "1433", "sales", "reader",
+            write ? "${secret.DB_PASSWORD}" : "", "SELECT id, name FROM customers", schema,
+            write ? ProviderSettings.SqlWriteUpsert : ProviderSettings.SqlWriteInsert,
+            write ? ProviderSettings.SqlDestinationStaging : ProviderSettings.SqlDestinationDirect,
+            "dbo", "customers", write ? ["id"] : []),
+        "SQLite" => new SqliteDataProvider(id, "sales.db", "SELECT id, name FROM customers", schema,
+            write ? ProviderSettings.SqlWriteUpsert : ProviderSettings.SqlWriteInsert,
+            write ? ProviderSettings.SqlDestinationStaging : ProviderSettings.SqlDestinationDirect,
+            "customers", write ? ["id"] : []),
+        "Oracle" => new OracleDataProvider(id, "oracle.example", "1521", "FREEPDB1", "reader",
+            write ? "${secret.DB_PASSWORD}" : "", "SELECT id, name FROM customers", schema,
+            write ? ProviderSettings.SqlWriteUpsert : ProviderSettings.SqlWriteInsert,
+            "APP", "CUSTOMERS", write ? ["id"] : []),
+        "MongoDB" => new MongoDataProvider(id, "mongodb://db.example:27017", "sales", "customers", "[]", schema,
+            write ? ProviderSettings.MongoWriteUpsert : ProviderSettings.MongoWriteInsert, write ? ["id"] : []),
+        _ => throw new ArgumentOutOfRangeException(nameof(database))
+    };
 }

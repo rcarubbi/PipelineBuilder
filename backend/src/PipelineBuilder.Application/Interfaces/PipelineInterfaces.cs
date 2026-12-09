@@ -52,6 +52,10 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> DiscoverExcel(string path, string sheet, bool hasHeader, CancellationToken ct);
     Task<ApiSchemaDiscoveryRecord> DiscoverApi(HttpDataProvider api, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverSqlServer(SqlServerDataProvider sqlServer, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverSqlite(SqliteDataProvider sqlite, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverOracle(OracleDataProvider oracle, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
+    Task<ColumnRecord[]> DiscoverMongo(MongoDataProvider mongo, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
     Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
         Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,

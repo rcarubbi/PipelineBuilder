@@ -71,7 +71,48 @@ public static class DataProviderModules
                 WriteMode = r.Text(postgres.WriteMode ?? ProviderSettings.SqlWriteInsert),
                 Destination = r.Text(postgres.Destination ?? ProviderSettings.SqlDestinationDirect),
                 TargetSchema = r.Text(postgres.TargetSchema ?? ProviderSettings.SqlDefaultSchema), TargetTable = r.Text(postgres.TargetTable ?? ""),
-                ConflictColumns = postgres.ConflictColumns?.Select(r.Text).ToArray()
+                 ConflictColumns = postgres.ConflictColumns?.Select(r.Text).ToArray()
+             }),
+        DataProviderModule.For<SqlServerProviderRecord>(ProviderTypes.SqlServer, true,
+            sql => ValidNetworkSqlSource(sql.Host, sql.Port, sql.Database, sql.Username, sql.Password, sql.Query, sql.Schema),
+            sql => ValidNetworkSqlDestination(sql.Host, sql.Port, sql.Database, sql.Username, sql.Password, sql.TargetSchema,
+                sql.TargetTable, sql.WriteMode, sql.Destination, sql.ConflictColumns),
+            (sql, r) => sql with
+            {
+                Host = r.Text(sql.Host), Port = r.Text(sql.Port), Database = r.Text(sql.Database), Username = r.Text(sql.Username),
+                Password = r.Text(sql.Password), Query = r.Text(sql.Query), Schema = r.Columns(sql.Schema),
+                TargetSchema = r.Text(sql.TargetSchema), TargetTable = r.Text(sql.TargetTable),
+                WriteMode = r.Text(sql.WriteMode), Destination = r.Text(sql.Destination),
+                ConflictColumns = sql.ConflictColumns?.Select(r.Text).ToArray()
+            }),
+        DataProviderModule.For<SqliteProviderRecord>(ProviderTypes.Sqlite, true,
+            sqlite => ValidSqliteSource(sqlite.Path, sqlite.Query, sqlite.Schema),
+            sqlite => ValidSqliteDestination(sqlite.Path, sqlite.WriteMode, sqlite.Destination, sqlite.TargetTable, sqlite.ConflictColumns),
+            (sqlite, r) => sqlite with
+            {
+                Path = r.Text(sqlite.Path), Query = r.Text(sqlite.Query), Schema = r.Columns(sqlite.Schema),
+                TargetTable = r.Text(sqlite.TargetTable), WriteMode = r.Text(sqlite.WriteMode),
+                Destination = r.Text(sqlite.Destination), ConflictColumns = sqlite.ConflictColumns?.Select(r.Text).ToArray()
+            }),
+        DataProviderModule.For<OracleProviderRecord>(ProviderTypes.Oracle, true,
+            oracle => ValidNetworkSqlSource(oracle.Host, oracle.Port, oracle.ServiceName, oracle.Username, oracle.Password, oracle.Query, oracle.Schema),
+            oracle => ValidNetworkSqlDestination(oracle.Host, oracle.Port, oracle.ServiceName, oracle.Username, oracle.Password,
+                oracle.TargetSchema, oracle.TargetTable, oracle.WriteMode, ProviderSettings.SqlDestinationDirect, oracle.ConflictColumns),
+            (oracle, r) => oracle with
+            {
+                Host = r.Text(oracle.Host), Port = r.Text(oracle.Port), ServiceName = r.Text(oracle.ServiceName),
+                Username = r.Text(oracle.Username), Password = r.Text(oracle.Password), Query = r.Text(oracle.Query),
+                Schema = r.Columns(oracle.Schema), TargetSchema = r.Text(oracle.TargetSchema), TargetTable = r.Text(oracle.TargetTable),
+                WriteMode = r.Text(oracle.WriteMode), ConflictColumns = oracle.ConflictColumns?.Select(r.Text).ToArray()
+            }),
+        DataProviderModule.For<MongoProviderRecord>(ProviderTypes.Mongo, true,
+            mongo => ValidMongoSource(mongo),
+            ValidMongoDestination,
+            (mongo, r) => mongo with
+            {
+                ConnectionUri = r.Text(mongo.ConnectionUri), Database = r.Text(mongo.Database), Collection = r.Text(mongo.Collection),
+                Query = r.Text(mongo.Query), Schema = r.Columns(mongo.Schema), WriteMode = r.Text(mongo.WriteMode),
+                KeyColumns = mongo.KeyColumns?.Select(r.Text).ToArray()
             }),
         DataProviderModule.For<RabbitMqProviderRecord>(ProviderTypes.Message, false,
             message => !string.IsNullOrWhiteSpace(message.Host) && !string.IsNullOrWhiteSpace(message.Queue) && DataProviderRecordRules.ValidColumns(message.Schema),
@@ -116,4 +157,58 @@ public static class DataProviderModules
             (sql.Destination ?? ProviderSettings.SqlDestinationDirect) is ProviderSettings.SqlDestinationDirect or ProviderSettings.SqlDestinationStaging &&
             (writeMode != ProviderSettings.SqlWriteUpsert || sql.ConflictColumns is { Length: > 0 });
     }
+
+    private static bool ValidNetworkSqlSource(string host, string port, string database, string username, string password,
+        string query, ColumnRecord[] schema) =>
+        !string.IsNullOrWhiteSpace(host) && DataProviderRecordRules.ValidPort(port) && !string.IsNullOrWhiteSpace(database) &&
+        !string.IsNullOrWhiteSpace(username) && ValidPassword(password) && !string.IsNullOrWhiteSpace(query) &&
+        query.Length <= 65536 && DataProviderRecordRules.ValidColumns(schema);
+
+    private static bool ValidNetworkSqlDestination(string host, string port, string database, string username, string password,
+        string targetSchema, string targetTable, string writeMode, string destination, string[]? conflictColumns) =>
+        !string.IsNullOrWhiteSpace(host) && DataProviderRecordRules.ValidPort(port) && !string.IsNullOrWhiteSpace(database) &&
+        !string.IsNullOrWhiteSpace(username) && ValidPassword(password) && !string.IsNullOrWhiteSpace(targetSchema) &&
+        !string.IsNullOrWhiteSpace(targetTable) && ValidWriteOptions(writeMode, destination, conflictColumns);
+
+    private static bool ValidSqliteSource(string path, string query, ColumnRecord[] schema) =>
+        ValidSqlitePath(path) && !string.IsNullOrWhiteSpace(query) && query.Length <= 65536 && DataProviderRecordRules.ValidColumns(schema);
+
+    private static bool ValidSqliteDestination(string path, string writeMode, string destination, string targetTable, string[]? conflictColumns) =>
+        ValidSqlitePath(path) && !string.IsNullOrWhiteSpace(targetTable) &&
+        ValidWriteOptions(writeMode, destination, conflictColumns);
+
+    private static bool ValidMongoSource(MongoProviderRecord mongo) =>
+        ValidMongoCommon(mongo) && DataProviderRecordRules.ValidColumns(mongo.Schema);
+
+    private static bool ValidMongoDestination(MongoProviderRecord mongo) =>
+        ValidMongoCommon(mongo) && mongo.WriteMode is ProviderSettings.MongoWriteInsert or ProviderSettings.MongoWriteUpsert &&
+        (mongo.WriteMode != ProviderSettings.MongoWriteUpsert || mongo.KeyColumns is { Length: > 0 });
+
+    private static bool ValidMongoCommon(MongoProviderRecord mongo) =>
+        !string.IsNullOrWhiteSpace(mongo.ConnectionUri) && mongo.ConnectionUri.Length <= 65536 &&
+        !string.IsNullOrWhiteSpace(mongo.Database) && !string.IsNullOrWhiteSpace(mongo.Collection) &&
+        !string.IsNullOrWhiteSpace(mongo.Query) && mongo.Query.Length <= 65536 &&
+        (PipelineSecretReferences.TryParse(mongo.ConnectionUri, out _) || !HasMongoCredentials(mongo.ConnectionUri));
+
+    private static bool HasMongoCredentials(string connectionUri)
+    {
+        var scheme = connectionUri.IndexOf("://", StringComparison.Ordinal);
+        if (scheme < 0) return false;
+        var slash = connectionUri.IndexOf('/', scheme + 3);
+        var question = connectionUri.IndexOf('?', scheme + 3);
+        var end = slash < 0 ? question : question < 0 ? slash : Math.Min(slash, question);
+        if (end < 0) end = connectionUri.Length;
+        return connectionUri.AsSpan(scheme + 3, end - scheme - 3).Contains('@');
+    }
+
+    private static bool ValidSqlitePath(string path) => !string.IsNullOrWhiteSpace(path) && path.Length <= 4096 &&
+        !Path.IsPathRooted(path) && !path.Replace('\\', '/').Split('/').Any(part => part is "." or ".." or "");
+
+    private static bool ValidPassword(string password) =>
+        string.IsNullOrEmpty(password) || PipelineSecretReferences.TryParse(password, out _);
+
+    private static bool ValidWriteOptions(string writeMode, string destination, string[]? conflictColumns) =>
+        writeMode is ProviderSettings.SqlWriteInsert or ProviderSettings.SqlWriteUpsert &&
+        destination is ProviderSettings.SqlDestinationDirect or ProviderSettings.SqlDestinationStaging &&
+        (writeMode != ProviderSettings.SqlWriteUpsert || conflictColumns is { Length: > 0 });
 }

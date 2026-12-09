@@ -102,6 +102,18 @@ internal sealed class SchemaDiscovery(ServerPaths paths, PipelineApiClient apiCl
     public Task<ColumnRecord[]> DiscoverPostgres(SqlDataProvider postgres, IReadOnlyDictionary<string, string> secrets, CancellationToken ct) =>
         PostgresInputReader.Discover(postgres, postgresResilience, secrets, ct);
 
+    public Task<ColumnRecord[]> DiscoverSqlServer(SqlServerDataProvider sqlServer, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) => RelationalInputReader.Discover(RelationalProvider.From(sqlServer), secrets, paths, ct);
+
+    public Task<ColumnRecord[]> DiscoverSqlite(SqliteDataProvider sqlite, CancellationToken ct) =>
+        RelationalInputReader.Discover(RelationalProvider.From(sqlite), new Dictionary<string, string>(StringComparer.Ordinal), paths, ct);
+
+    public Task<ColumnRecord[]> DiscoverOracle(OracleDataProvider oracle, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) => RelationalInputReader.Discover(RelationalProvider.From(oracle), secrets, paths, ct);
+
+    public static Task<ColumnRecord[]> DiscoverMongo(MongoDataProvider mongo, IReadOnlyDictionary<string, string> secrets,
+        CancellationToken ct) => MongoDatabaseProvider.Discover(mongo, secrets, ct);
+
     internal static CsvConfiguration Configuration(string delimiter, bool hasHeader) => new(CultureInfo.InvariantCulture)
     {
         Delimiter = delimiter, HasHeaderRecord = hasHeader, MaxFieldSize = 1_048_576,

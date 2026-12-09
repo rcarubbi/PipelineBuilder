@@ -13,6 +13,9 @@ public static class PipelineSecretReferences
         IEnumerable<string?> values = provider switch
         {
             PostgresProviderRecord postgres => [postgres.Username, postgres.Password],
+            SqlServerProviderRecord sqlServer => [sqlServer.Username, sqlServer.Password],
+            OracleProviderRecord oracle => [oracle.Username, oracle.Password],
+            MongoProviderRecord mongo => [mongo.ConnectionUri],
             RabbitMqProviderRecord rabbit => [rabbit.Password],
             KafkaProviderRecord kafka => [kafka.Password],
             ApiProviderRecord api => ActiveApiValues(api.Authentication, api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl,
@@ -29,6 +32,15 @@ public static class PipelineSecretReferences
 
     public static IEnumerable<PipelineSecretReference> InProvider(PostgresDiscoveryRecord postgres) =>
         FromValues(postgres.Id, [postgres.Username, postgres.Password]);
+
+    public static IEnumerable<PipelineSecretReference> InProvider(SqlServerDiscoveryRecord sqlServer) =>
+        FromValues(sqlServer.Id, [sqlServer.Username, sqlServer.Password]);
+
+    public static IEnumerable<PipelineSecretReference> InProvider(OracleDiscoveryRecord oracle) =>
+        FromValues(oracle.Id, [oracle.Username, oracle.Password]);
+
+    public static IEnumerable<PipelineSecretReference> InProvider(MongoDiscoveryRecord mongo) =>
+        FromValues(mongo.Id, [mongo.ConnectionUri]);
 
     private static IEnumerable<PipelineSecretReference> FromValues(string blockId, IEnumerable<string?> values) =>
         values.Select(value => TryParse(value, out var name) ? new PipelineSecretReference(name, blockId) : null)
@@ -78,6 +90,9 @@ public static class PipelineSecretReferences
         IEnumerable<string?> values = provider switch
         {
             PostgresProviderRecord postgres => [Resolve(postgres.Username, resolver), Resolve(postgres.Password, resolver)],
+            SqlServerProviderRecord sqlServer => [Resolve(sqlServer.Username, resolver), Resolve(sqlServer.Password, resolver)],
+            OracleProviderRecord oracle => [Resolve(oracle.Username, resolver), Resolve(oracle.Password, resolver)],
+            MongoProviderRecord mongo => [Resolve(mongo.ConnectionUri, resolver)],
             RabbitMqProviderRecord rabbit => [Resolve(rabbit.Password, resolver)],
             KafkaProviderRecord kafka => [Resolve(kafka.Password, resolver)],
             ApiProviderRecord api => ResolvedApiValues(api, resolver),

@@ -32,6 +32,28 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
   `Files:OutputRoot`, `PipelineApi:AllowedHosts`, and
   `PipelinePostgres:AllowedHosts` using the deployment secret/configuration
   system. Do not reuse the local compose password.
+- SQLite providers require an existing database under `Files:DatabaseRoot`
+  (`Files__DatabaseRoot` in environment configuration). The root is not
+  configured by default; provider paths must be relative to it.
+- SQL Server, Oracle, and MongoDB hosts resolving to private or local
+  addresses require an explicit exact-host entry in the comma-separated
+  `PipelineDatabase:AllowedHosts` setting (`PipelineDatabase__AllowedHosts`).
+  PostgreSQL also accepts its existing `PipelinePostgres:AllowedHosts` setting.
+  Network provider connections require verified TLS by default. SQL Server's
+  explicit “Trust unverified server certificate” option disables certificate
+  validation and should only be used in a controlled environment. Oracle's
+  explicit “Disable TLS” option and MongoDB's explicit “Disable TLS” option
+  send traffic without encryption and are only appropriate for isolated test
+  environments. MongoDB currently accepts one explicit host, not SRV or
+  multiple seed hosts. MongoDB transactional writes require a
+  transaction-capable deployment. The host check resolves names before the
+  connection is opened, so keep DNS under your control or allowlist exact
+  hosts; a malicious resolver could otherwise change the answer between the
+  check and the connection (DNS rebinding).
+- SQL Server `ApplicationIntent=ReadOnly` is not an authorization boundary.
+  Use a database account with only the permissions intended for source
+  queries. Similarly, keep database and filesystem permissions restricted
+  independently of pipeline configuration.
 - Configure `PipelineSecrets:EncryptionKey` as Base64 for exactly 32 random
   bytes. Keep it outside PostgreSQL and source control, and back it up
   separately from database backups. Losing the key makes stored pipeline

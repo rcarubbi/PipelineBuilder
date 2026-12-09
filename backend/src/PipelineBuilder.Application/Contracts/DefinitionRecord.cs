@@ -94,12 +94,38 @@ public sealed record PostgresDiscoveryRecord(string Id, string Host, string Port
     public SqlDataProvider MapToDomain() => new(Id, Host, Port, Database, Username, Password, SslMode, Query,
         Schema.Select(column => column.MapTo()).ToArray());
 }
+public sealed record SqlServerDiscoveryRecord(string Id, string Host, string Port, string Database, string Username, string Password,
+    string Query, ColumnRecord[] Schema, bool TrustServerCertificate = false)
+{
+    public SqlServerDataProvider MapToDomain() => new(Id, Host, Port, Database, Username, Password, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), TrustServerCertificate: TrustServerCertificate);
+}
+public sealed record SqliteDiscoveryRecord(string Id, string Path, string Query, ColumnRecord[] Schema)
+{
+    public SqliteDataProvider MapToDomain() => new(Id, Path, Query, Schema.Select(column => column.MapTo()).ToArray());
+}
+public sealed record OracleDiscoveryRecord(string Id, string Host, string Port, string ServiceName, string Username, string Password,
+    string Query, ColumnRecord[] Schema, bool DisableTls = false)
+{
+    public OracleDataProvider MapToDomain() => new(Id, Host, Port, ServiceName, Username, Password, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), DisableTls: DisableTls);
+}
+public sealed record MongoDiscoveryRecord(string Id, string ConnectionUri, string Database, string Collection, string Query,
+    ColumnRecord[] Schema, bool DisableTls = false)
+{
+    public MongoDataProvider MapToDomain() => new(Id, ConnectionUri, Database, Collection, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), DisableTls: DisableTls);
+}
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "providerType")]
 [JsonDerivedType(typeof(CsvProviderRecord), ProviderTypes.Csv)]
 [JsonDerivedType(typeof(ExcelProviderRecord), ProviderTypes.Excel)]
 [JsonDerivedType(typeof(ParquetProviderRecord), ProviderTypes.Parquet)]
 [JsonDerivedType(typeof(ApiProviderRecord), ProviderTypes.Http)]
 [JsonDerivedType(typeof(PostgresProviderRecord), ProviderTypes.Sql)]
+[JsonDerivedType(typeof(SqlServerProviderRecord), ProviderTypes.SqlServer)]
+[JsonDerivedType(typeof(SqliteProviderRecord), ProviderTypes.Sqlite)]
+[JsonDerivedType(typeof(OracleProviderRecord), ProviderTypes.Oracle)]
+[JsonDerivedType(typeof(MongoProviderRecord), ProviderTypes.Mongo)]
 [JsonDerivedType(typeof(RabbitMqProviderRecord), ProviderTypes.Message)]
 [JsonDerivedType(typeof(KafkaProviderRecord), ProviderTypes.Kafka)]
 public abstract record DataProviderRecord(string Id)
@@ -147,6 +173,38 @@ public sealed record PostgresProviderRecord(string Id, string Host, string Port,
     public override DataProvider MapToDomain() => new SqlDataProvider(Id, Host, Port, Database, Username, Password, SslMode, Query,
         Schema.Select(column => column.MapTo()).ToArray(), WriteMode, Destination, TargetSchema ?? ProviderSettings.SqlDefaultSchema,
         TargetTable ?? "", ConflictColumns ?? []);
+}
+public sealed record SqlServerProviderRecord(string Id, string Host, string Port, string Database, string Username, string Password,
+    string Query, ColumnRecord[] Schema, string WriteMode = ProviderSettings.SqlWriteInsert,
+    string Destination = ProviderSettings.SqlDestinationDirect, string TargetSchema = ProviderSettings.SqlServerDefaultSchema,
+    string TargetTable = "", string[]? ConflictColumns = null, bool TrustServerCertificate = false) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.SqlServer;
+    public override DataProvider MapToDomain() => new SqlServerDataProvider(Id, Host, Port, Database, Username, Password, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), WriteMode, Destination, TargetSchema, TargetTable, ConflictColumns ?? [], TrustServerCertificate);
+}
+public sealed record SqliteProviderRecord(string Id, string Path, string Query, ColumnRecord[] Schema,
+    string WriteMode = ProviderSettings.SqlWriteInsert, string Destination = ProviderSettings.SqlDestinationDirect,
+    string TargetTable = "", string[]? ConflictColumns = null) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Sqlite;
+    public override DataProvider MapToDomain() => new SqliteDataProvider(Id, Path, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), WriteMode, Destination, TargetTable, ConflictColumns ?? []);
+}
+public sealed record OracleProviderRecord(string Id, string Host, string Port, string ServiceName, string Username, string Password,
+    string Query, ColumnRecord[] Schema, string WriteMode = ProviderSettings.SqlWriteInsert,
+    string TargetSchema = "", string TargetTable = "", string[]? ConflictColumns = null, bool DisableTls = false) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Oracle;
+    public override DataProvider MapToDomain() => new OracleDataProvider(Id, Host, Port, ServiceName, Username, Password, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), WriteMode, TargetSchema, TargetTable, ConflictColumns ?? [], DisableTls);
+}
+public sealed record MongoProviderRecord(string Id, string ConnectionUri, string Database, string Collection, string Query,
+    ColumnRecord[] Schema, string WriteMode = ProviderSettings.MongoWriteInsert, string[]? KeyColumns = null, bool DisableTls = false) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Mongo;
+    public override DataProvider MapToDomain() => new MongoDataProvider(Id, ConnectionUri, Database, Collection, Query,
+        Schema.Select(column => column.MapTo()).ToArray(), WriteMode, KeyColumns ?? [], DisableTls);
 }
 public sealed record RabbitMqProviderRecord(string Id, string Host, string Port, string Username, string Password,
     string VirtualHost, string Queue, string Exchange, string RoutingKey, ColumnRecord[] Schema,

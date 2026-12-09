@@ -50,6 +50,10 @@ internal sealed class RowEndpoints : IRowEndpoints
             new ProviderRowSource(ct => apiClient.Read((HttpDataProvider)provider, secrets, ct, null));
         IRowSource Sql(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => PostgresInputReader.Read((SqlDataProvider)provider, postgresResilience, secrets, ct, null));
+        IRowSource Relational(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
+            new ProviderRowSource(ct => RelationalInputReader.Read(RelationalProvider.From(provider), secrets, paths, ct));
+        IRowSource Mongo(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
+            new ProviderRowSource(ct => MongoDatabaseProvider.Read((MongoDataProvider)provider, secrets, ct));
         IRowSink FileSink(SinkRequest request) => new FileRowSink(request, paths, catalog);
         _endpoints = new Dictionary<Type, Endpoint>
         {
@@ -65,6 +69,18 @@ internal sealed class RowEndpoints : IRowEndpoints
             [typeof(SqlDataProvider)] = new(Sql, request => new DelegateRowSink((rows, ct) =>
                 PostgresOutputWriter.Write((SqlDataProvider)request.Provider, request.Schema, rows, request.ReadBatchSize, request.Secrets,
                     request.IsCancelled, ct))),
+            [typeof(SqlServerDataProvider)] = new(Relational, request => new DelegateRowSink((rows, ct) =>
+                RelationalOutputWriter.Write(RelationalProvider.From(request.Provider), request.Schema, rows, request.ReadBatchSize,
+                    request.Secrets, paths, request.IsCancelled, ct))),
+            [typeof(SqliteDataProvider)] = new(Relational, request => new DelegateRowSink((rows, ct) =>
+                RelationalOutputWriter.Write(RelationalProvider.From(request.Provider), request.Schema, rows, request.ReadBatchSize,
+                    request.Secrets, paths, request.IsCancelled, ct))),
+            [typeof(OracleDataProvider)] = new(Relational, request => new DelegateRowSink((rows, ct) =>
+                RelationalOutputWriter.Write(RelationalProvider.From(request.Provider), request.Schema, rows, request.ReadBatchSize,
+                    request.Secrets, paths, request.IsCancelled, ct))),
+            [typeof(MongoDataProvider)] = new(Mongo, request => new DelegateRowSink((rows, ct) =>
+                MongoDatabaseProvider.Write((MongoDataProvider)request.Provider, request.Schema, rows, request.ReadBatchSize,
+                    request.Secrets, request.IsCancelled, ct))),
             [typeof(MessageDataProvider)] = new((provider, read, secrets) => new RabbitMqRowSource((MessageDataProvider)provider, read, secrets, logger),
                 request => new DelegateRowSink((rows, ct) =>
                     RabbitMqOutputWriter.Write((MessageDataProvider)request.Provider, request.Schema, rows, request.RunId, request.Secrets,

@@ -164,7 +164,8 @@ function stepLabel(step: Step) {
 function executionStepLabel(stepType: string) {
   const labels: Record<string, string> = {
     'Read (CSV)': 'Read CSV', 'Read (Excel)': 'Read Excel', 'Read (Parquet)': 'Read Parquet',
-    'Read (API)': 'Read from API', 'Read (PostgreSQL)': 'Read from PostgreSQL', 'Read (RabbitMQ)': 'Read from RabbitMQ',
+    'Read (API)': 'Read from API', 'Read (PostgreSQL)': 'Read from PostgreSQL', 'Read (SQL Server)': 'Read from SQL Server',
+    'Read (SQLite)': 'Read from SQLite', 'Read (Oracle)': 'Read from Oracle', 'Read (MongoDB)': 'Read from MongoDB', 'Read (RabbitMQ)': 'Read from RabbitMQ',
     'Write (RabbitMQ)': 'Write to RabbitMQ',
     'Read (Kafka)': 'Read from Kafka', 'Write (Kafka)': 'Write to Kafka',
     'Write (CSV)': 'Write CSV', 'Write (Excel)': 'Write Excel', 'Write (Parquet)': 'Write Parquet',

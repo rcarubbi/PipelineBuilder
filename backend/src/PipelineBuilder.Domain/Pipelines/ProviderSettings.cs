@@ -28,6 +28,9 @@ public static class ProviderSettings
     public const string SqlDestinationDirect = "Direct";
     public const string SqlDestinationStaging = "Staging";
     public const string SqlDefaultSchema = "public";
+    public const string SqlServerDefaultSchema = "dbo";
+    public const string MongoWriteInsert = "Insert";
+    public const string MongoWriteUpsert = "Upsert";
 
     public const string MessageAcknowledgmentAfterDownstreamCommit = "AfterDownstreamCommit";
     public const string MessageAcknowledgmentOnReceipt = "OnReceipt";

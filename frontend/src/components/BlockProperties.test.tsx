@@ -197,6 +197,84 @@ it('shows PostgreSQL destination properties when the Write action itself is sele
   } finally { workspace.dispose(); }
 });
 
+it('authors SQL Server query settings and uses the schema discovery action', async () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_sqlserver');
+    provider.data = JSON.stringify({ schema: [], sqlserver: { host: 'db.example', port: '1433' } });
+    read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    const discover = vi.fn();
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={discover} />);
+    fireEvent.change(screen.getByLabelText('Database'), { target: { value: 'sales' } });
+    fireEvent.change(screen.getByLabelText('Password secret reference'), { target: { value: '${secret.DB_PASSWORD}' } });
+    fireEvent.change(screen.getByLabelText('SQL query'), { target: { value: 'SELECT id FROM customers' } });
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Run query and discover SQL Server schema' }));
+
+    expect(JSON.parse(provider.data!)).toMatchObject({ sqlserver: {
+      database: 'sales', password: '${secret.DB_PASSWORD}', query: 'SELECT id FROM customers',
+    } });
+    expect(discover).toHaveBeenCalledOnce();
+    expect(screen.getByText('Use a database account with read-only permissions. TLS certificate validation is required.')).toBeInTheDocument();
+  } finally { workspace.dispose(); }
+});
+
+it('authors SQLite paths relative to the configured database root', async () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_sqlite');
+    provider.data = JSON.stringify({ schema: [], sqlite: { path: 'sales.db', query: 'SELECT id FROM customers' } });
+    read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    const discover = vi.fn();
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={discover} />);
+
+    expect(screen.getByLabelText('Database path')).toHaveValue('sales.db');
+    expect(screen.getByText('Use a path relative to the configured Files.DatabaseRoot. Database must already exist.')).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Run query and discover SQLite schema' }));
+
+    expect(discover).toHaveBeenCalledOnce();
+    expect(JSON.parse(provider.data!)).toMatchObject({ sqlite: { path: 'sales.db' } });
+  } finally { workspace.dispose(); }
+});
+
+it('authors Oracle service connection and displays mandatory verified TCPS', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_oracle');
+    provider.data = JSON.stringify({ schema: [], oracle: { host: 'oracle.example', port: '1521', serviceName: 'FREEPDB1' } });
+    read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+
+    expect(screen.getByLabelText('Service name')).toHaveValue('FREEPDB1');
+    expect(screen.getByText('Oracle connections use verified TCPS.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run query and discover Oracle schema' })).toBeInTheDocument();
+  } finally { workspace.dispose(); }
+});
+
+it('authors MongoDB aggregation discovery and secret-backed URI', async () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_mongodb');
+    provider.data = JSON.stringify({ schema: [], mongodb: {
+      connectionUri: '${secret.MONGO_URI}', database: 'sales', collection: 'customers', query: '[]',
+    } });
+    read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    const discover = vi.fn();
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={discover} />);
+    fireEvent.change(screen.getByLabelText('Aggregation pipeline (JSON)'), { target: { value: '[{"$match":{"active":true}}]' } });
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Run query and discover MongoDB schema' }));
+
+    expect(JSON.parse(provider.data!)).toMatchObject({ mongodb: {
+      connectionUri: '${secret.MONGO_URI}', query: '[{"$match":{"active":true}}]',
+    } });
+    expect(screen.getByText('Nested objects and arrays become JSON text columns. URI credentials must be stored as a pipeline secret.')).toBeInTheDocument();
+    expect(discover).toHaveBeenCalledOnce();
+  } finally { workspace.dispose(); }
+});
+
 it('authors RabbitMQ connection, queue, ack policy, timeout, and message schema', () => {
   const workspace = new Blockly.Workspace();
   try {

@@ -113,6 +113,38 @@ it('sends an external PostgreSQL query for schema discovery', async () => {
   });
 });
 
+it.each([
+  ['SQL Server', 'sqlserver', 'sqlServer', {
+    id: 'sqlserver', host: 'db.example', port: '1433', database: 'sales', username: 'reader',
+    password: '${secret.PASSWORD}', query: 'SELECT id FROM customers', schema: [],
+  }],
+  ['SQLite', 'sqlite', 'sqlite', {
+    id: 'sqlite', path: 'sales.db', query: 'SELECT id FROM customers', schema: [],
+  }],
+  ['Oracle', 'oracle', 'oracle', {
+    id: 'oracle', host: 'oracle.example', port: '1521', serviceName: 'FREEPDB1', username: 'reader',
+    password: '${secret.PASSWORD}', query: 'SELECT id FROM customers', schema: [],
+  }],
+  ['MongoDB', 'mongodb', 'mongo', {
+    id: 'mongo', connectionUri: '${secret.MONGO_URI}', database: 'sales', collection: 'customers',
+    query: '[]', schema: [],
+  }],
+] as const)('sends %s discovery credentials and query settings', async (_label, format, key, payload) => {
+  const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(url === '/api/v1/auth/csrf'
+    ? csrfResponse()
+    : new Response(JSON.stringify({ schema: [], sampleLimit: 100 }))));
+  vi.stubGlobal('fetch', fetchMock);
+  const databases = { [key]: payload };
+
+  await api.discover('', ',', true, format, undefined, undefined, undefined, 'pipeline-id', 'test', databases);
+
+  const request = fetchMock.mock.calls.find(([url]) => url === '/api/v1/schemas/discover');
+  expect(request?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify({ path: '', delimiter: ',', hasHeader: true, format, pipelineId: 'pipeline-id', environment: 'test', ...databases }),
+  });
+});
+
 it('lists pipeline secret metadata without returning values', async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ secrets: [{ name: 'DB_PASSWORD', configured: true, referencedBy: ['read-db'] }] })));
   vi.stubGlobal('fetch', fetchMock);

@@ -32,8 +32,9 @@ export function validateRunningAggregation(steps: Step[]) {
     if (provider.providerType === 'api') throw new Error('Running aggregation does not support API output.');
     if ((provider.providerType === 'rabbitmq' || provider.providerType === 'kafka') && !provider.publishUpdateEvents)
       throw new Error(`Enable Publish update events for ${provider.providerType === 'kafka' ? 'Kafka' : 'RabbitMQ'} running aggregation.`);
-    if (provider.providerType === 'postgres' && provider.writeMode !== 'Upsert')
-      throw new Error('PostgreSQL running aggregation requires Upsert output.');
+    if ((provider.providerType === 'postgres' || provider.providerType === 'sqlserver' || provider.providerType === 'sqlite' ||
+      provider.providerType === 'oracle' || provider.providerType === 'mongodb') && provider.writeMode !== 'Upsert')
+      throw new Error(`${provider.providerType === 'postgres' ? 'PostgreSQL' : provider.providerType} running aggregation requires Upsert output.`);
   }
 }
 

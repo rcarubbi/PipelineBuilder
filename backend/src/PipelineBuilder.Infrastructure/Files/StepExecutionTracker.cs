@@ -110,6 +110,10 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
         ParquetProviderRecord => "Parquet",
         ApiProviderRecord => "API",
         PostgresProviderRecord => "PostgreSQL",
+        SqlServerProviderRecord => "SQL Server",
+        SqliteProviderRecord => "SQLite",
+        OracleProviderRecord => "Oracle",
+        MongoProviderRecord => "MongoDB",
         _ => "data provider"
     };
 }

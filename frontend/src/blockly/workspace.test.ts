@@ -586,6 +586,77 @@ describe('pipeline workspace', () => {
     expect(() => compileWorkspace(workspace)).toThrow('Select one or more output columns for the PostgreSQL upsert conflict key.');
   });
 
+  it.each([
+    ['SQL Server', 'provider_sqlserver', 'sqlserver', {
+      host: '${env.SQLSERVER_HOST}', port: '1433', database: 'sales', username: 'reader',
+      password: '${secret.SQLSERVER_PASSWORD}', query: 'SELECT id FROM customers',
+    }, { providerType: 'sqlserver', host: '${env.SQLSERVER_HOST}', password: '${secret.SQLSERVER_PASSWORD}' }],
+    ['SQLite', 'provider_sqlite', 'sqlite', {
+      path: 'sales.db', query: 'SELECT id FROM customers',
+    }, { providerType: 'sqlite', path: 'sales.db', query: 'SELECT id FROM customers' }],
+    ['Oracle', 'provider_oracle', 'oracle', {
+      host: 'oracle.example', port: '1521', serviceName: 'FREEPDB1', username: 'reader',
+      password: '${secret.ORACLE_PASSWORD}', query: 'SELECT id FROM customers',
+    }, { providerType: 'oracle', serviceName: 'FREEPDB1', password: '${secret.ORACLE_PASSWORD}' }],
+    ['MongoDB', 'provider_mongodb', 'mongodb', {
+      connectionUri: '${secret.MONGODB_URI}', database: 'sales', collection: 'customers',
+      query: '[{"$match":{"active":true}}]',
+    }, { providerType: 'mongodb', connectionUri: '${secret.MONGODB_URI}', collection: 'customers' }],
+  ] as const)('compiles, serializes and restores %s sources', (_label, blockType, settingsKey, settings, expected) => {
+    workspace.clear();
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock(blockType);
+    provider.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], [settingsKey]: settings });
+    connectProvider(read, provider);
+    const output = writeAction(workspace, 'provider_csv', 'database-source-output', 'database-source.csv');
+    read.nextConnection!.connect(output.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps[0]).toMatchObject({ type: 'read', provider: expected });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
+  it.each([
+    ['SQL Server', 'provider_sqlserver', 'sqlserver', {
+      host: 'db.example', port: '1433', database: 'sales', username: 'writer', password: '${secret.SQLSERVER_PASSWORD}',
+      targetSchema: 'dbo', targetTable: 'orders', writeMode: 'Upsert', destination: 'Staging', conflictColumns: ['id'],
+    }, { providerType: 'sqlserver', query: '', schema: [], writeMode: 'Upsert', destination: 'Staging', targetSchema: 'dbo' }],
+    ['SQLite', 'provider_sqlite', 'sqlite', {
+      path: 'sales.db', targetTable: 'orders', writeMode: 'Upsert', destination: 'Staging', conflictColumns: ['id'],
+    }, { providerType: 'sqlite', query: '', schema: [], writeMode: 'Upsert', destination: 'Staging', targetTable: 'orders' }],
+    ['Oracle', 'provider_oracle', 'oracle', {
+      host: 'oracle.example', port: '1521', serviceName: 'FREEPDB1', username: 'writer',
+      password: '${secret.ORACLE_PASSWORD}', targetSchema: 'APP', targetTable: 'orders', writeMode: 'Upsert', conflictColumns: ['id'],
+    }, { providerType: 'oracle', query: '', schema: [], writeMode: 'Upsert', targetSchema: 'APP' }],
+    ['MongoDB', 'provider_mongodb', 'mongodb', {
+      connectionUri: '${secret.MONGODB_URI}', database: 'sales', collection: 'orders', writeMode: 'Upsert', keyColumns: ['id'],
+    }, { providerType: 'mongodb', query: '[]', schema: [], writeMode: 'Upsert', keyColumns: ['id'] }],
+  ] as const)('compiles and restores %s upsert destinations', (_label, blockType, settingsKey, settings, expected) => {
+    workspace.clear();
+    const read = workspace.newBlock('pipeline_read');
+    const source = fileProvider(workspace, 'provider_csv', 'database-write-source', 'input.csv', { schema: [
+      { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
+    ] });
+    connectProvider(read, source);
+    const write = workspace.newBlock('pipeline_write');
+    const provider = workspace.newBlock(blockType, 'database-write-destination');
+    provider.data = JSON.stringify({ [settingsKey]: settings });
+    connectProvider(write, provider);
+    read.nextConnection!.connect(write.previousConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps[1]).toMatchObject({ type: 'write', provider: expected });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
   it('round-trips RabbitMQ providers, secret references, ack settings and a manual-stop criterion', () => {
     workspace.clear();
     const input = workspace.newBlock('pipeline_read');

@@ -78,8 +78,11 @@ export const api = {
   validate: (definition: Definition) => request<Analysis>('pipelines/validate', 'POST', definition),
   validateEnvironment: (document: PipelineDocument, environment: string) =>
     request<{ valid: boolean }>('pipelines/validate-environment', 'POST', { document, environment }),
-  discover: (path: string, delimiter: string, hasHeader: boolean, format = 'csv', sheet?: string, api?: Record<string, unknown>, postgres?: Record<string, unknown>, pipelineId?: string, environment?: string) =>
-    request<{ schema: Column[]; sampleLimit: number; dataPaths?: string[] }>('schemas/discover', 'POST', { path, delimiter, hasHeader, format, sheet, api, postgres, pipelineId, environment }),
+  discover: (path: string, delimiter: string, hasHeader: boolean, format = 'csv', sheet?: string, api?: Record<string, unknown>,
+    postgres?: Record<string, unknown>, pipelineId?: string, environment?: string,
+    databases?: { sqlServer?: Record<string, unknown>; sqlite?: Record<string, unknown>; oracle?: Record<string, unknown>; mongo?: Record<string, unknown> }) =>
+    request<{ schema: Column[]; sampleLimit: number; dataPaths?: string[] }>('schemas/discover', 'POST',
+      { path, delimiter, hasHeader, format, sheet, api, postgres, pipelineId, environment, ...databases }),
   run: (pipelineId: string, revision: number, environment: string) => request<Run>('runs', 'POST', { pipelineId, revision, environment }),
   getRun: (id: string) => request<Run>(`runs/${id}`),
   workerSettings: () => request<{ regularCapacity: number; longRunningCapacity: number }>('runs/settings'),

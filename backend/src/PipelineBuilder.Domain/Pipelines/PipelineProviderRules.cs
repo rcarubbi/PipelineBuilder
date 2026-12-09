@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace PipelineBuilder.Domain.Pipelines;
 
 internal static class PipelineProviderRules
@@ -217,5 +219,177 @@ internal static class PipelineProviderRules
         else if (keys.Length > 0)
             issues.Add(new(provider.Id, "Conflict columns are only valid for Upsert."));
     }
+
+    public static void ValidateSqlServerSource(SqlServerDataProvider provider, List<PipelineIssue> issues) =>
+        ValidateNetworkSqlSource(provider.Id, "SQL Server", provider.Host, provider.Port, provider.Database,
+            provider.Username, provider.Password, provider.Query, provider.Schema, issues);
+
+    public static void ValidateSqlServerDestination(SqlServerDataProvider provider, Column[] output, List<PipelineIssue> issues) =>
+        ValidateNetworkSqlDestination(provider.Id, "SQL Server", provider.Host, provider.Port, provider.Database,
+            provider.Username, provider.Password, provider.TargetSchema, provider.TargetTable, provider.WriteMode,
+            provider.Destination, provider.ConflictColumns, output, true, issues);
+
+    public static void ValidateSqliteSource(SqliteDataProvider provider, List<PipelineIssue> issues)
+    {
+        if (!ValidRelativeDatabasePath(provider.Path)) issues.Add(new(provider.Id, "SQLite database path must be relative to the configured database root."));
+        if (string.IsNullOrWhiteSpace(provider.Query)) issues.Add(new(provider.Id, "SQLite input query is required."));
+        if (provider.Query.Length > 65536) issues.Add(new(provider.Id, "SQLite query is limited to 64 KiB."));
+        ValidateSourceSchema(provider.Id, "SQLite", provider.Schema, issues);
+    }
+
+    public static void ValidateSqliteDestination(SqliteDataProvider provider, Column[] output, List<PipelineIssue> issues)
+    {
+        if (!ValidRelativeDatabasePath(provider.Path)) issues.Add(new(provider.Id, "SQLite database path must be relative to the configured database root."));
+        if (string.IsNullOrWhiteSpace(provider.TargetTable)) issues.Add(new(provider.Id, "SQLite destination table is required."));
+        ValidateWriteOptions(provider.Id, "SQLite", provider.WriteMode, provider.Destination, true, issues);
+        ValidateSqlOutput(provider.Id, "SQLite", provider.TargetTable, null, provider.WriteMode, provider.ConflictColumns, output, issues);
+    }
+
+    public static void ValidateOracleSource(OracleDataProvider provider, List<PipelineIssue> issues) =>
+        ValidateNetworkSqlSource(provider.Id, "Oracle", provider.Host, provider.Port, provider.ServiceName,
+            provider.Username, provider.Password, provider.Query, provider.Schema, issues);
+
+    public static void ValidateOracleDestination(OracleDataProvider provider, Column[] output, List<PipelineIssue> issues)
+    {
+        ValidateNetworkSqlDestination(provider.Id, "Oracle", provider.Host, provider.Port, provider.ServiceName,
+            provider.Username, provider.Password, provider.TargetSchema, provider.TargetTable, provider.WriteMode,
+            ProviderSettings.SqlDestinationDirect, provider.ConflictColumns, output, false, issues);
+        if (string.IsNullOrWhiteSpace(provider.TargetSchema)) issues.Add(new(provider.Id, "Oracle destination schema is required."));
+    }
+
+    public static void ValidateMongoSource(MongoDataProvider provider, List<PipelineIssue> issues)
+    {
+        ValidateMongoConnection(provider, issues);
+        ValidateMongoPipeline(provider.Id, provider.Query, issues);
+        ValidateSourceSchema(provider.Id, "MongoDB", provider.Schema, issues);
+    }
+
+    public static void ValidateMongoDestination(MongoDataProvider provider, Column[] output, List<PipelineIssue> issues)
+    {
+        ValidateMongoConnection(provider, issues);
+        if (string.IsNullOrWhiteSpace(provider.Collection)) issues.Add(new(provider.Id, "MongoDB destination collection is required."));
+        if (provider.WriteMode is not (ProviderSettings.MongoWriteInsert or ProviderSettings.MongoWriteUpsert))
+            issues.Add(new(provider.Id, "MongoDB write mode must be Insert or Upsert."));
+        var keys = provider.KeyColumns ?? [];
+        if (provider.WriteMode == ProviderSettings.MongoWriteUpsert)
+        {
+            if (keys.Length is < 1 or > 200 || keys.Distinct(StringComparer.Ordinal).Count() != keys.Length ||
+                keys.Any(key => string.IsNullOrWhiteSpace(key) || !output.Any(column => column.Name == key)))
+                issues.Add(new(provider.Id, "MongoDB upsert requires unique match fields from the output schema."));
+            else if (keys.Any(key => output.First(column => column.Name == key).Nullable))
+                issues.Add(new(provider.Id, "MongoDB upsert match fields must be non-nullable."));
+        }
+        else if (keys.Length > 0) issues.Add(new(provider.Id, "MongoDB match fields are only valid for Upsert."));
+        if (output.Length is < 1 or > 200) issues.Add(new(provider.Id, "MongoDB writes require 1 to 200 output columns."));
+        if (output.Any(column => string.IsNullOrWhiteSpace(column.Name) || column.Name.Contains('.') || column.Name.StartsWith('$')))
+            issues.Add(new(provider.Id, "MongoDB output fields must be nonempty top-level field names."));
+    }
+
+    private static void ValidateNetworkSqlSource(string id, string label, string host, string port, string database,
+        string username, string password, string query, Column[] schema, List<PipelineIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(username))
+            issues.Add(new(id, $"{label} input needs a host, database/service and username."));
+        if (!PipelineProviderValidation.HasVariable(port) && !PipelineProviderValidation.IsValidPort(port))
+            issues.Add(new(id, $"{label} port must be between 1 and 65535."));
+        if (!string.IsNullOrEmpty(password) && !PipelineProviderValidation.IsSecretReference(password))
+            issues.Add(new(id, $"{label} passwords must use a server-side ${{secret.NAME}} reference."));
+        if (string.IsNullOrWhiteSpace(query)) issues.Add(new(id, $"{label} input query is required."));
+        if (query.Length > 65536) issues.Add(new(id, $"{label} query is limited to 64 KiB."));
+        ValidateSourceSchema(id, label, schema, issues);
+    }
+
+    private static void ValidateNetworkSqlDestination(string id, string label, string host, string port, string database,
+        string username, string password, string targetSchema, string targetTable, string writeMode, string destination,
+        string[]? conflictColumns, Column[] output, bool allowStaging, List<PipelineIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(database) || string.IsNullOrWhiteSpace(username))
+            issues.Add(new(id, $"{label} destination needs a host, database/service and username."));
+        if (!PipelineProviderValidation.HasVariable(port) && !PipelineProviderValidation.IsValidPort(port))
+            issues.Add(new(id, $"{label} port must be between 1 and 65535."));
+        if (!string.IsNullOrEmpty(password) && !PipelineProviderValidation.IsSecretReference(password))
+            issues.Add(new(id, $"{label} passwords must use a server-side ${{secret.NAME}} reference."));
+        if (string.IsNullOrWhiteSpace(targetSchema) || string.IsNullOrWhiteSpace(targetTable))
+            issues.Add(new(id, $"{label} destination schema and table are required."));
+        ValidateWriteOptions(id, label, writeMode, destination, allowStaging, issues);
+        ValidateSqlOutput(id, label, targetTable, targetSchema, writeMode, conflictColumns, output, issues);
+    }
+
+    private static void ValidateWriteOptions(string id, string label, string writeMode, string destination, bool allowStaging,
+        List<PipelineIssue> issues)
+    {
+        if (writeMode is not (ProviderSettings.SqlWriteInsert or ProviderSettings.SqlWriteUpsert))
+            issues.Add(new(id, $"{label} write mode must be Insert or Upsert."));
+        if (destination != ProviderSettings.SqlDestinationDirect &&
+            (destination != ProviderSettings.SqlDestinationStaging || !allowStaging))
+            issues.Add(new(id, $"{label} destination only supports Direct writes."));
+    }
+
+    private static void ValidateSqlOutput(string id, string label, string targetTable, string? targetSchema, string writeMode,
+        string[]? conflictColumns, Column[] output, List<PipelineIssue> issues)
+    {
+        var identifiers = targetSchema is null ? new[] { targetTable } : new[] { targetSchema, targetTable };
+        if (identifiers.Any(identifier => string.IsNullOrWhiteSpace(identifier) || identifier.Contains('\0') || identifier.Length > 128))
+            issues.Add(new(id, $"{label} destination identifiers must be nonempty and at most 128 characters."));
+        if (output.Length is < 1 or > 200) issues.Add(new(id, $"{label} writes require 1 to 200 output columns."));
+        if (output.Any(column => string.IsNullOrWhiteSpace(column.Name) || column.Name.Contains('\0') || column.Name.Length > 128) ||
+            output.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != output.Length)
+            issues.Add(new(id, $"{label} output column names must be unique, nonempty and at most 128 characters."));
+        if (output.Any(column => column.Type == ColumnType.Decimal &&
+                (column.Precision is < 1 or > 28 || column.Scale < 0 || column.Scale > column.Precision)))
+            issues.Add(new(id, $"{label} decimal columns need precision from 1 to 28 and a scale within that precision."));
+
+        var keys = conflictColumns ?? [];
+        if (writeMode == ProviderSettings.SqlWriteUpsert)
+        {
+            if (keys.Length is < 1 or > 200 || keys.Distinct(StringComparer.Ordinal).Count() != keys.Length ||
+                keys.Any(key => string.IsNullOrWhiteSpace(key) || !output.Any(column => column.Name == key)))
+                issues.Add(new(id, $"{label} upsert requires unique key columns from the output schema."));
+            else if (keys.Any(key => output.First(column => column.Name == key).Nullable))
+                issues.Add(new(id, $"{label} upsert keys must be non-nullable."));
+        }
+        else if (keys.Length > 0)
+            issues.Add(new(id, $"{label} upsert keys are only valid for Upsert."));
+    }
+
+    private static void ValidateSourceSchema(string id, string label, Column[] schema, List<PipelineIssue> issues)
+    {
+        if (schema.Length is < 1 or > 200 ||
+            schema.Select(column => column.Name).Any(string.IsNullOrWhiteSpace) ||
+            schema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != schema.Length)
+            issues.Add(new(id, $"{label} input needs 1 to 200 uniquely named schema columns."));
+    }
+
+    private static void ValidateMongoConnection(MongoDataProvider provider, List<PipelineIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(provider.ConnectionUri) || provider.ConnectionUri.Length > 65536 ||
+            string.IsNullOrWhiteSpace(provider.Database))
+            issues.Add(new(provider.Id, "MongoDB needs a connection URI and database."));
+        if (provider.ConnectionUri.Contains('@') && !PipelineProviderValidation.IsSecretReference(provider.ConnectionUri))
+            issues.Add(new(provider.Id, "MongoDB connection URIs containing credentials must be stored as a ${secret.NAME} reference."));
+    }
+
+    private static void ValidateMongoPipeline(string id, string query, List<PipelineIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(query) || query.Length > 65536)
+        {
+            issues.Add(new(id, "MongoDB aggregation pipeline is required and limited to 64 KiB."));
+            return;
+        }
+        try
+        {
+            using var document = JsonDocument.Parse(query);
+            if (document.RootElement.ValueKind != JsonValueKind.Array ||
+                document.RootElement.EnumerateArray().Any(stage => stage.ValueKind != JsonValueKind.Object))
+                issues.Add(new(id, "MongoDB aggregation pipeline must be a JSON array of stage objects."));
+        }
+        catch (JsonException)
+        {
+            issues.Add(new(id, "MongoDB aggregation pipeline must be valid JSON."));
+        }
+    }
+
+    private static bool ValidRelativeDatabasePath(string path) => !string.IsNullOrWhiteSpace(path) && path.Length <= 4096 &&
+        !Path.IsPathRooted(path) && !path.Replace('\\', '/').Split('/').Any(part => part is "." or ".." or "");
 
 }

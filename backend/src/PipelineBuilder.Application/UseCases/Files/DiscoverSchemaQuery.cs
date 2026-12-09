@@ -8,7 +8,9 @@ using PipelineBuilder.Domain.Pipelines;
 namespace PipelineBuilder.Application.UseCases.Files;
 
 public sealed record DiscoverSchemaInput(string Path, string Delimiter, bool HasHeader, string Format = "csv", string? Sheet = null,
-    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null, Guid? PipelineId = null, string? Environment = null) : IInput;
+    ApiDiscoveryRecord? Api = null, PostgresDiscoveryRecord? Postgres = null, Guid? PipelineId = null, string? Environment = null,
+    SqlServerDiscoveryRecord? SqlServer = null, SqliteDiscoveryRecord? Sqlite = null,
+    OracleDiscoveryRecord? Oracle = null, MongoDiscoveryRecord? Mongo = null) : IInput;
 public sealed record DiscoverSchemaOutput(ColumnRecord[] Schema, int SampleLimit, string[]? DataPaths = null);
 public sealed class DiscoverSchemaQuery(IPipelineFiles files, IDesignerQueries queries, IPipelineSecretRepository secrets)
     : IUseCase<DiscoverSchemaInput, DiscoverSchemaOutput>
@@ -33,7 +35,22 @@ public sealed class DiscoverSchemaQuery(IPipelineFiles files, IDesignerQueries q
                     var postgresSecrets = await GetSecrets(PipelineSecretReferences.InProvider(input.Postgres), input, ct);
                     schema = await files.DiscoverPostgres(input.Postgres.MapToDomain(), postgresSecrets, ct);
                     break;
-                default: throw new PipelineDataException("Choose CSV, Parquet, Excel, API, or PostgreSQL and provide any required settings.");
+                case "sqlserver" when input.SqlServer is not null:
+                    var sqlServerSecrets = await GetSecrets(PipelineSecretReferences.InProvider(input.SqlServer), input, ct);
+                    schema = await files.DiscoverSqlServer(input.SqlServer.MapToDomain(), sqlServerSecrets, ct);
+                    break;
+                case "sqlite" when input.Sqlite is not null:
+                    schema = await files.DiscoverSqlite(input.Sqlite.MapToDomain(), ct);
+                    break;
+                case "oracle" when input.Oracle is not null:
+                    var oracleSecrets = await GetSecrets(PipelineSecretReferences.InProvider(input.Oracle), input, ct);
+                    schema = await files.DiscoverOracle(input.Oracle.MapToDomain(), oracleSecrets, ct);
+                    break;
+                case "mongodb" when input.Mongo is not null:
+                    var mongoSecrets = await GetSecrets(PipelineSecretReferences.InProvider(input.Mongo), input, ct);
+                    schema = await files.DiscoverMongo(input.Mongo.MapToDomain(), mongoSecrets, ct);
+                    break;
+                default: throw new PipelineDataException("Choose a supported provider and provide any required settings.");
             }
             return new DiscoverSchemaOutput(schema, sampleLimit, dataPaths);
         }
@@ -65,8 +82,8 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
 {
     public DiscoverSchemaValidator()
     {
-        RuleFor(x => x.Path).MaximumLength(4096).NotEmpty().When(x => x.Format is not ("api" or "postgres"));
-        RuleFor(x => x.Format).Must(format => format is "csv" or "parquet" or "excel" or "api" or "postgres");
+        RuleFor(x => x.Path).MaximumLength(4096).NotEmpty().When(x => x.Format is not ("api" or "postgres" or "sqlserver" or "sqlite" or "oracle" or "mongodb"));
+        RuleFor(x => x.Format).Must(format => format is "csv" or "parquet" or "excel" or "api" or "postgres" or "sqlserver" or "sqlite" or "oracle" or "mongodb");
         RuleFor(x => x.Sheet).MaximumLength(128);
         RuleFor(x => x.Environment).MaximumLength(128);
         RuleFor(x => x.Api).NotNull().Must(ValidApiSecrets).When(x => x.Format == "api")
@@ -75,6 +92,10 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
             .WithMessage("Pipeline ID and environment must be provided together.");
         RuleFor(x => x.Delimiter).NotNull().Length(1).Must(d => d is not "\r" and not "\n" and not "\"").When(x => x.Format == "csv");
         When(x => x.Format == "postgres", () => RuleFor(x => x.Postgres).NotNull().Must(ValidPostgres));
+        When(x => x.Format == "sqlserver", () => RuleFor(x => x.SqlServer).NotNull().Must(ValidSqlServer));
+        When(x => x.Format == "sqlite", () => RuleFor(x => x.Sqlite).NotNull().Must(ValidSqlite));
+        When(x => x.Format == "oracle", () => RuleFor(x => x.Oracle).NotNull().Must(ValidOracle));
+        When(x => x.Format == "mongodb", () => RuleFor(x => x.Mongo).NotNull().Must(ValidMongo));
     }
 
     private static bool ValidPostgres(PostgresDiscoveryRecord? postgres) => postgres is not null &&
@@ -83,6 +104,28 @@ public sealed class DiscoverSchemaValidator : AbstractValidator<DiscoverSchemaIn
         postgres.SslMode is "Disable" or "Prefer" or "Require" or "VerifyCA" or "VerifyFull" &&
         !string.IsNullOrWhiteSpace(postgres.Query) && postgres.Query.Length <= 65536 &&
         (string.IsNullOrEmpty(postgres.Password) || IsSecretReference(postgres.Password));
+
+    private static bool ValidSqlServer(SqlServerDiscoveryRecord? provider) => provider is not null &&
+        !string.IsNullOrWhiteSpace(provider.Host) && int.TryParse(provider.Port, out var port) && port is >= 1 and <= 65535 &&
+        !string.IsNullOrWhiteSpace(provider.Database) && !string.IsNullOrWhiteSpace(provider.Username) &&
+        !string.IsNullOrWhiteSpace(provider.Query) && provider.Query.Length <= 65536 &&
+        (string.IsNullOrEmpty(provider.Password) || IsSecretReference(provider.Password));
+
+    private static bool ValidSqlite(SqliteDiscoveryRecord? provider) => provider is not null &&
+        !string.IsNullOrWhiteSpace(provider.Path) && provider.Path.Length <= 4096 &&
+        !Path.IsPathRooted(provider.Path) && !string.IsNullOrWhiteSpace(provider.Query) && provider.Query.Length <= 65536;
+
+    private static bool ValidOracle(OracleDiscoveryRecord? provider) => provider is not null &&
+        !string.IsNullOrWhiteSpace(provider.Host) && int.TryParse(provider.Port, out var port) && port is >= 1 and <= 65535 &&
+        !string.IsNullOrWhiteSpace(provider.ServiceName) && !string.IsNullOrWhiteSpace(provider.Username) &&
+        !string.IsNullOrWhiteSpace(provider.Query) && provider.Query.Length <= 65536 &&
+        (string.IsNullOrEmpty(provider.Password) || IsSecretReference(provider.Password));
+
+    private static bool ValidMongo(MongoDiscoveryRecord? provider) => provider is not null &&
+        !string.IsNullOrWhiteSpace(provider.ConnectionUri) && provider.ConnectionUri.Length <= 65536 &&
+        !string.IsNullOrWhiteSpace(provider.Database) && !string.IsNullOrWhiteSpace(provider.Collection) &&
+        !string.IsNullOrWhiteSpace(provider.Query) && provider.Query.Length <= 65536 &&
+        (!provider.ConnectionUri.Contains('@') || IsSecretReference(provider.ConnectionUri));
 
     private static bool ValidApiSecrets(ApiDiscoveryRecord? api)
     {

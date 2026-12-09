@@ -16,6 +16,10 @@ public static class ProviderTypes
     public const string Parquet = "parquet";
     public const string Http = "api";
     public const string Sql = "postgres";
+    public const string SqlServer = "sqlserver";
+    public const string Sqlite = "sqlite";
+    public const string Oracle = "oracle";
+    public const string Mongo = "mongodb";
     public const string Message = "rabbitmq";
     public const string Kafka = "kafka";
 }
