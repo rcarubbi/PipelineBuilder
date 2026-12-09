@@ -4,6 +4,8 @@ using PipelineBuilder.Application.Interfaces;
 namespace PipelineBuilder.Application.UseCases.Accounts;
 
 public sealed record RequestPasswordResetInput(string Email) : IInput;
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "S2094:Classes should not be empty",
+    Justification = "The use-case contract requires a distinct success result with no payload.")]
 public sealed record RequestPasswordResetOutput;
 
 public sealed class RequestPasswordResetCommand(IAccountGateway accounts)

@@ -1,13 +1,38 @@
 # Pipeline Builder
 
-Build and run visual, linear data pipelines. Create workflows with Blockly, validate them, schedule runs, and inspect execution history.
+### From data source to useful output, with a workflow you can see.
 
-## Features
+Pipeline Builder brings pipeline design and operations together in one workspace.
+Connect sources, shape data with visual blocks, validate your workflow, and see
+what happened when it runs—without writing a pipeline script.
 
-- Read CSV, Parquet, Excel, HTTP API, and PostgreSQL data.
-- Connect Read, Write, Join, and Lookup actions to separate CSV, Excel, Parquet, API, or PostgreSQL provider blocks.
+[Get started](#quick-start) · [Explore the product](#see-pipeline-builder-in-action) · [Deployment notes](#deployment-notes)
+
+![Pipeline Builder designer showing a PostgreSQL read, aggregation, and CSV output](docs/screenshots/designer.png)
+
+## See Pipeline Builder in action
+
+**Start with a working example.** Choose a template for files, databases, APIs,
+or messaging, then adapt it to your data. Or begin with a blank canvas.
+
+![Pipeline template picker with Excel and PostgreSQL examples](docs/screenshots/pipelines.png)
+
+**Build with context.** Configure data providers and pipeline actions side by
+side, inspect schemas, and validate the pipeline before running it.
+
+**Stay in control after launch.** Run a pipeline on demand or on a UTC schedule,
+inspect execution history and step results, and retrieve completed output files.
+Environment-specific secrets let the same pipeline reference different credentials
+without including their values in exported documents.
+
+> Screenshots show a demonstration workspace with sample data.
+
+## What you can do
+
+- Read CSV, Parquet, Excel, HTTP API, PostgreSQL, and RabbitMQ data.
+- Connect Read, Write, Join, and Lookup actions to separate data provider blocks.
 - Transform rows with map, filter, validation, and grouping. Join supports CSV and Parquet references; Lookup supports CSV references.
-- Write CSV, Parquet, Excel, PostgreSQL, or HTTP API output. PostgreSQL supports Insert or Upsert, directly or through a temporary staging table; API output sends JSON rows with POST, PUT, or PATCH and supports batching.
+- Write CSV, Parquet, Excel, PostgreSQL, HTTP API, or RabbitMQ output. PostgreSQL supports Insert or Upsert, directly or through a temporary staging table; API output sends JSON rows with POST, PUT, or PATCH and supports batching.
 - Save pipelines, run them immediately or on a schedule, and review run results.
 - Manage encrypted, environment-specific pipeline secrets from the designer.
 - Upload shared or pipeline-specific inputs; browse and download completed outputs.
@@ -21,7 +46,10 @@ Generate a local encryption key once and keep it in the ignored `.env` file. Bac
 
 ```powershell
 if (-not (Test-Path .env) -or -not (Select-String -Quiet -Path .env -Pattern '^PIPELINE_SECRETS_KEY=')) {
-  $key = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+  $bytes = New-Object byte[] 32
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  $key = [Convert]::ToBase64String($bytes)
   Add-Content .env "PIPELINE_SECRETS_KEY=$key"
 }
 docker compose up -d --build --wait

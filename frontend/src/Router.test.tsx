@@ -40,6 +40,18 @@ it('requires sign-in before showing product pages', async () => {
   expect(screen.queryByText('Pipeline list')).not.toBeInTheDocument();
 });
 
+it('shows a styled retry screen when the session request fails', async () => {
+  vi.mocked(api.session).mockRejectedValueOnce(new Error('The server could not complete this request (502). Try again.'));
+  render(<Router />);
+
+  const alert = await screen.findByRole('alert');
+  expect(within(alert).getByRole('heading', { name: 'Unable to connect' })).toBeInTheDocument();
+  expect(alert).toHaveTextContent('The server could not complete this request (502). Try again.');
+  expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  expect(within(alert).getByRole('link', { name: 'Pipeline Builder home' })).toHaveAttribute('href', '/');
+  expect(screen.getByRole('button', { name: /Switch to .* mode/ })).toBeInTheDocument();
+});
+
 it('offers email recovery when the user forgot their password', async () => {
   history.replaceState(null, '', '/recovery');
   vi.mocked(api.session).mockResolvedValueOnce({ authenticated: false, email: null, roles: [] });

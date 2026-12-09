@@ -24,6 +24,19 @@ internal sealed class ReferenceLoader(ServerPaths paths, IRowEndpoints endpoints
                 join.Keys.Select(key => key.RightColumn).ToArray(), join.Columns, ReadCompositeKey),
             _ => throw new PipelineDataException("Unsupported reference step.", step.Id)
         };
+
+        private static string? ReadCompositeKey(IReadOnlyDictionary<string, object?> row, string[] columns)
+        {
+            StringBuilder builder = new();
+            foreach (var column in columns)
+            {
+                var value = row[column];
+                if (value is null) return null;
+                var formatted = ValueConversion.Format(value) ?? "";
+                builder.Append(formatted.Length).Append(':').Append(formatted);
+            }
+            return builder.ToString();
+        }
     }
 
     public async Task<Dictionary<object, object?[]>> Load(ReferenceStep step, ReferenceMatching matching,
@@ -133,16 +146,4 @@ internal sealed class ReferenceLoader(ServerPaths paths, IRowEndpoints endpoints
         }
     }
 
-    private static string? ReadCompositeKey(IReadOnlyDictionary<string, object?> row, string[] columns)
-    {
-        StringBuilder builder = new();
-        foreach (var column in columns)
-        {
-            var value = row[column];
-            if (value is null) return null;
-            var formatted = ValueConversion.Format(value) ?? "";
-            builder.Append(formatted.Length).Append(':').Append(formatted);
-        }
-        return builder.ToString();
-    }
 }

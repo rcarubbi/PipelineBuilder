@@ -203,6 +203,10 @@
         "value": "680px"
       },
       {
+        "name": "file-panels",
+        "value": "640px"
+      },
+      {
         "name": "pagination-wrap",
         "value": "520px"
       }
@@ -260,16 +264,11 @@
     "northStar": "Connected, legible work",
     "overview": "Route Atlas borrows transit-map logic—connected lines, stops, and transfer marks—to make pipelines, navigation, and run progress easier to scan. Warm map paper and deep teal ink establish a calm operational canvas; route teal carries primary actions and connections, ochre marks selection, and coral is reserved for terminal or failure states.\n\nThe visual metaphor supports familiar application controls rather than replacing them. Tables, forms, tabs, and clear text labels remain recognizable. The interface also supports a persistent user-selected dark theme, which carries the same teal-green character into darker surfaces.",
     "keyCharacteristics": [
-      "Route lines and stops used as wayfinding and progress cues.",
-      "Warm paper and deep teal ink in light theme, with a coordinated deep-green dark theme.",
+      "Route lines and stops explain pipeline stages, navigation, and run progress.",
+      "Warm, softly layered light surfaces have a coordinated deep-green dark theme.",
       "Familiar controls, strong text contrast, visible keyboard focus, and reduced-motion support."
     ],
     "rules": [
-      {
-      "name": "The Route Is the Signature Rule",
-      "body": "Route lines and stops mark pipeline stages, the active navigation point, and run progress; they clarify relationships and state rather than decorate empty space.",
-      "section": "overview"
-      },
       {
         "name": "The State-Color Rule",
         "body": "Color communicates route, selection, success, or failure; never make color the only carrier of status.",
@@ -283,10 +282,10 @@
     ],
     "dos": [
       "Do use Route Teal for primary actions and route segments.",
-      "Do use ochre for the active destination and transfer stop.",
+      "Do use ochre for the active destination and transfer stop in the light theme.",
       "Do keep labels and standard controls familiar, with visible keyboard focus and reduced-motion behavior.",
-      "Do preserve the collapsible rail and mobile card adaptations at their observed breakpoints.",
-      "Do preserve both themes and their semantic state colors."
+      "Do preserve both themes and their semantic state colors.",
+      "Do preserve the collapsible rail and mobile card adaptations at their observed breakpoints."
     ],
     "donts": [
       "Don't use route lines as general-purpose decoration; keep them tied to navigation, pipeline stages, or run progress.",

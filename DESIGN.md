@@ -161,6 +161,8 @@ The app uses a fixed top bar and collapsible left rail. The rail is `228px` when
 
 At `1000px` and below, designer and schedule columns stack. At `680px` and below, pipeline, schedule, run, and user tables become labeled cards; the navigation rail can collapse completely. At `520px`, pagination centers and wraps. File-management panels also tighten at `640px`. Preserve content-specific responsive behavior rather than forcing one breakpoint pattern onto every surface.
 
+The designer uses a resizable properties pane beside the canvas on wider screens. The pane can collapse, and its contents scroll independently rather than stretching the workspace.
+
 ## Elevation & Depth
 
 Depth is primarily tonal: surfaces contrast with the page background, while thin borders define panels and tables. Shadows are soft and limited to toolbars, panels, login cards, and transient notices. The dark theme changes surface and border values while retaining the same layered structure.
@@ -217,6 +219,9 @@ A result surface combines route progress, a text status badge, and supporting de
 
 ### Authentication Surfaces
 The sign-in view pairs a large, responsive product introduction and compact pipeline preview with a focused access panel. Smaller screens stack these sections; the rest of the authentication pages use centered, restrained form cards.
+
+### Loading and Dialogs
+A full-viewport loading scrim centers a bordered status panel with a spinning route-colored indicator. Confirmation and Blockly dialogs use a constrained width and scroll within the viewport. Loading, dialog, and designer transitions honor reduced-motion preferences.
 
 ## Do's and Don'ts
 

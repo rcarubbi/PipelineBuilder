@@ -7,7 +7,7 @@ namespace PipelineBuilder.Infrastructure.Health;
 
 public sealed class WorkerHealthCheck(ITickerHost host, PipelineWorkerState worker) : IHealthCheck
 {
-    public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct)
+    public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         var registered = TickerFunctionProvider.TickerFunctions.ContainsKey("ExecutePipeline");
         return Task.FromResult(registered && host.IsRunning() && worker.IsRunning

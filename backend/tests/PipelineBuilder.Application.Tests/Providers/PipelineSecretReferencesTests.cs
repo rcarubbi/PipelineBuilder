@@ -56,4 +56,27 @@ public sealed class PipelineSecretReferencesTests
         PipelineSecretReferences.InDocument(document, "test").ShouldNotContain(reference => reference.Name == "API_TOKEN");
         PipelineSecretReferences.InDocument(document, "production").ShouldContain(reference => reference.Name == "API_TOKEN");
     }
+
+    [TestMethod]
+    public void InDocument_WhenAuthenticationIsResolved_ThenUsesTheSameActiveFieldsAsExecution()
+    {
+        var provider = new ApiProviderRecord("api", "https://example.test", [], Authentication: "${env.API_AUTH}",
+            Username: "${secret.USER}", Password: "${secret.PASSWORD}", Token: "${secret.TOKEN}",
+            Headers: new() { ["X-Key"] = "${secret.HEADER}" });
+        var document = new DocumentRecord("Test", new(1, [
+            new ReadRecord("read", provider),
+            new WriteRecord("write", new CsvProviderRecord("csv", "out.csv", []))
+        ]), System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), new()
+        {
+            ["production"] = new() { ["API_AUTH"] = "basic" }
+        });
+        var expected = new[]
+        {
+            new PipelineSecretReference("USER", "api"), new PipelineSecretReference("PASSWORD", "api"),
+            new PipelineSecretReference("HEADER", "api")
+        };
+
+        PipelineSecretReferences.InDocument(document, "production").ToArray().ShouldBe(expected, ignoreOrder: true);
+        PipelineSecretReferences.InProvider(provider with { Authentication = "basic" }).ToArray().ShouldBe(expected, ignoreOrder: true);
+    }
 }

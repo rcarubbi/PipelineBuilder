@@ -15,6 +15,7 @@ import { RecoveryPage } from './pages/RecoveryPage';
 import { HomePage } from './pages/HomePage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { PageHeader } from './components/PageHeader';
+import { ThemeToggle } from './components/ThemeToggle';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { ActivateAccountPage } from './pages/ActivateAccountPage';
 import type { PipelineTemplate } from './pipeline/templates';
@@ -79,7 +80,15 @@ export function Router() {
   if (currentPage === 'reset') return <ResetPasswordPage />;
   if (currentPage === 'run' && !runId) return <main role="alert">Run ID is required.</main>;
   if (!session) return sessionError
-    ? <main role="alert">{sessionError} <button onClick={() => window.location.reload()}>Retry</button></main>
+    ? <main className="auth-page">
+        <ThemeToggle className="public-theme-toggle" />
+        <section className="auth-card session-error" role="alert" aria-labelledby="session-error-title">
+          <a className="login-brand" href="/" aria-label="Pipeline Builder home"><span className="login-brand-mark" aria-hidden="true">P</span> Pipeline Builder</a>
+          <h1 id="session-error-title">Unable to connect</h1>
+          <p>{sessionError}</p>
+          <button type="button" className="action-button primary" onClick={() => window.location.reload()}>Retry</button>
+        </section>
+      </main>
     : <Loading label="Checking sign-in…" />;
   if (!session.authenticated) return isUnknownPath
     ? <LoginPage onLogin={setSession} />

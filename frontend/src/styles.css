@@ -516,8 +516,10 @@ label { color: #314f50; font-weight: 600; }
 .secrets-heading p { max-width: 72ch; margin: 0; color: #526a66; }
 .secrets-heading code { color: #075f64; font-weight: 700; }
 .secret-form { display: grid; grid-template-columns: minmax(160px, .7fr) minmax(220px, 1fr) auto; gap: .75rem; align-items: end; padding: 1rem; border: 1px solid #bdcbc2; border-radius: 6px; background: #fafbf7; }
-.secret-form label { margin: 0; }
-.secret-form button { min-height: 2.5rem; }
+.secret-form label { grid-row: 1; margin: 0; }
+.secret-form #pipeline-secret-name::placeholder { color: #687d78; font-weight: 400; opacity: 1; }
+.secret-form small { grid-column: 1; grid-row: 2; margin-top: -.5rem; }
+.secret-form button { grid-row: 1; min-height: 2.5rem; }
 .secret-list { display: grid; gap: .5rem; margin: 0; padding: 0; list-style: none; }
 .secret-list li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .8rem 1rem; border: 1px solid #bdcbc2; border-radius: 6px; background: #fff; }
 .secret-detail { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; min-width: 0; }
@@ -534,12 +536,14 @@ label { color: #314f50; font-weight: 600; }
 :root[data-theme="dark"] .secrets-heading p, :root[data-theme="dark"] .secret-detail small { color: #b9cbc3; }
 :root[data-theme="dark"] .secrets-heading code, :root[data-theme="dark"] .secret-detail code { color: #9fe3d2; }
 :root[data-theme="dark"] .secret-form label { color: #d0dfd8; }
+:root[data-theme="dark"] .secret-form #pipeline-secret-name::placeholder { color: #9aafa7; }
 :root[data-theme="dark"] .secret-form, :root[data-theme="dark"] .secret-list li { border-color: #405b52; background: #192623; }
 :root[data-theme="dark"] .secret-empty { border-color: #405b52; background: #22332e; color: #d3e2db; }
 :root[data-theme="dark"] .secret-message { border-color: #366d62; background: #1d3832; color: #c3ead6; }
 :root[data-theme="dark"] .secret-error { border-color: #8d4c43; background: #472c29; color: #ffd0c7; }
 @media (max-width: 680px) {
   .secret-form { grid-template-columns: minmax(0, 1fr); }
+  .secret-form label, .secret-form small, .secret-form button { grid-column: auto; grid-row: auto; }
   .secret-list li { align-items: flex-start; flex-direction: column; }
 }
 .json-view { background: #edf2ee; color: #18363a; }
@@ -739,6 +743,10 @@ legend { color: #526a66; }
 .auth-card.login-form { width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .auth-card h1 { margin: 0; color: #18363a; font-size: 1.65rem; }
 .auth-card p { margin: -10px 0 2px; color: #526a66; }
+.session-error { gap: 20px; }
+.session-error .login-brand { margin-bottom: 8px; }
+.session-error p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.session-error button { justify-self: start; padding-inline: 24px; }
 .login-form > button { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 4px; min-height: 48px; border: 0; border-radius: 5px; background: #087e83; font-weight: 700; }
 .login-form > button:hover:not(:disabled) { background: #075f64; }
 .login-form > button span { font-size: 1.1rem; }

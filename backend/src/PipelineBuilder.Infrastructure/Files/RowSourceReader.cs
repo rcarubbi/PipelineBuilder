@@ -50,14 +50,6 @@ internal static class RowSourceReader
                         token.ThrowIfCancellationRequested();
                         if (await isCancelled(token)) throw new OperationCanceledException("Run interrupted.", token);
                         if (isStopRequested is not null && await isStopRequested(token)) break;
-                        if (readStep is { BatchSize: > 0 } && batchCount > 0 &&
-                            Stopwatch.GetElapsedTime(batchStarted) >= TimeSpan.FromMilliseconds(readStep.MaxBatchIntervalMilliseconds))
-                        {
-                            while (acceptedRows.TryDequeue(out var timedRow))
-                                yield return new(timedRow, state.Read, batchNumber);
-                            yield return CreateBoundary();
-                            batchCount = 0;
-                        }
                         continue;
                     }
                 }

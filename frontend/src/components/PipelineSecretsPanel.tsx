@@ -8,6 +8,13 @@ import { Input } from './ui/input';
 export function PipelineSecretsPanel({ pipelineId, environment, revision }: {
   pipelineId: string; environment: string; revision: number;
 }) {
+  return <ScopedSecretsPanel key={JSON.stringify([pipelineId, environment])}
+    pipelineId={pipelineId} environment={environment} revision={revision} />;
+}
+
+function ScopedSecretsPanel({ pipelineId, environment, revision }: {
+  pipelineId: string; environment: string; revision: number;
+}) {
   const [secrets, setSecrets] = useState<PipelineSecret[]>([]);
   const [secretName, setSecretName] = useState('');
   const [secretValue, setSecretValue] = useState('');
@@ -33,10 +40,6 @@ export function PipelineSecretsPanel({ pipelineId, environment, revision }: {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [pipelineId, environment, revision, refreshVersion]);
-
-  useEffect(() => {
-    setMessage(''); setSecretName(''); setSecretValue('');
-  }, [pipelineId, environment]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,9 +78,10 @@ export function PipelineSecretsPanel({ pipelineId, environment, revision }: {
       <form className="secret-form" onSubmit={event => void save(event)}>
         <label htmlFor="pipeline-secret-name">Secret name
           <Input id="pipeline-secret-name" value={secretName} onChange={event => setSecretName(event.target.value)}
-            required maxLength={128} pattern="[A-Za-z0-9_]+" autoComplete="off" placeholder="DB_PASSWORD" />
-          <small className="muted">Letters, numbers, and underscores only.</small>
+            required maxLength={128} pattern="[A-Za-z0-9_]+" autoComplete="off" placeholder="DB_PASSWORD"
+            aria-describedby="pipeline-secret-name-hint" />
         </label>
+        <small id="pipeline-secret-name-hint" className="muted">Letters, numbers, and underscores only.</small>
         <label htmlFor="pipeline-secret-value">Secret value
           <Input id="pipeline-secret-value" type="password" value={secretValue}
             onChange={event => setSecretValue(event.target.value)} required maxLength={4096} autoComplete="new-password" />

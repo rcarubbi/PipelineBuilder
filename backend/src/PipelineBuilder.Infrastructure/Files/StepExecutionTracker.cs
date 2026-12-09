@@ -18,6 +18,7 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
             try { moved = await enumerator.MoveNextAsync(); }
             catch (Exception ex)
             {
+                FailedStep ??= step;
                 await Fail(step, ex, ct);
                 throw;
             }
@@ -28,6 +29,7 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
     }
 
     private readonly Dictionary<string, DateTimeOffset> _started = new(StringComparer.Ordinal);
+    public PipelineStep? FailedStep { get; private set; }
     private string? _failedStepId;
     private readonly Dictionary<string, PipelineStep> _steps = steps.ToDictionary(step => step.Id, StringComparer.Ordinal);
     private readonly Dictionary<string, string> _stepTypes = records.Where(step => step is ReadRecord or WriteRecord)

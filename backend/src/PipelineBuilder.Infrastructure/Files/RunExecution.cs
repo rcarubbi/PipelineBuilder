@@ -24,7 +24,14 @@ internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader refe
         var batchSize = readStep?.BatchSize ?? 0;
         var activeBlock = input.Id;
         var activeErrorBlock = inputProvider.Id;
+        var writing = false;
         var stepLogs = new StepExecutionTracker(pipeline.Steps, definition.Steps, recordStepLog);
+        (string Step, string Block) FailureLocation()
+        {
+            var failed = stepLogs.FailedStep;
+            if (failed is not null) return (failed.Id, failed.ConnectedProvider?.Id ?? failed.Id);
+            return writing ? (output.Id, outputProvider.Id) : (activeBlock, activeErrorBlock);
+        }
         try
         {
             await using var source = endpoints.CreateSource(inputProvider, readStep, secrets);
@@ -55,7 +62,9 @@ internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader refe
             activeBlock = output.Id;
             activeErrorBlock = outputProvider.Id;
             await stepLogs.Start(output, ct);
+            writing = true;
             var result = await sink.Write(rows, ct);
+            writing = false;
             await stepLogs.Finish(output, ct);
 
             var parts = result.Parts?.ToArray() ?? [];
@@ -68,8 +77,9 @@ internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader refe
         }
         catch (PipelineDataException ex) when (ex.BlockId is null)
         {
-            await stepLogs.Fail(activeBlock, ex, ct);
-            throw new PipelineDataException(ex.Message, activeErrorBlock, ex);
+            var (step, block) = FailureLocation();
+            await stepLogs.Fail(step, ex, ct);
+            throw new PipelineDataException(ex.Message, block, ex);
         }
         catch (PipelineDataException ex)
         {
@@ -78,18 +88,24 @@ internal sealed class RunExecution(IRowEndpoints endpoints, ReferenceLoader refe
         }
         catch (Exception ex) when (ex is CsvHelperException or IOException or UnauthorizedAccessException or DecoderFallbackException)
         {
-            await stepLogs.Fail(activeBlock, ex, ct);
-            throw new PipelineDataException("File processing failed. Check access, CSV structure and whether the output already exists.", activeErrorBlock, ex);
+            var (step, block) = FailureLocation();
+            await stepLogs.Fail(step, ex, ct);
+            throw new PipelineDataException("File processing failed. Check access, CSV structure and whether the output already exists.",
+                block, ex);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException or OverflowException)
         {
-            await stepLogs.Fail(activeBlock, ex, ct);
-            throw new PipelineDataException("File processing failed. Check the file format, schema, sheet name and supported value types.", activeErrorBlock, ex);
+            var (step, block) = FailureLocation();
+            await stepLogs.Fail(step, ex, ct);
+            throw new PipelineDataException("File processing failed. Check the file format, schema, sheet name and supported value types.",
+                block, ex);
         }
         catch (HttpRequestException ex)
         {
-            await stepLogs.Fail(input.Id, ex, ct);
-            throw new PipelineDataException("API request failed. Check destination connectivity and retry later.", inputProvider.Id, ex);
+            var (step, block) = FailureLocation();
+            await stepLogs.Fail(step, ex, ct);
+            throw new PipelineDataException("API request failed. Check destination connectivity and retry later.",
+                block, ex);
         }
         catch (OperationCanceledException ex) when (inputProvider is HttpDataProvider && !ct.IsCancellationRequested)
         {

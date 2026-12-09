@@ -87,16 +87,8 @@ public static class PipelineSecretReferences
     private static IEnumerable<string?> ResolvedApiValues(ApiProviderRecord api, TextResolver resolver)
     {
         var authentication = Resolve(api.Authentication, resolver) ?? "";
-        var credentials = authentication switch
-        {
-            ProviderSettings.AuthenticationBasic => new string?[] { Resolve(api.Username, resolver), Resolve(api.Password, resolver) },
-            ProviderSettings.AuthenticationBearer => [Resolve(api.Token, resolver)],
-            ProviderSettings.AuthenticationApiKey => [Resolve(api.ApiKey, resolver)],
-            ProviderSettings.AuthenticationOAuth2 => [Resolve(api.OAuthTokenUrl, resolver), Resolve(api.ClientId, resolver),
-                Resolve(api.ClientSecret, resolver), Resolve(api.Scope, resolver)],
-            _ => []
-        };
-        return credentials.Concat(api.Headers is null ? Enumerable.Empty<string>() : api.Headers.Values.Select(value => Resolve(value, resolver)));
+        return ActiveApiValues(authentication, api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl,
+            api.ClientId, api.ClientSecret, api.Scope, api.Headers).Select(value => Resolve(value, resolver));
     }
 
     private static string? Resolve(string? value, TextResolver resolver)

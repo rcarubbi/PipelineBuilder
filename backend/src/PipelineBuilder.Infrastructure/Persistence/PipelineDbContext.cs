@@ -26,14 +26,14 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
 
     public Task Initialize(CancellationToken ct) => Database.MigrateAsync(ct);
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    protected override void OnModelCreating(ModelBuilder builder)
     {
-        base.OnModelCreating(modelBuilder);
-        var pipeline = modelBuilder.Entity<PipelineEntity>();
+        base.OnModelCreating(builder);
+        var pipeline = builder.Entity<PipelineEntity>();
         pipeline.ToTable("Pipelines");
         pipeline.HasKey(p => p.Id);
         pipeline.Property(p => p.Document).HasColumnType("jsonb");
-        var run = modelBuilder.Entity<RunEntity>();
+        var run = builder.Entity<RunEntity>();
         run.ToTable("Runs");
         run.HasKey(r => r.Id);
         run.Property(r => r.Snapshot).HasColumnType("jsonb");
@@ -44,20 +44,20 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         run.HasIndex(r => new { r.Status, r.CreatedAt });
         run.HasOne<PipelineEntity>().WithMany().HasForeignKey(r => r.PipelineId).OnDelete(DeleteBehavior.Restrict);
         run.HasOne<RunEntity>().WithMany().HasForeignKey(r => r.ParentRunId).OnDelete(DeleteBehavior.Restrict);
-        var runStep = modelBuilder.Entity<RunStepEntity>();
+        var runStep = builder.Entity<RunStepEntity>();
         runStep.ToTable("RunSteps");
         runStep.HasKey(step => new { step.RunId, step.StepId });
         runStep.HasOne<RunEntity>().WithMany().HasForeignKey(step => step.RunId).OnDelete(DeleteBehavior.Cascade);
-        var schedule = modelBuilder.Entity<ScheduleEntity>();
+        var schedule = builder.Entity<ScheduleEntity>();
         schedule.ToTable("Schedules");
         schedule.HasKey(s => s.Id);
         schedule.HasIndex(s => s.NormalizedAlias).IsUnique();
         schedule.Property(s => s.LastFiredAt).HasDefaultValueSql("CURRENT_TIMESTAMP");
-        var audit = modelBuilder.Entity<AuditEventEntity>();
+        var audit = builder.Entity<AuditEventEntity>();
         audit.ToTable("AuditEvents");
         audit.HasKey(entry => entry.Id);
         audit.HasIndex(entry => entry.OccurredAt);
-        var email = modelBuilder.Entity<EmailOutboxEntity>();
+        var email = builder.Entity<EmailOutboxEntity>();
         email.ToTable("EmailOutbox");
         email.HasKey(entry => entry.Id);
         email.HasIndex(entry => new { entry.SentAt, entry.NextAttemptAt });
@@ -66,26 +66,26 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         email.Property(entry => entry.To).HasMaxLength(320);
         email.Property(entry => entry.Subject).HasMaxLength(998);
         email.Property(entry => entry.LastError).HasMaxLength(2000);
-        var fileTrigger = modelBuilder.Entity<FileTriggerObservationEntity>();
+        var fileTrigger = builder.Entity<FileTriggerObservationEntity>();
         fileTrigger.ToTable("FileTriggerObservations");
         fileTrigger.HasKey(entry => new { entry.PipelineId, entry.TriggerId });
         fileTrigger.Property(entry => entry.TriggerId).HasMaxLength(128);
         fileTrigger.Property(entry => entry.Path).HasMaxLength(1000);
         fileTrigger.Property(entry => entry.Change).HasMaxLength(16);
         fileTrigger.Property(entry => entry.Fingerprint).HasMaxLength(200);
-        var managedInput = modelBuilder.Entity<ManagedInputEntity>();
+        var managedInput = builder.Entity<ManagedInputEntity>();
         managedInput.ToTable("ManagedInputs");
         managedInput.HasKey(entry => entry.Id);
         managedInput.HasIndex(entry => new { entry.PipelineId, entry.CreatedAt });
         managedInput.Property(entry => entry.Name).HasMaxLength(255);
-        var pipelineSecret = modelBuilder.Entity<PipelineSecretEntity>();
+        var pipelineSecret = builder.Entity<PipelineSecretEntity>();
         pipelineSecret.ToTable("PipelineSecrets");
         pipelineSecret.HasKey(secret => new { secret.PipelineId, secret.Environment, secret.Name });
         pipelineSecret.Property(secret => secret.Environment).HasMaxLength(128);
         pipelineSecret.Property(secret => secret.Name).HasMaxLength(128);
         pipelineSecret.Property(secret => secret.EncryptedValue).HasColumnType("bytea");
         pipelineSecret.HasOne<PipelineEntity>().WithMany().HasForeignKey(secret => secret.PipelineId).OnDelete(DeleteBehavior.Cascade);
-        var runnerSettings = modelBuilder.Entity<RunnerSettingsEntity>();
+        var runnerSettings = builder.Entity<RunnerSettingsEntity>();
         runnerSettings.ToTable("RunnerSettings");
         runnerSettings.HasKey(settings => settings.Id);
         runnerSettings.Property(settings => settings.RegularCapacity).HasDefaultValue(2);

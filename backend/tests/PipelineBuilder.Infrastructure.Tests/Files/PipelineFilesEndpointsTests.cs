@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Polly;
 using PipelineBuilder.Application.Contracts;
+using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Files;
 using Shouldly;
@@ -47,33 +48,71 @@ public sealed class PipelineFilesEndpointsTests
         _endpoints.Disposed.ShouldBe(["source", "sink"], ignoreOrder: true);
     }
 
+    [TestMethod]
+    public async Task Execute_When_SourceEnumerationFails_Then_AttributesFailureToSourceProvider()
+    {
+        _endpoints.SourceFailure = new IOException("read failed");
+        var definition = new DefinitionRecord(1,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", Schema)),
+            new FilterRecord("filter", new ComparisonRecord("id", PredicateOperators.Greater, "1")),
+            new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
+        ]);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() =>
+            _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct));
+
+        error.BlockId.ShouldBe("source");
+        _endpoints.Disposed.ShouldBe(["source", "sink"], ignoreOrder: true);
+    }
+
+    [TestMethod]
+    public async Task Execute_When_SinkFailsAfterReading_Then_AttributesFailureToDestinationProvider()
+    {
+        _endpoints.SinkFailure = new IOException("write failed");
+        var definition = new DefinitionRecord(1,
+        [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", Schema)),
+            new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
+        ]);
+
+        var error = await Should.ThrowAsync<PipelineDataException>(() =>
+            _sut.Execute(Guid.Empty, definition, _ => Task.FromResult(false), null, null, _ct));
+
+        error.BlockId.ShouldBe("destination");
+        _endpoints.Disposed.ShouldBe(["source", "sink"], ignoreOrder: true);
+    }
+
     private sealed class MemoryEndpoints(long[] ids) : IRowEndpoints
     {
         public List<Dictionary<string, object?>> Written { get; } = [];
         public List<string> Disposed { get; } = [];
         public DataProvider? SourceProvider { get; private set; }
         public DataProvider? SinkProvider { get; private set; }
+        public Exception? SourceFailure { get; set; }
+        public Exception? SinkFailure { get; set; }
 
         public IRowSource CreateSource(DataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets)
         {
             SourceProvider = provider;
-            return new MemorySource(ids, () => Disposed.Add("source"));
+            return new MemorySource(ids, () => Disposed.Add("source"), SourceFailure);
         }
 
         public IRowSink CreateSink(SinkRequest request)
         {
             SinkProvider = request.Provider;
-            return new MemorySink(Written, () => Disposed.Add("sink"));
+            return new MemorySink(Written, () => Disposed.Add("sink"), SinkFailure);
         }
     }
 
-    private sealed class MemorySource(long[] ids, Action disposed) : IRowSource
+    private sealed class MemorySource(long[] ids, Action disposed, Exception? failure) : IRowSource
     {
         public Task Open(CancellationToken ct) => Task.CompletedTask;
 
         public async IAsyncEnumerable<InputRow> Read([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             foreach (var id in ids) yield return new(new Dictionary<string, object?> { ["id"] = id });
+            if (failure is not null) throw failure;
             await Task.CompletedTask;
         }
 
@@ -84,12 +123,13 @@ public sealed class PipelineFilesEndpointsTests
         }
     }
 
-    private sealed class MemorySink(List<Dictionary<string, object?>> written, Action disposed) : IRowSink
+    private sealed class MemorySink(List<Dictionary<string, object?>> written, Action disposed, Exception? failure) : IRowSink
     {
         public async Task<SinkResult> Write(IAsyncEnumerable<PipelineRow> rows, CancellationToken ct)
         {
             await foreach (var row in rows.WithCancellation(ct))
                 if (!row.IsBoundary) written.Add(row.Values);
+            if (failure is not null) throw failure;
             return new(written.Count);
         }
 

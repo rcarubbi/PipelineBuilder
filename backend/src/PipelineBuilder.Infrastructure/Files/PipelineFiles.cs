@@ -29,6 +29,8 @@ public sealed partial class PipelineFiles : IPipelineFiles
 
     public Task<ColumnRecord[]> DiscoverParquet(string path, CancellationToken ct) => discovery.DiscoverParquet(path, ct);
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "S927:Parameter names should match base declaration",
+        Justification = "Preserve the existing named-argument contract on the concrete method.")]
     public Task<ColumnRecord[]> DiscoverExcel(string path, string sheetName, bool hasHeader, CancellationToken ct) =>
         discovery.DiscoverExcel(path, sheetName, hasHeader, ct);
 
