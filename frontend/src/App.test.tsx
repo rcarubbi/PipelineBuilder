@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as Blockly from 'blockly/core';
 import { App } from './App';
@@ -507,15 +507,66 @@ it('creates a new draft without loading a saved pipeline or showing old header c
   expect(screen.queryByText('POC · server files · fail-fast')).not.toBeInTheDocument();
 });
 
-it('saves the join example with its default environment so it can run immediately', async () => {
+it('saves the join example with its default environment values', async () => {
   const template = pipelineTemplates.find(item => item.id === 'api-orders-territory-join')!;
   render(<App initialDraft={template} />);
 
   expect(await screen.findByLabelText('Pipeline name')).toHaveValue(template.name);
+  expect(screen.getByLabelText('Test block editor')).toHaveAttribute('data-environments', JSON.stringify({
+    'development.API_BASE_URL': 'http://sample-api:8081',
+    'development.TERRITORIES_FILE': 'territories.csv',
+    'development.OUTPUT_FILE': 'api_open_orders_with_territories.csv',
+  }));
   await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }));
 
   await waitFor(() => expect(api.save).toHaveBeenCalledWith(expect.any(String), 0,
-    expect.objectContaining({ environments: { development: {} } })));
+    expect.objectContaining({ environments: template.environments })));
+});
+
+it('stores template demo secrets after saving and before running without exporting their values', async () => {
+  const template = pipelineTemplates.find(item => item.id === 'postgres-region-sales')!;
+  let finishSecret!: (result: { saved: boolean }) => void;
+  vi.mocked(api.save).mockImplementation(async (id, revision, document) => ({ id, revision: revision + 1, document }));
+  vi.mocked(api.setPipelineSecret).mockReturnValueOnce(new Promise(resolve => { finishSecret = resolve; }));
+  vi.mocked(api.run).mockResolvedValue({ id: 'demo-run', status: 'Succeeded' } as Run);
+  const user = userEvent.setup();
+  render(<App initialDraft={template} />);
+  await screen.findByLabelText('Pipeline name');
+
+  await user.click(screen.getByRole('button', { name: 'Save & run' }));
+  await waitFor(() => expect(api.setPipelineSecret).toHaveBeenCalledWith(
+    vi.mocked(api.save).mock.calls[0][0], 'development', 'DEMO_POSTGRES_PASSWORD', 'local-demo-reader-password',
+  ));
+  expect(vi.mocked(api.setPipelineSecret).mock.invocationCallOrder[0])
+    .toBeGreaterThan(vi.mocked(api.save).mock.invocationCallOrder[0]);
+  expect(vi.mocked(api.run)).not.toHaveBeenCalled();
+  expect(JSON.stringify(vi.mocked(api.save).mock.calls[0][2])).not.toContain('local-demo-reader-password');
+
+  await act(async () => finishSecret({ saved: true }));
+  await waitFor(() => expect(api.run).toHaveBeenCalledWith(vi.mocked(api.save).mock.calls[0][0], 1, 'development'));
+});
+
+it('retries failed demo secret provisioning and never runs before it succeeds', async () => {
+  const template = pipelineTemplates.find(item => item.id === 'postgres-region-sales')!;
+  vi.mocked(api.save).mockImplementation(async (id, revision, document) => ({ id, revision: revision + 1, document }));
+  vi.mocked(api.setPipelineSecret).mockRejectedValueOnce(new Error('Secret storage unavailable.'))
+    .mockResolvedValue({ saved: true });
+  vi.mocked(api.run).mockResolvedValue({ id: 'demo-run', status: 'Succeeded' } as Run);
+  const user = userEvent.setup();
+  render(<App initialDraft={template} />);
+  await screen.findByLabelText('Pipeline name');
+
+  await user.click(screen.getByRole('button', { name: 'Save & run' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Secret storage unavailable.');
+  expect(api.validateEnvironment).not.toHaveBeenCalled();
+  expect(api.run).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: 'Save & run' }));
+  await waitFor(() => expect(api.run).toHaveBeenCalledWith(
+    vi.mocked(api.save).mock.calls[0][0], 1, 'development',
+  ));
+  expect(api.save).toHaveBeenCalledOnce();
+  expect(api.setPipelineSecret).toHaveBeenCalledTimes(2);
 });
 
 it('persists the fallback environment before running a saved pipeline without environments', async () => {

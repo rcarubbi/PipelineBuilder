@@ -44,9 +44,10 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   const [loading, setLoading] = useState(!!pipelineId && !initialPipeline);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? {})[0] ?? 'development');
-  const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>({});
+  const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? initialDraft?.environments ?? {})[0] ?? 'development');
+  const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>(initialDraft?.environments ?? {});
   const [savedEnvironmentNames, setSavedEnvironmentNames] = useState(Object.keys(initialPipeline?.document.environments ?? {}));
+  const pendingDemoSecrets = useRef(initialDraft?.demoSecrets ?? {});
   const [triggerSchedules, setTriggerSchedules] = useState<string[]>([]);
   const [sourcePipelines, setSourcePipelines] = useState<{ id: string; name: string; environments: string[] }[]>([]);
   const workspaceTools = useRef<typeof import('./blockly/workspace') | null>(null);
@@ -90,7 +91,13 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
           setInitialWorkspace(workspace);
           restoreSaved(saved.revision, { name, workspace, environments });
         } else if (initialDraft) {
-          setInitialWorkspace(tools.definitionToWorkspace(initialDraft.definition));
+          const environments = initialDraft.environments ?? {};
+          pendingDemoSecrets.current = initialDraft.demoSecrets ?? {};
+          setEnvironment(Object.keys(environments)[0] ?? 'development');
+          setWorkspaceEnvironments(environments);
+          setInitialWorkspace(tools.restoreEnvironmentBlocks(
+            tools.definitionToWorkspace(initialDraft.definition), environments,
+          ));
         } else setInitialWorkspace({ blocks: { languageVersion: 0, blocks: [] } });
         setWorkspaceReady(true);
       } catch (ex) {
@@ -199,18 +206,33 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
     const workspace = editor.current!.workspace();
     const tools = workspaceTools.current!;
     const submitted = readPipelineDraft(name, workspace, environment, tools);
-    if (!lifecycle.hasChanges(submitted)) return { id, revision };
-    const removedEnvironments = savedEnvironmentNames.filter(savedEnvironment =>
-      !Object.prototype.hasOwnProperty.call(submitted.environments, savedEnvironment));
-    if (removedEnvironments.length > 0 && !window.confirm(
-      `Removing these environments will delete their managed secrets: ${removedEnvironments.join(', ')}. Continue?`)) return null;
-    const saveLocation = location.href;
-    updateDraft(submitted);
-    const result = await api.save(id, revision, compilePipelineDocument(submitted, workspace, tools));
-    lifecycle.acknowledgeSave(result.revision, submitted);
-    setSavedEnvironmentNames(Object.keys(result.document.environments));
-    if (location.href === saveLocation) history.replaceState(history.state, '', `/designer?pipeline=${encodeURIComponent(id)}`);
-    setMessage(`Saved revision ${result.revision}.`);
+    const hasChanges = revision === 0 || lifecycle.hasChanges(submitted);
+    let result = { id, revision };
+    if (hasChanges) {
+      const removedEnvironments = savedEnvironmentNames.filter(savedEnvironment =>
+        !Object.prototype.hasOwnProperty.call(submitted.environments, savedEnvironment));
+      if (removedEnvironments.length > 0 && !window.confirm(
+        `Removing these environments will delete their managed secrets: ${removedEnvironments.join(', ')}. Continue?`)) return null;
+      const saveLocation = location.href;
+      updateDraft(submitted);
+      const saved = await api.save(id, revision, compilePipelineDocument(submitted, workspace, tools));
+      lifecycle.acknowledgeSave(saved.revision, submitted);
+      setSavedEnvironmentNames(Object.keys(saved.document.environments));
+      if (location.href === saveLocation) history.replaceState(history.state, '', `/designer?pipeline=${encodeURIComponent(id)}`);
+      result = { id: saved.id, revision: saved.revision };
+    }
+
+    let configuredDemoSecrets = 0;
+    for (const [secretEnvironment, secrets] of Object.entries(pendingDemoSecrets.current)) {
+      if (!Object.hasOwn(submitted.environments, secretEnvironment)) continue;
+      for (const [secretName, secretValue] of Object.entries(secrets)) {
+        await api.setPipelineSecret(result.id, secretEnvironment, secretName, secretValue);
+        configuredDemoSecrets++;
+      }
+    }
+    pendingDemoSecrets.current = {};
+    if (hasChanges) setMessage(`Saved revision ${result.revision}${configuredDemoSecrets ? ' with Compose demo secrets configured.' : '.'}`);
+    else if (configuredDemoSecrets) setMessage('Compose demo secrets configured.');
     return result;
   }
 

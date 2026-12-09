@@ -220,9 +220,12 @@ describe('pipeline workspace', () => {
   it('provides a Kafka Compose template using the demo input and output topics', () => {
     const template = pipelineTemplates.find(item => item.id === 'kafka-to-kafka')!;
     expect(template.definition.steps).toMatchObject([
-      { type: 'read', provider: { providerType: 'kafka', bootstrapServers: 'kafka:19092', topic: 'pipeline-in' } },
-      { type: 'write', provider: { providerType: 'kafka', bootstrapServers: 'kafka:19092', topic: 'pipeline-out' } },
+      { type: 'read', provider: { providerType: 'kafka', bootstrapServers: '${env.KAFKA_BOOTSTRAP_SERVERS}', topic: '${env.INPUT_TOPIC}' } },
+      { type: 'write', provider: { providerType: 'kafka', bootstrapServers: '${env.KAFKA_BOOTSTRAP_SERVERS}', topic: '${env.OUTPUT_TOPIC}' } },
     ]);
+    expect(template.environments).toEqual({ development: {
+      KAFKA_BOOTSTRAP_SERVERS: 'kafka:19092', INPUT_TOPIC: 'pipeline-in', OUTPUT_TOPIC: 'pipeline-out', CONSUMER_GROUP: 'pipeline-builder-demo',
+    } });
   });
 
   it('does not rewrite an unchanged schedule dropdown after environment selection', () => {

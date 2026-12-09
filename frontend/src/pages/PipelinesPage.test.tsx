@@ -62,6 +62,13 @@ it('lets a user choose a blank canvas or open an example as an unsaved template 
   expect(await screen.findByRole('dialog', { name: 'Start a pipeline' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Blank canvas/ })).toBeInTheDocument();
   expect(screen.getByText(/nothing is saved until you choose Save/)).toBeInTheDocument();
+  for (const category of ['Files', 'Databases', 'APIs', 'Messaging'] as const) {
+    expect(screen.getByRole('button', { name: `${category}, 6 templates` })).toBeInTheDocument();
+  }
+  expect(screen.queryByRole('button', { name: /PostgreSQL sales by region/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Databases, 6 templates' }));
+  expect(screen.getByRole('heading', { name: 'Databases templates' })).toBeInTheDocument();
+  expect(screen.getAllByRole('button').filter(button => button.classList.contains('template-choice'))).toHaveLength(6);
   await user.click(screen.getByRole('button', { name: /PostgreSQL sales by region/ }));
 
   expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
@@ -75,11 +82,49 @@ it('lets a user choose a blank canvas or open an example as an unsaved template 
   expect(openDesigner).toHaveBeenLastCalledWith(undefined, null);
 
   await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: 'APIs, 6 templates' }));
   await user.click(screen.getByRole('button', { name: /API orders enriched with territories \(join\)/ }));
   expect(openDesigner).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
     id: 'api-orders-territory-join',
     definition: expect.objectContaining({ steps: expect.arrayContaining([expect.objectContaining({ type: 'join' })]) }),
   }));
+});
+
+it('searches only the selected category and returns to the category grid', async () => {
+  const user = userEvent.setup();
+  render(<PipelinesPage />);
+  await screen.findByText('Customers');
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: 'APIs, 6 templates' }));
+
+  const search = screen.getByRole('searchbox', { name: 'Search APIs templates' });
+  expect(search).toHaveFocus();
+  await user.type(search, 'adult');
+
+  expect(screen.getByRole('button', { name: /Adult customers to sample API/ })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /PostgreSQL/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Order totals by status/ })).not.toBeInTheDocument();
+  await user.clear(search);
+  await user.type(search, 'no matching template');
+  expect(screen.getByText('No templates match “no matching template”. Try another search.')).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: 'Back to categories' }));
+  expect(screen.getByRole('button', { name: 'Files, 6 templates' })).toHaveFocus();
+  expect(screen.queryByRole('searchbox', { name: 'Search APIs templates' })).not.toBeInTheDocument();
+});
+
+it('shows development environment values and included demo secrets on template cards', async () => {
+  const user = userEvent.setup();
+  render(<PipelinesPage />);
+  await screen.findByText('Customers');
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: 'Databases, 6 templates' }));
+
+  const salesTemplate = screen.getByRole('button', { name: /PostgreSQL sales by region/ });
+  expect(within(salesTemplate).getByText(/Environment values \(development\):/)).toHaveTextContent('POSTGRES_HOST, OUTPUT_FILE');
+  expect(within(salesTemplate).getByText(/Demo secret included:/)).toHaveTextContent('DEMO_POSTGRES_PASSWORD');
+  expect(within(salesTemplate).getByText('Stored as managed secrets on save; Compose demo only.')).toBeInTheDocument();
+  expect(within(salesTemplate).queryByText('local-demo-reader-password')).not.toBeInTheDocument();
 });
 
 it('offers a CSV-to-PostgreSQL output template', async () => {
@@ -89,12 +134,14 @@ it('offers a CSV-to-PostgreSQL output template', async () => {
   await screen.findByText('Customers');
 
   await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: 'Databases, 6 templates' }));
   await user.click(await screen.findByRole('button', { name: /Customers CSV to PostgreSQL/ }));
 
   expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
     id: 'customers-to-postgres',
+    environments: { development: { INPUT_FILE: 'customers.csv', POSTGRES_HOST: 'demo-postgres' } },
     definition: expect.objectContaining({ steps: expect.arrayContaining([
-      expect.objectContaining({ type: 'write', provider: expect.objectContaining({ providerType: 'postgres', host: 'demo-postgres',
+      expect.objectContaining({ type: 'write', provider: expect.objectContaining({ providerType: 'postgres', host: '${env.POSTGRES_HOST}',
         database: 'sales_demo', targetTable: 'imported_customers', writeMode: 'Upsert', conflictColumns: ['id'] }) }),
     ]) }),
   }));
@@ -107,13 +154,14 @@ it('offers a CSV-to-API output template for the Compose sample endpoint', async 
   await screen.findByText('Customers');
 
   await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+  await user.click(screen.getByRole('button', { name: 'APIs, 6 templates' }));
   await user.click(await screen.findByRole('button', { name: /Customers CSV to API/ }));
 
   expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
     id: 'customers-to-api',
     definition: expect.objectContaining({ steps: expect.arrayContaining([
       expect.objectContaining({ type: 'write', provider: expect.objectContaining({
-        providerType: 'api', url: 'http://sample-api:8081/customers', method: 'POST', batchSize: 0,
+        providerType: 'api', url: '${env.API_BASE_URL}/customers', method: 'POST', batchSize: 0,
       }) }),
     ]) }),
   }));

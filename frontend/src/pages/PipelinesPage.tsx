@@ -16,6 +16,20 @@ import type { PipelineList, PipelineSummary, PipelineTrigger, Schedule } from '.
 import { pipelineTemplates, type PipelineTemplate } from '../pipeline/templates';
 
 const pipelinePageSize = 25;
+const templateCategories = ['Files', 'Databases', 'APIs', 'Messaging'] as const;
+const categoryIcons = { Files: 'table', Databases: 'database', APIs: 'globe', Messaging: 'blocks' } as const;
+
+function templateRequirements(template: PipelineTemplate) {
+  const environmentNames = [...new Set(Object.values(template.environments ?? {}).flatMap(Object.keys))];
+  const secretNames = [...new Set([...JSON.stringify(template.definition).matchAll(/\$\{secret\.([A-Za-z_][A-Za-z0-9_]*)\}/g)]
+    .map(([, name]) => name))];
+  const demoSecretNames = [...new Set(Object.values(template.demoSecrets ?? {}).flatMap(Object.keys))];
+  return {
+    environmentNames,
+    demoSecretNames: secretNames.filter(name => demoSecretNames.includes(name)),
+    requiredSecretNames: secretNames.filter(name => !demoSecretNames.includes(name)),
+  };
+}
 
 export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId?: string, template?: PipelineTemplate | null) => void } = {}) {
   const [page, setPage] = useState(1);
@@ -29,9 +43,27 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   const [message, setMessage] = useState('');
   const [deleting, setDeleting] = useState<PipelineSummary | null>(null);
   const [newPipelineOpen, setNewPipelineOpen] = useState(false);
+  const [selectedTemplateCategory, setSelectedTemplateCategory] = useState<PipelineTemplate['category'] | null>(null);
+  const [templateSearch, setTemplateSearch] = useState('');
   const [runNotice, setRunNotice] = useState<{ id: string; pipelineId: string } | null>(null);
   const [environments, setEnvironments] = useState<Record<string, string>>({});
   const importInput = useRef<HTMLInputElement>(null);
+  const firstTemplateCategory = useRef<HTMLButtonElement>(null);
+  const templateSearchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!newPipelineOpen) return;
+    if (selectedTemplateCategory) templateSearchInput.current?.focus();
+    else firstTemplateCategory.current?.focus();
+  }, [newPipelineOpen, selectedTemplateCategory]);
+  const categoryTemplates = selectedTemplateCategory
+    ? pipelineTemplates.filter(template => {
+      if (template.category !== selectedTemplateCategory) return false;
+      const requirements = templateRequirements(template);
+      return [template.name, template.description, template.source, ...requirements.environmentNames,
+        ...requirements.demoSecretNames, ...requirements.requiredSecretNames]
+        .join(' ').toLowerCase().includes(templateSearch.trim().toLowerCase());
+    })
+    : [];
 
   useEffect(() => {
     let disposed = false;
@@ -147,8 +179,16 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
 
   function createFrom(template: PipelineTemplate | null) {
     setNewPipelineOpen(false);
+    setSelectedTemplateCategory(null);
+    setTemplateSearch('');
     if (onOpenDesigner) onOpenDesigner(undefined, template);
     else window.location.assign('/designer');
+  }
+
+  function openTemplatePicker() {
+    setSelectedTemplateCategory(null);
+    setTemplateSearch('');
+    setNewPipelineOpen(true);
   }
 
   return <>
@@ -157,7 +197,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       <div className="screen-heading"><h2>Pipelines</h2><p>Build, validate, and run your data workflows.</p></div>
       <Card className="page-toolbar" aria-label="Pipeline list actions">
         <a className="new-pipeline-link" aria-label="Create new pipeline" href="/designer" onClick={event => {
-          if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); setNewPipelineOpen(true); }
+          if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openTemplatePicker(); }
         }}><Icon name="add" />New pipeline</a>
         <button className="text-action" aria-label="Import pipeline from JSON" disabled={busy} onClick={() => importInput.current?.click()}><Icon name="import" />Import JSON</button>
         <input ref={importInput} type="file" accept=".json,application/json" hidden onChange={event => void importFile(event)} />
@@ -220,28 +260,79 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
       {list && <Pagination page={page} pageSize={pipelinePageSize} totalCount={list.totalCount}
         disabled={loading || busy || !!error} onPageChange={setPage} />}
       <ConfirmDialog open={!!deleting} title={`Delete ${deleting?.name}?`} description="Managed secrets will be deleted. Execution history and generated files stay, but retries may fail when they need those secrets." confirmLabel="Delete pipeline" onCancel={() => setDeleting(null)} onConfirm={() => { if (!deleting) return; const pipeline = deleting; setDeleting(null); void remove(pipeline); }} />
-      <Dialog open={newPipelineOpen} onOpenChange={setNewPipelineOpen}>
+      <Dialog open={newPipelineOpen} onOpenChange={open => {
+        setNewPipelineOpen(open);
+        if (!open) { setSelectedTemplateCategory(null); setTemplateSearch(''); }
+      }}>
         <DialogContent className="new-pipeline-dialog">
           <DialogHeader>
             <DialogTitle>Start a pipeline</DialogTitle>
-            <DialogDescription>Begin with an empty canvas or choose an editable example. Templates open as drafts; nothing is saved until you choose Save.</DialogDescription>
+            <DialogDescription>{selectedTemplateCategory
+              ? `Choose a ${selectedTemplateCategory} example. Templates open as drafts; nothing is saved until you choose Save.`
+              : 'Choose a category to browse editable examples, or start with a blank canvas. Templates open as drafts; nothing is saved until you choose Save.'}</DialogDescription>
           </DialogHeader>
-          <div className="template-choices">
+          {selectedTemplateCategory ? <>
+            <div className="template-list-heading">
+              <button type="button" className="template-back" aria-label="Back to categories" onClick={() => {
+                setSelectedTemplateCategory(null);
+                setTemplateSearch('');
+              }}><Icon name="left" />Categories</button>
+              <h3>{selectedTemplateCategory} templates</h3>
+              <span>{categoryTemplates.length} shown</span>
+            </div>
+            <label className="template-search">
+              <Icon name="search" />
+              <span className="visually-hidden">Search {selectedTemplateCategory} templates</span>
+              <input ref={templateSearchInput} type="search" aria-label={`Search ${selectedTemplateCategory} templates`} value={templateSearch}
+                onChange={event => setTemplateSearch(event.target.value)} placeholder="Search templates" />
+            </label>
+            <div className="template-choices">
+              {categoryTemplates.map(template => {
+                const requirements = templateRequirements(template);
+                return (
+                  <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
+                    <span className="template-choice-icon" aria-hidden="true"><Icon name={categoryIcons[template.category]} /></span>
+                    <span className="template-choice-content">
+                      <strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em>
+                      {(requirements.environmentNames.length > 0 || requirements.demoSecretNames.length > 0 || requirements.requiredSecretNames.length > 0) && <span className="template-requirements">
+                        {requirements.environmentNames.length > 0 && <span className="template-requirement">
+                          Environment values (development): <code>{requirements.environmentNames.join(', ')}</code>
+                        </span>}
+                        {requirements.demoSecretNames.length > 0 && <span className="template-requirement template-requirement-secret">
+                          Demo secret included: <code>{requirements.demoSecretNames.join(', ')}</code>
+                        </span>}
+                        {requirements.requiredSecretNames.length > 0 && <span className="template-requirement template-requirement-secret">
+                          Secret required: <code>{requirements.requiredSecretNames.join(', ')}</code>
+                        </span>}
+                      </span>}
+                      {requirements.demoSecretNames.length > 0 && <small className="template-secret-note">Stored as managed secrets on save; Compose demo only.</small>}
+                      {requirements.requiredSecretNames.length > 0 && <small className="template-secret-note">Save the draft, then add the required secret before running.</small>}
+                    </span>
+                  </button>
+                );
+              })}
+              {categoryTemplates.length === 0 && <p className="template-empty">No templates match “{templateSearch}”. Try another search.</p>}
+            </div>
+          </> : <>
+            <div className="template-category-grid" role="group" aria-label="Template categories">
+              {templateCategories.map(category => {
+                const count = pipelineTemplates.filter(template => template.category === category).length;
+                return <button type="button" className="template-category-choice" key={category}
+                  ref={category === 'Files' ? firstTemplateCategory : undefined}
+                  aria-label={`${category}, ${count} ${count === 1 ? 'template' : 'templates'}`}
+                  onClick={() => { setSelectedTemplateCategory(category); setTemplateSearch(''); }}>
+                  <span className="template-category-icon" aria-hidden="true"><Icon name={categoryIcons[category]} /></span>
+                  <strong>{category}</strong>
+                  <small>{count} templates</small>
+                </button>;
+              })}
+            </div>
+            <div className="template-picker-divider"><span>or start from scratch</span></div>
             <button type="button" className="template-choice template-choice-blank" onClick={() => createFrom(null)}>
               <span className="template-choice-icon" aria-hidden="true"><Icon name="add" /></span>
               <span><strong>Blank canvas</strong><small>Build a pipeline from scratch.</small></span>
             </button>
-            {(['Files', 'Databases', 'APIs', 'Messaging'] as const).map(category =>
-              pipelineTemplates.some(template => template.category === category) && <section className="template-category" key={category}>
-                <h3>{category}</h3>
-                {pipelineTemplates.filter(template => template.category === category).map(template =>
-                  <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
-                    <span className="template-choice-icon" aria-hidden="true"><Icon name={category === 'Databases' ? 'database'
-                      : category === 'Files' ? 'table' : category === 'Messaging' ? 'blocks' : 'globe'} /></span>
-                    <span><strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em></span>
-                  </button>)}
-              </section>)}
-          </div>
+          </>}
         </DialogContent>
       </Dialog>
     </main>
