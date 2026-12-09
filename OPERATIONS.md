@@ -35,6 +35,12 @@ dashboard, and pipeline input/output roots on trusted infrastructure.
 - SQLite providers require an existing database under `Files:DatabaseRoot`
   (`Files__DatabaseRoot` in environment configuration). The root is not
   configured by default; provider paths must be relative to it.
+- Local Compose seeds an SQLite database and starts SQL Server, Oracle, and
+  MongoDB demo services for the database templates. These containers stay on
+  the internal Compose network. The examples use demo credentials, disable
+  or bypass TLS verification where needed, and run MongoDB without
+  authentication. Do not expose them or reuse these settings outside local
+  development.
 - SQL Server, Oracle, and MongoDB hosts resolving to private or local
   addresses require an explicit exact-host entry in the comma-separated
   `PipelineDatabase:AllowedHosts` setting (`PipelineDatabase__AllowedHosts`).

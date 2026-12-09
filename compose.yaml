@@ -29,6 +29,88 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  demo-sqlite-init:
+    image: python:3.13-alpine
+    command:
+      - python
+      - -c
+      - |
+        import os
+        import sqlite3
+        os.chmod('/databases', 0o777)
+        connection = sqlite3.connect('/databases/sales.db')
+        connection.executescript('''
+          CREATE TABLE IF NOT EXISTS demo_orders (
+            order_id INTEGER PRIMARY KEY,
+            region TEXT NOT NULL,
+            order_total NUMERIC NOT NULL
+          );
+          INSERT OR IGNORE INTO demo_orders VALUES
+            (1001, 'North', 1250.50), (1002, 'South', 875.00),
+            (1003, 'North', 420.25), (1004, 'West', 2099.99),
+            (1005, 'South', 315.75), (1006, 'West', 640.00);
+        ''')
+        connection.close()
+        os.chmod('/databases/sales.db', 0o666)
+    volumes:
+      - demo-sqlite-data:/databases
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: LocalAdmin123!
+    volumes:
+      - sqlserver-demo-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+  sqlserver-demo-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    entrypoint: ["/bin/bash", "-c"]
+    command: ["/opt/mssql-tools18/bin/sqlcmd -S sqlserver -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -i /scripts/init.sql"]
+    environment:
+      MSSQL_SA_PASSWORD: LocalAdmin123!
+    volumes:
+      - ./examples/sqlserver/init.sql:/scripts/init.sql:ro
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+  oracle:
+    image: gvenzl/oracle-xe:21.3.0-slim-faststart
+    environment:
+      ORACLE_PASSWORD: LocalAdmin123!
+      APP_USER: pipeline_demo
+      APP_USER_PASSWORD: LocalOracle123!
+    volumes:
+      - oracle-demo-data:/opt/oracle/oradata
+      - ./examples/oracle/init.sql:/container-entrypoint-initdb.d/10-demo.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+  mongodb:
+    image: mongo:7.0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    volumes:
+      - mongodb-demo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  mongodb-demo-init:
+    image: mongo:7.0
+    entrypoint: ["mongosh", "mongodb://mongodb:27017/admin", "--quiet", "--file", "/scripts/init.js"]
+    volumes:
+      - ./examples/mongodb/init.js:/scripts/init.js:ro
+    depends_on:
+      mongodb:
+        condition: service_healthy
   rabbitmq:
     image: rabbitmq:4-management-alpine
     environment:
@@ -120,6 +202,8 @@ services:
       Files__InputRoot: /app/data/input
       Files__OutputRoot: /app/data/output
       PipelinePostgres__AllowedHosts: demo-postgres
+      PipelineDatabase__AllowedHosts: sqlserver,oracle,mongodb
+      Files__DatabaseRoot: /app/data/databases
       PipelineApi__AllowedHosts: sample-api
       PipelineRabbitMq__AllowedHosts: rabbitmq
       PipelineKafka__AllowedHosts: kafka
@@ -130,6 +214,7 @@ services:
       - ./data/input:/app/data/input
       - ./data/input/managed:/app/data/input/managed
       - ./data/output:/app/data/output
+      - demo-sqlite-data:/app/data/databases
       - pipeline-keys:/home/app/.aspnet/DataProtection-Keys
     depends_on:
       postgres:
@@ -141,6 +226,14 @@ services:
       rabbitmq:
         condition: service_healthy
       kafka-topics:
+        condition: service_completed_successfully
+      demo-sqlite-init:
+        condition: service_completed_successfully
+      sqlserver-demo-init:
+        condition: service_completed_successfully
+      oracle:
+        condition: service_healthy
+      mongodb-demo-init:
         condition: service_completed_successfully
   cli:
     extends: backend
@@ -166,4 +259,8 @@ services:
 volumes:
   pipeline-data:
   demo-pipeline-data:
+  demo-sqlite-data:
+  sqlserver-demo-data:
+  oracle-demo-data:
+  mongodb-demo-data:
   pipeline-keys:

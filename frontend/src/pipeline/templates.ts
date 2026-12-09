@@ -307,6 +307,88 @@ const additionalTemplates: PipelineTemplate[] = [
     ] },
   },
   {
+    id: 'sqlserver-demo-orders',
+    name: 'SQL Server demo orders to CSV',
+    description: 'Read the Compose SQL Server demo orders and export them to CSV.',
+    source: 'SQL Server', category: 'Databases',
+    environments: development({ SQLSERVER_HOST: 'sqlserver', SQLSERVER_PORT: '1433', SQLSERVER_DATABASE: 'sales_demo', OUTPUT_FILE: 'sqlserver_demo_orders.csv' }),
+    demoSecrets: development({ SQLSERVER_PASSWORD: 'LocalReader123!' }),
+    definition: { formatVersion: 1, steps: [
+      { type: 'read', id: 'sqlserver-orders', criteria: { kind: 'endOfInput' }, provider: {
+        providerType: 'sqlserver', id: 'sqlserver-provider', host: '${env.SQLSERVER_HOST}', port: '${env.SQLSERVER_PORT}',
+        database: '${env.SQLSERVER_DATABASE}', username: 'pipeline_reader', password: '${secret.SQLSERVER_PASSWORD}',
+        query: 'SELECT order_id, region, order_total FROM dbo.demo_orders ORDER BY order_id', trustServerCertificate: true,
+        schema: [
+          { name: 'order_id', type: 'int64', nullable: false },
+          { name: 'region', type: 'string', nullable: false },
+          amount,
+        ],
+      } },
+      csvWrite('sqlserver-orders-csv', '${env.OUTPUT_FILE}'),
+    ] },
+  },
+  {
+    id: 'sqlite-demo-orders',
+    name: 'SQLite demo orders to CSV',
+    description: 'Read the Compose SQLite demo database and export its orders to CSV.',
+    source: 'SQLite', category: 'Databases',
+    environments: development({ SQLITE_DATABASE: 'sales.db', OUTPUT_FILE: 'sqlite_demo_orders.csv' }),
+    definition: { formatVersion: 1, steps: [
+      { type: 'read', id: 'sqlite-orders', criteria: { kind: 'endOfInput' }, provider: {
+        providerType: 'sqlite', id: 'sqlite-provider', path: '${env.SQLITE_DATABASE}',
+        query: 'SELECT order_id, region, order_total FROM demo_orders ORDER BY order_id',
+        schema: [
+          { name: 'order_id', type: 'int64', nullable: false },
+          { name: 'region', type: 'string', nullable: false },
+          amount,
+        ],
+      } },
+      csvWrite('sqlite-orders-csv', '${env.OUTPUT_FILE}'),
+    ] },
+  },
+  {
+    id: 'oracle-demo-orders',
+    name: 'Oracle demo orders to CSV',
+    description: 'Read the Compose Oracle demo orders and export them to CSV.',
+    source: 'Oracle', category: 'Databases',
+    environments: development({ ORACLE_HOST: 'oracle', ORACLE_PORT: '1521', ORACLE_SERVICE: 'XEPDB1', OUTPUT_FILE: 'oracle_demo_orders.csv' }),
+    demoSecrets: development({ ORACLE_PASSWORD: 'LocalOracle123!' }),
+    definition: { formatVersion: 1, steps: [
+      { type: 'read', id: 'oracle-orders', criteria: { kind: 'endOfInput' }, provider: {
+        providerType: 'oracle', id: 'oracle-provider', host: '${env.ORACLE_HOST}', port: '${env.ORACLE_PORT}',
+        serviceName: '${env.ORACLE_SERVICE}', username: 'pipeline_demo', password: '${secret.ORACLE_PASSWORD}',
+        query: 'SELECT order_id, region, order_total FROM demo_orders ORDER BY order_id', disableTls: true,
+        schema: [
+          { name: 'ORDER_ID', type: 'int64', nullable: false },
+          { name: 'REGION', type: 'string', nullable: false },
+          { name: 'ORDER_TOTAL', type: 'decimal', nullable: false, precision: 12, scale: 2 },
+        ],
+      } },
+      csvWrite('oracle-orders-csv', '${env.OUTPUT_FILE}'),
+    ] },
+  },
+  {
+    id: 'mongodb-demo-orders',
+    name: 'MongoDB demo orders to CSV',
+    description: 'Read the Compose MongoDB demo orders and export them to CSV.',
+    source: 'MongoDB', category: 'Databases',
+    environments: development({ MONGODB_DATABASE: 'sales_demo', MONGODB_COLLECTION: 'demo_orders', OUTPUT_FILE: 'mongodb_demo_orders.csv' }),
+    demoSecrets: development({ MONGODB_URI: 'mongodb://mongodb:27017/?replicaSet=rs0' }),
+    definition: { formatVersion: 1, steps: [
+      { type: 'read', id: 'mongodb-orders', criteria: { kind: 'endOfInput' }, provider: {
+        providerType: 'mongodb', id: 'mongodb-provider', connectionUri: '${secret.MONGODB_URI}',
+        database: '${env.MONGODB_DATABASE}', collection: '${env.MONGODB_COLLECTION}',
+        query: '[{"$sort":{"order_id":1}}]', disableTls: true,
+        schema: [
+          { name: 'order_id', type: 'int64', nullable: false },
+          { name: 'region', type: 'string', nullable: false },
+          amount,
+        ],
+      } },
+      csvWrite('mongodb-orders-csv', '${env.OUTPUT_FILE}'),
+    ] },
+  },
+  {
     id: 'adult-customers-to-api',
     name: 'Adult customers to sample API',
     description: 'Send customers aged 18 or older to the sample API’s upsert endpoint.',

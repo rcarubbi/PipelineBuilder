@@ -41,3 +41,19 @@ it('provides Compose demo credential defaults separately from pipeline definitio
     expect(JSON.stringify(template.definition)).not.toMatch(/local-demo-|local-development-only/);
   }
 });
+
+it.each([
+  ['sqlserver-demo-orders', 'sqlserver'],
+  ['sqlite-demo-orders', 'sqlite'],
+  ['oracle-demo-orders', 'oracle'],
+  ['mongodb-demo-orders', 'mongodb'],
+] as const)('provides a Compose demo template for %s', (id, providerType) => {
+  const template = pipelineTemplates.find(item => item.id === id)!;
+
+  expect(template.category).toBe('Databases');
+  expect(template.definition.steps[0]).toMatchObject({
+    type: 'read',
+    provider: { providerType },
+  });
+  expect(template.definition.steps.at(-1)).toMatchObject({ type: 'write', provider: { providerType: 'csv' } });
+});

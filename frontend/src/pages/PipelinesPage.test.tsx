@@ -62,13 +62,13 @@ it('lets a user choose a blank canvas or open an example as an unsaved template 
   expect(await screen.findByRole('dialog', { name: 'Start a pipeline' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Blank canvas/ })).toBeInTheDocument();
   expect(screen.getByText(/nothing is saved until you choose Save/)).toBeInTheDocument();
-  for (const category of ['Files', 'Databases', 'APIs', 'Messaging'] as const) {
-    expect(screen.getByRole('button', { name: `${category}, 6 templates` })).toBeInTheDocument();
+  for (const [category, count] of Object.entries({ Files: 6, Databases: 10, APIs: 6, Messaging: 6 })) {
+    expect(screen.getByRole('button', { name: `${category}, ${count} templates` })).toBeInTheDocument();
   }
   expect(screen.queryByRole('button', { name: /PostgreSQL sales by region/ })).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Databases, 6 templates' }));
+  await user.click(screen.getByRole('button', { name: 'Databases, 10 templates' }));
   expect(screen.getByRole('heading', { name: 'Databases templates' })).toBeInTheDocument();
-  expect(screen.getAllByRole('button').filter(button => button.classList.contains('template-choice'))).toHaveLength(6);
+  expect(screen.getAllByRole('button').filter(button => button.classList.contains('template-choice'))).toHaveLength(10);
   await user.click(screen.getByRole('button', { name: /PostgreSQL sales by region/ }));
 
   expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
@@ -118,7 +118,7 @@ it('shows development environment values and included demo secrets on template c
   render(<PipelinesPage />);
   await screen.findByText('Customers');
   await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
-  await user.click(screen.getByRole('button', { name: 'Databases, 6 templates' }));
+  await user.click(screen.getByRole('button', { name: 'Databases, 10 templates' }));
 
   const salesTemplate = screen.getByRole('button', { name: /PostgreSQL sales by region/ });
   expect(within(salesTemplate).getByText(/Environment values \(development\):/)).toHaveTextContent('POSTGRES_HOST, OUTPUT_FILE');
@@ -134,7 +134,7 @@ it('offers a CSV-to-PostgreSQL output template', async () => {
   await screen.findByText('Customers');
 
   await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
-  await user.click(screen.getByRole('button', { name: 'Databases, 6 templates' }));
+  await user.click(screen.getByRole('button', { name: 'Databases, 10 templates' }));
   await user.click(await screen.findByRole('button', { name: /Customers CSV to PostgreSQL/ }));
 
   expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({
