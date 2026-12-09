@@ -38,6 +38,17 @@ public sealed class DataProviderModulesTests
     }
 
     [TestMethod]
+    public void IsValidSource_When_SqlServerPortUsesEnvironmentVariable_Then_AcceptsUnresolvedPort()
+    {
+        var provider = new SqlServerProviderRecord("id", "sqlserver", "${env.SQLSERVER_PORT}", "sales_demo", "reader",
+            "${secret.PASSWORD}", "SELECT id FROM customers", [new("id", ColumnTypeRecord.Int64)]);
+        var destination = provider with { Query = "", Schema = [], TargetSchema = "dbo", TargetTable = "customers" };
+
+        DataProviderModules.Find(provider)!.IsValidSource(provider).ShouldBeTrue();
+        DataProviderModules.Find(destination)!.IsValidDestination(destination).ShouldBeTrue();
+    }
+
+    [TestMethod]
     public void Resolve_When_EnvironmentVariableIsMissing_Then_Throws()
     {
         var provider = new RabbitMqProviderRecord("id", "${env.MISSING}", "5672", "user", "", "/", "q", "e", "k", []);

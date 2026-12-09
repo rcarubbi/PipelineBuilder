@@ -160,13 +160,13 @@ public static class DataProviderModules
 
     private static bool ValidNetworkSqlSource(string host, string port, string database, string username, string password,
         string query, ColumnRecord[] schema) =>
-        !string.IsNullOrWhiteSpace(host) && DataProviderRecordRules.ValidPort(port) && !string.IsNullOrWhiteSpace(database) &&
+        !string.IsNullOrWhiteSpace(host) && (DataProviderRecordRules.ValidPort(port) || DataProviderRecordRules.HasVariable(port)) && !string.IsNullOrWhiteSpace(database) &&
         !string.IsNullOrWhiteSpace(username) && ValidPassword(password) && !string.IsNullOrWhiteSpace(query) &&
         query.Length <= 65536 && DataProviderRecordRules.ValidColumns(schema);
 
     private static bool ValidNetworkSqlDestination(string host, string port, string database, string username, string password,
         string targetSchema, string targetTable, string writeMode, string destination, string[]? conflictColumns) =>
-        !string.IsNullOrWhiteSpace(host) && DataProviderRecordRules.ValidPort(port) && !string.IsNullOrWhiteSpace(database) &&
+        !string.IsNullOrWhiteSpace(host) && (DataProviderRecordRules.ValidPort(port) || DataProviderRecordRules.HasVariable(port)) && !string.IsNullOrWhiteSpace(database) &&
         !string.IsNullOrWhiteSpace(username) && ValidPassword(password) && !string.IsNullOrWhiteSpace(targetSchema) &&
         !string.IsNullOrWhiteSpace(targetTable) && ValidWriteOptions(writeMode, destination, conflictColumns);
 
