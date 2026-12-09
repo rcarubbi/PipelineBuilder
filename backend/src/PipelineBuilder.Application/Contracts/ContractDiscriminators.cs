@@ -17,6 +17,7 @@ public static class ProviderTypes
     public const string Http = "api";
     public const string Sql = "postgres";
     public const string Message = "rabbitmq";
+    public const string Kafka = "kafka";
 }
 
 public static class StepTypes
@@ -36,8 +37,8 @@ public static class PipelineTriggerTypes
     public const string Schedule = "schedule";
     public const string File = "file";
     public const string Pipeline = "pipeline";
-    public const string MessageStart = "rabbitmqStart";
-    public const string MessageStop = "rabbitmqStop";
+    public const string MessageStart = "reactiveStart";
+    public const string MessageStop = "reactiveStop";
 }
 
 public static class PipelineTriggerValues

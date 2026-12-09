@@ -28,18 +28,19 @@ internal static class RabbitMqConnection
 {
     private const string AllowedHostsSetting = "PipelineRabbitMq__AllowedHosts";
 
-    public static async Task ValidateHost(string host, string blockId, CancellationToken ct)
+    public static async Task ValidateHost(string host, string blockId, CancellationToken ct,
+        string allowedHostsSetting = AllowedHostsSetting)
     {
         if (string.IsNullOrWhiteSpace(host) || host.Contains('/') || host.Contains('\\') || host.Contains(','))
             throw new PipelineDataException("Use one RabbitMQ host name or IP address.", blockId);
-        var allowed = (Environment.GetEnvironmentVariable(AllowedHostsSetting) ?? "")
+        var allowed = (Environment.GetEnvironmentVariable(allowedHostsSetting) ?? "")
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (allowed.Contains(host, StringComparer.OrdinalIgnoreCase)) return;
         IPAddress[] addresses;
         try { addresses = IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, ct); }
         catch (SocketException ex) { throw new PipelineDataException("RabbitMQ host could not be resolved.", blockId, ex); }
         if (addresses.Length == 0 || addresses.Any(IsPrivate))
-            throw new PipelineDataException($"RabbitMQ host resolves to a private or local address; add it to {AllowedHostsSetting} to allow it explicitly.", blockId);
+            throw new PipelineDataException($"Message broker host resolves to a private or local address; add it to {allowedHostsSetting} to allow it explicitly.", blockId);
     }
 
     public static ConnectionFactory Create(MessageDataProvider provider, IReadOnlyDictionary<string, string> secrets) =>
@@ -125,27 +126,27 @@ internal static class RabbitMqInputReader
         }
     }
 
-    internal static Dictionary<string, object?> Parse(ReadOnlySpan<byte> body, Column[] schema, long record, string blockId)
+    internal static Dictionary<string, object?> Parse(ReadOnlySpan<byte> body, Column[] schema, long record, string blockId, string broker = "RabbitMQ")
     {
         JsonDocument document;
         try { document = JsonDocument.Parse(body.ToArray(), new JsonDocumentOptions { MaxDepth = 32 }); }
-        catch (JsonException ex) { throw new PipelineDataException("RabbitMQ message is not valid JSON.", blockId, ex); }
+        catch (JsonException ex) { throw new PipelineDataException($"{broker} message is not valid JSON.", blockId, ex); }
         using (document)
         {
             if (document.RootElement.ValueKind != JsonValueKind.Object)
-                throw new PipelineDataException("RabbitMQ message must be one JSON object.", blockId);
+                throw new PipelineDataException($"{broker} message must be one JSON object.", blockId);
             var properties = document.RootElement.EnumerateObject().ToArray();
             if (properties.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != properties.Length ||
                 properties.Length != schema.Length ||
                 properties.Any(p => !schema.Any(c => c.Name == p.Name)))
-                throw new PipelineDataException("RabbitMQ message columns do not match the confirmed schema.", blockId);
+                throw new PipelineDataException($"{broker} message columns do not match the confirmed schema.", blockId);
             var row = new Dictionary<string, object?>(StringComparer.Ordinal);
             foreach (var column in schema)
             {
                 var value = properties.Single(p => p.Name == column.Name).Value;
                 if (value.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.Undefined ||
                     value.ValueKind == JsonValueKind.Null && !column.Nullable)
-                    throw new PipelineDataException($"RabbitMQ value for '{column.Name}' does not match the confirmed schema.", blockId);
+                    throw new PipelineDataException($"{broker} value for '{column.Name}' does not match the confirmed schema.", blockId);
                 var text = value.ValueKind switch
                 {
                     JsonValueKind.Null => null,

@@ -222,6 +222,43 @@ it('authors RabbitMQ connection, queue, ack policy, timeout, and message schema'
   } finally { workspace.dispose(); }
 });
 
+it('authors Kafka connection and consumer settings', () => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const read = workspace.newBlock('pipeline_read');
+    const provider = workspace.newBlock('provider_kafka');
+    read.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    provider.data = JSON.stringify({ kafka: { bootstrapServers: 'broker:9092', topic: 'orders', groupId: 'workers',
+      securityProtocol: 'SaslSsl', passwordVariable: '${secret.KAFKA_PASSWORD}' } });
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+    expect(screen.getByLabelText('Bootstrap servers')).toHaveValue('broker:9092');
+    expect(screen.getByLabelText('Consumer group')).toHaveValue('workers');
+    expect(screen.getByLabelText('Password secret reference variable')).toHaveValue('${secret.KAFKA_PASSWORD}');
+    fireEvent.change(screen.getByLabelText('Kafka initial offset'), { target: { value: 'Earliest' } });
+    expect(JSON.parse(provider.data!).kafka.initialOffset).toBe('Earliest');
+  } finally { workspace.dispose(); }
+});
+
+it.each(['trigger_reactiveStart', 'trigger_reactiveStop'])('shows Kafka control settings without message schema for %s', type => {
+  const workspace = new Blockly.Workspace();
+  try {
+    const trigger = workspace.newBlock(type);
+    const provider = workspace.newBlock('provider_kafka');
+    trigger.getInput('PROVIDER')!.connection!.connect(provider.outputConnection!);
+    render(<BlockProperties block={provider} inputSchema={[]} onChange={vi.fn()} onDiscover={vi.fn()} />);
+    expect(screen.getByLabelText('Topic')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Kafka idle timeout')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Key column')).not.toBeInTheDocument();
+    if (type === 'trigger_reactiveStart') {
+      expect(screen.getByLabelText('Consumer group (optional)')).toBeInTheDocument();
+      expect(screen.getByLabelText('Kafka initial offset')).toBeInTheDocument();
+    } else {
+      expect(screen.queryByLabelText('Consumer group (optional)')).not.toBeInTheDocument();
+      expect(screen.getByText(/unique group per run/)).toBeInTheDocument();
+    }
+  } finally { workspace.dispose(); }
+});
+
 it('updates right-side output nullability when switching join types', async () => {
   const workspace = new Blockly.Workspace();
   try {

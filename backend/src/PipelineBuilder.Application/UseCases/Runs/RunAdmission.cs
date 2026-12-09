@@ -17,8 +17,13 @@ public sealed class RunAdmission(IPipelineRepository repository)
         Queue(pipeline, environment, RunTriggers.FileChanged(trigger.Id, eventIdentity), $"File {trigger.Change}: {trigger.Path}", ct);
 
     public Task<ErrorOr<RunRecord>> QueueRabbitMqStart(SavedPipelineRecord pipeline, string environment,
-        RabbitMqStartTriggerRecord trigger, string messageId, CancellationToken ct) =>
+        ReactiveStartTriggerRecord trigger, string messageId, CancellationToken ct) =>
         Queue(pipeline, environment, RunTriggers.RabbitMqStarted(trigger.Id, messageId), $"RabbitMQ message {messageId}", ct);
+
+    public Task<ErrorOr<RunRecord>> QueueKafkaStart(SavedPipelineRecord pipeline, string environment,
+        ReactiveStartTriggerRecord trigger, string topic, int partition, long offset, CancellationToken ct) =>
+        Queue(pipeline, environment, RunTriggers.KafkaStarted(trigger.Id, topic, partition, offset),
+            $"Kafka message {topic}:{partition}:{offset}", ct);
 
     /// <summary>Returns no outcome when the downstream snapshot cannot be created.</summary>
     public async Task<ErrorOr<RunRecord>?> QueueCompletion(SavedPipelineRecord pipeline, string environment,

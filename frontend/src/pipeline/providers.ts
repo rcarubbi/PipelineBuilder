@@ -1,7 +1,7 @@
-export const providerTypes = ['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq'] as const;
+export const providerTypes = ['csv', 'excel', 'parquet', 'api', 'postgres', 'rabbitmq', 'kafka'] as const;
 export type ProviderType = typeof providerTypes[number];
 
-interface ProviderInfo { label: string; blockType: `provider_${ProviderType}`; canWrite: boolean }
+interface ProviderInfo { label: string; blockType: `provider_${ProviderType}`; canWrite: boolean; canTrigger?: boolean }
 
 export const providers: Record<ProviderType, ProviderInfo> = {
   csv: { label: 'CSV', blockType: 'provider_csv', canWrite: true },
@@ -9,12 +9,14 @@ export const providers: Record<ProviderType, ProviderInfo> = {
   parquet: { label: 'Parquet', blockType: 'provider_parquet', canWrite: true },
   api: { label: 'API', blockType: 'provider_api', canWrite: true },
   postgres: { label: 'PostgreSQL', blockType: 'provider_postgres', canWrite: true },
-  rabbitmq: { label: 'RabbitMQ', blockType: 'provider_rabbitmq', canWrite: true },
+  rabbitmq: { label: 'RabbitMQ', blockType: 'provider_rabbitmq', canWrite: true, canTrigger: true },
+  kafka: { label: 'Kafka', blockType: 'provider_kafka', canWrite: true, canTrigger: true },
 };
 
 export const providerBlockTypes = providerTypes.map(type => providers[type].blockType);
 export const isProviderType = (value: unknown): value is ProviderType => typeof value === 'string' && value in providers;
 export const isProviderBlockType = (type: string) => (providerBlockTypes as string[]).includes(type);
+export const isTriggerProviderBlockType = (type: string) => providerTypes.some(provider => providers[provider].canTrigger && providers[provider].blockType === type);
 export const providerLabel = (type: ProviderType) => providers[type].label;
 const writeLabels = providerTypes.filter(type => providers[type].canWrite).map(providerLabel);
 export const writeSupportMessage = `Write supports ${writeLabels.slice(0, -1).join(', ')}, or ${writeLabels.at(-1)} providers.`;

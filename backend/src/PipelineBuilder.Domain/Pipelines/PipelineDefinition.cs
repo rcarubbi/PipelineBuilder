@@ -74,6 +74,22 @@ public sealed record MessageDataProvider(string Id, string Host, string Port, st
     public override bool RequiresHardRecordLimitForGrouping => true;
     public override bool SupportsRunningAggregationOutput => PublishUpdateEvents;
 }
+public sealed record KafkaDataProvider(string Id, string BootstrapServers, string Topic, string GroupId, Column[] Schema,
+    string SecurityProtocol = "Plaintext", string SaslMechanism = "Plain", string Username = "", string Password = "",
+    string InitialOffset = "Latest", int IdleTimeoutMilliseconds = 5000,
+    string AcknowledgmentMode = ProviderSettings.MessageAcknowledgmentAfterDownstreamCommit,
+    string InvalidMessageBehavior = ProviderSettings.MessageInvalidFail, bool PublishUpdateEvents = false,
+    string? KeyColumn = null) : DataProvider(Id), IProviderSchema
+{
+    public override bool SupportsRead => true;
+    public override bool SupportsWrite => true;
+    public override bool SupportsManualStop => true;
+    public override bool SupportsReferenceRead => false;
+    public override bool RequiresBatchedAcknowledgment => AcknowledgmentMode == ProviderSettings.MessageAcknowledgmentAfterDownstreamCommit;
+    public override bool RequiresOnReceiptForWholeRun => AcknowledgmentMode != ProviderSettings.MessageAcknowledgmentOnReceipt;
+    public override bool RequiresHardRecordLimitForGrouping => true;
+    public override bool SupportsRunningAggregationOutput => PublishUpdateEvents;
+}
 public sealed record ReadStep(string Id, DataProvider Provider, ReadCriteria? Criteria = null,
     long? MaxRecords = null, int BatchSize = 0, int MaxBatchIntervalMilliseconds = 1000) : PipelineStep(Id)
 {

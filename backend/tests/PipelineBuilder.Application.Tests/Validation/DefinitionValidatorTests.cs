@@ -186,8 +186,8 @@ public sealed class DefinitionValidatorTests
                 new WriteRecord("write", new ParquetProviderRecord("output", "out.parquet"))
             ]), workspace.RootElement,
             new() { ["production"] = new() { ["RMQ_HOST"] = "production-broker" }, ["development"] = new() { ["RMQ_HOST"] = "dev-broker" } },
-            [new RabbitMqStopTriggerRecord("production-stop", provider, ["production"]),
-                new RabbitMqStopTriggerRecord("development-stop", provider, ["development"])]));
+            [new ReactiveStopTriggerRecord("production-stop", provider, ["production"]),
+                new ReactiveStopTriggerRecord("development-stop", provider, ["development"])]));
 
         var result = RunSnapshotFactory.Create(pipeline, "production", RunTriggers.Manual);
 

@@ -166,6 +166,7 @@ function executionStepLabel(stepType: string) {
     'Read (CSV)': 'Read CSV', 'Read (Excel)': 'Read Excel', 'Read (Parquet)': 'Read Parquet',
     'Read (API)': 'Read from API', 'Read (PostgreSQL)': 'Read from PostgreSQL', 'Read (RabbitMQ)': 'Read from RabbitMQ',
     'Write (RabbitMQ)': 'Write to RabbitMQ',
+    'Read (Kafka)': 'Read from Kafka', 'Write (Kafka)': 'Write to Kafka',
     'Write (CSV)': 'Write CSV', 'Write (Excel)': 'Write Excel', 'Write (Parquet)': 'Write Parquet',
     MapRecord: 'Map / convert', FilterRecord: 'Filter', ValidateRowsRecord: 'Validate rows',
     GroupAggregateRecord: 'Group & aggregate', LookupRecord: 'Lookup', JoinRecord: 'Join',

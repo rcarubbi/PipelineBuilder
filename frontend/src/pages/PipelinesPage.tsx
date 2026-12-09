@@ -78,7 +78,7 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   };
   const triggerLabel = (trigger: PipelineTrigger) =>
     trigger.type === 'schedule' ? 'Schedule' : trigger.type === 'file' ? 'File'
-      : trigger.type === 'rabbitmqStart' ? 'RabbitMQ Start' : trigger.type === 'rabbitmqStop' ? 'RabbitMQ Stop' : 'Pipeline';
+      : trigger.type === 'reactiveStart' ? 'Reactive Start' : trigger.type === 'reactiveStop' ? 'Reactive Stop' : 'Pipeline';
   const triggerDescription = (trigger: PipelineTrigger) => {
     switch (trigger.type) {
       case 'schedule': {
@@ -89,14 +89,14 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
         return `File ${trigger.change}: ${trigger.path}; environments: ${trigger.environments.join(', ')}`;
       case 'pipeline':
         return `Pipeline ${list?.pipelines.find(item => item.id === trigger.sourcePipelineId)?.name ?? trigger.sourcePipelineId} completes in ${trigger.sourceEnvironment} with ${trigger.result}; target environments: ${trigger.environments.join(', ')}`;
-      case 'rabbitmqStart':
-        return `RabbitMQ Start on ${trigger.provider.providerType === 'rabbitmq' ? `${trigger.provider.host}/${trigger.provider.queue}` : trigger.provider.id}; environments: ${trigger.environments.join(', ')}`;
-      case 'rabbitmqStop':
-        return `RabbitMQ Stop on ${trigger.provider.providerType === 'rabbitmq' ? `${trigger.provider.exchange}/${trigger.provider.routingKey}` : trigger.provider.id}; environments: ${trigger.environments.join(', ')}`;
+      case 'reactiveStart':
+        return `Reactive Start on ${trigger.provider.providerType === 'rabbitmq' ? `${trigger.provider.host}/${trigger.provider.queue}` : trigger.provider.providerType === 'kafka' ? trigger.provider.topic : trigger.provider.id}; environments: ${trigger.environments.join(', ')}`;
+      case 'reactiveStop':
+        return `Reactive Stop on ${trigger.provider.providerType === 'rabbitmq' ? `${trigger.provider.exchange}/${trigger.provider.routingKey}` : trigger.provider.providerType === 'kafka' ? trigger.provider.topic : trigger.provider.id}; environments: ${trigger.environments.join(', ')}`;
     }
   };
   const triggerGroups = (triggers: PipelineTrigger[]) =>
-    (['schedule', 'file', 'pipeline', 'rabbitmqStart', 'rabbitmqStop'] as const)
+    (['schedule', 'file', 'pipeline', 'reactiveStart', 'reactiveStop'] as const)
       .map(type => ({ type, triggers: triggers.filter(trigger => trigger.type === type) }))
       .filter(group => group.triggers.length > 0);
 

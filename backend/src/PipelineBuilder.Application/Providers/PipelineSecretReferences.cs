@@ -14,6 +14,7 @@ public static class PipelineSecretReferences
         {
             PostgresProviderRecord postgres => [postgres.Username, postgres.Password],
             RabbitMqProviderRecord rabbit => [rabbit.Password],
+            KafkaProviderRecord kafka => [kafka.Password],
             ApiProviderRecord api => ActiveApiValues(api.Authentication, api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl,
                 api.ClientId, api.ClientSecret, api.Scope, api.Headers),
             _ => []
@@ -36,22 +37,22 @@ public static class PipelineSecretReferences
     public static IEnumerable<PipelineSecretReference> InDocument(DocumentRecord document, string? environment = null)
     {
         var steps = document.Definition.Steps.Select(step => step.ConnectedProvider).OfType<DataProviderRecord>();
-        var triggers = (document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>().Select(trigger => trigger.Provider)
-            .Concat((document.Triggers ?? []).OfType<RabbitMqStopTriggerRecord>().Select(trigger => trigger.Provider));
+        var triggers = (document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>().Select(trigger => trigger.Provider)
+            .Concat((document.Triggers ?? []).OfType<ReactiveStopTriggerRecord>().Select(trigger => trigger.Provider));
         if (environment is null)
             return steps.Concat(triggers).SelectMany(InProviderDocument).Distinct();
         if (!document.Environments.TryGetValue(environment, out var variables)) return [];
 
         var resolver = new TextResolver(environment, variables, VariableDeclarations(document.Definition));
-        var selectedTriggers = (document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>()
+        var selectedTriggers = (document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>()
             .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal)).Select(trigger => trigger.Provider)
-            .Concat((document.Triggers ?? []).OfType<RabbitMqStopTriggerRecord>()
+            .Concat((document.Triggers ?? []).OfType<ReactiveStopTriggerRecord>()
                 .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal)).Select(trigger => trigger.Provider));
         return steps.Concat(selectedTriggers).SelectMany(provider => InProvider(provider, resolver)).Distinct();
     }
 
     public static IEnumerable<PipelineSecretReference> InExecution(DefinitionRecord definition,
-        IEnumerable<RabbitMqStopTriggerRecord>? stopTriggers)
+        IEnumerable<ReactiveStopTriggerRecord>? stopTriggers)
     {
         var providers = definition.Steps.Select(step => step.ConnectedProvider).OfType<DataProviderRecord>()
             .Concat((stopTriggers ?? []).Select(trigger => trigger.Provider));
@@ -78,6 +79,7 @@ public static class PipelineSecretReferences
         {
             PostgresProviderRecord postgres => [Resolve(postgres.Username, resolver), Resolve(postgres.Password, resolver)],
             RabbitMqProviderRecord rabbit => [Resolve(rabbit.Password, resolver)],
+            KafkaProviderRecord kafka => [Resolve(kafka.Password, resolver)],
             ApiProviderRecord api => ResolvedApiValues(api, resolver),
             _ => []
         };

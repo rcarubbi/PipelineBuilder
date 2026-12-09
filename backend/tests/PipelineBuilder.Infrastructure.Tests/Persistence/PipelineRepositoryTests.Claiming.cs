@@ -15,7 +15,7 @@ public sealed partial class PipelineRepositoryTests
         var id = Guid.NewGuid();
         var definition = new DefinitionRecord(1, [TestSteps.CsvIn("csv", "in.csv", [new("age", ColumnTypeRecord.Int64)]), TestSteps.ParquetOut("out", "out.parquet")]);
         var document = new DocumentRecord("Example", definition, JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() });
-        var stopTrigger = new RabbitMqStopTriggerRecord("stop", new RabbitMqProviderRecord("control", "broker", "5672",
+        var stopTrigger = new ReactiveStopTriggerRecord("stop", new RabbitMqProviderRecord("control", "broker", "5672",
             "pipeline", "${secret.PASSWORD}", "/", "", "control", "stop", []), ["test"]);
         var snapshot = new RunSnapshotRecord(definition, "test", new(), "1.0.0", StopTriggers: [stopTrigger]);
         await using (var transaction = await new UnitOfWork(_db).Begin(_ct))

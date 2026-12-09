@@ -15,7 +15,7 @@ export const rabbitmqSection = {
 
 function RabbitMqSection({ block, onChange, providerOutput }: SectionProps) {
       const rabbitBlock = block.type === 'pipeline_write' ? block.getInputTargetBlock('PROVIDER')! : block;
-      const triggerParent = rabbitBlock.getParent()?.type.startsWith('trigger_rabbitmq') ?? false;
+      const triggerParent = rabbitBlock.getParent()?.type.startsWith('trigger_reactive') ?? false;
       const rabbit = readProviderSettings(rabbitBlock, 'rabbitmq');
       const setRabbit = (name: string, value: unknown) => {
         updateProviderSetting(rabbitBlock, 'rabbitmq', name, value);

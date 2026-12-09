@@ -108,7 +108,7 @@ describe('pipeline workspace', () => {
 
   it('compiles and restores RabbitMQ Start and Stop triggers from their provider blocks', () => {
     setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
-    const start = workspace.newBlock('trigger_rabbitmqStart');
+    const start = workspace.newBlock('trigger_reactiveStart');
     start.setFieldValue('test', 'ENVIRONMENT');
     const startProvider = workspace.newBlock('provider_rabbitmq');
     startProvider.data = JSON.stringify({ rabbitmq: {
@@ -117,7 +117,7 @@ describe('pipeline workspace', () => {
       queue: 'starts-test', sslEnabled: false,
     } });
     connectProvider(start, startProvider);
-    const stop = workspace.newBlock('trigger_rabbitmqStop');
+    const stop = workspace.newBlock('trigger_reactiveStop');
     stop.setFieldValue('test', 'ENVIRONMENT');
     const stopProvider = workspace.newBlock('provider_rabbitmq');
     stopProvider.data = JSON.stringify({ rabbitmq: {
@@ -130,16 +130,99 @@ describe('pipeline workspace', () => {
     const triggers = compileTriggers(workspace);
 
     expect(triggers).toEqual([
-      expect.objectContaining({ type: 'rabbitmqStart', environments: ['test'],
+      expect.objectContaining({ type: 'reactiveStart', environments: ['test'],
         provider: expect.objectContaining({ providerType: 'rabbitmq', host: '${env.RABBIT_HOST}', queue: 'starts-test' }) }),
-      expect.objectContaining({ type: 'rabbitmqStop', environments: ['test'],
+      expect.objectContaining({ type: 'reactiveStop', environments: ['test'],
         provider: expect.objectContaining({ providerType: 'rabbitmq', host: 'broker.example', exchange: 'control', routingKey: 'stops-test' }) }),
     ]);
     const restored = restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [] } }, triggers);
     const blocks = (restored.blocks as { blocks: { type: string; inputs?: Record<string, { block: { type: string; data?: string } }> }[] }).blocks;
-    expect(blocks.map(block => block.type)).toEqual(['trigger_rabbitmqStart', 'trigger_rabbitmqStop']);
+    expect(blocks.map(block => block.type)).toEqual(['trigger_reactiveStart', 'trigger_reactiveStop']);
     expect(blocks[1].inputs!.PROVIDER.block.type).toBe('provider_rabbitmq');
     expect(JSON.parse(blocks[1].inputs!.PROVIDER.block.data!).rabbitmq).toMatchObject({ exchange: 'control', routingKey: 'stops-test' });
+  });
+
+  it('round-trips Kafka reactive Start and Stop providers without message schemas', () => {
+    setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
+    for (const type of ['trigger_reactiveStart', 'trigger_reactiveStop']) {
+      const trigger = workspace.newBlock(type);
+      trigger.setFieldValue('test', 'ENVIRONMENT');
+      const provider = workspace.newBlock('provider_kafka');
+      provider.data = JSON.stringify({ kafka: { bootstrapServers: 'kafka:19092', topic: type, groupId: '',
+        securityProtocol: 'SaslSsl', saslMechanism: 'ScramSha256', username: 'user',
+        password: '${secret.KAFKA_PASSWORD}', initialOffset: 'Earliest' } });
+      connectProvider(trigger, provider);
+    }
+    const triggers = compileTriggers(workspace);
+    expect(triggers.map(trigger => trigger.type)).toEqual(['reactiveStart', 'reactiveStop']);
+    for (const trigger of triggers) expect(trigger).toMatchObject({ provider: { providerType: 'kafka', schema: [],
+      bootstrapServers: 'kafka:19092', groupId: '', password: '${secret.KAFKA_PASSWORD}', initialOffset: 'Earliest' } });
+    const restored = new Blockly.Workspace();
+    try {
+      setTriggerBlockOptions(restored, [], [], 'target', ['test']);
+      Blockly.serialization.workspaces.load(restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [] } }, triggers), restored);
+      expect(compileTriggers(restored)).toEqual(triggers);
+    } finally { restored.dispose(); }
+  });
+
+  it.each(['trigger_reactiveStart', 'trigger_reactiveStop'])('validates Kafka control settings for %s', type => {
+    setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
+    const trigger = workspace.newBlock(type);
+    trigger.setFieldValue('test', 'ENVIRONMENT');
+    const provider = workspace.newBlock('provider_kafka');
+    connectProvider(trigger, provider);
+    const configure = (settings: Record<string, string>) => { provider.data = JSON.stringify({ kafka: settings }); };
+    configure({ bootstrapServers: 'kafka:19092', topic: '' });
+    expect(() => compileTriggers(workspace)).toThrow('bootstrap servers and a topic');
+    configure({ bootstrapServers: 'kafka:19092', topic: 'control', securityProtocol: 'invalid' });
+    expect(() => compileTriggers(workspace)).toThrow('security protocol');
+    configure({ bootstrapServers: 'kafka:19092', topic: 'control', saslMechanism: 'invalid' });
+    expect(() => compileTriggers(workspace)).toThrow('SASL mechanism');
+    configure({ bootstrapServers: 'kafka:19092', topic: 'control', password: 'plaintext' });
+    expect(() => compileTriggers(workspace)).toThrow('secret reference');
+    configure({ bootstrapServers: 'kafka:19092', topic: 'control', initialOffset: 'invalid' });
+    expect(() => compileTriggers(workspace)).toThrow('initial offset');
+    configure({ bootstrapServers: 'kafka:19092', topic: 'control', groupId: '' });
+    expect(compileTriggers(workspace)[0]).toMatchObject({ provider: { groupId: '', schema: [] } });
+  });
+
+  it.each(['trigger_reactiveStart', 'trigger_reactiveStop'])('requires Kafka SASL credentials for %s', type => {
+    setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
+    const trigger = workspace.newBlock(type);
+    trigger.setFieldValue('test', 'ENVIRONMENT');
+    const provider = workspace.newBlock('provider_kafka');
+    connectProvider(trigger, provider);
+    const configure = (settings: Record<string, string>) => {
+      provider.data = JSON.stringify({ kafka: { bootstrapServers: 'kafka:19092', topic: 'control', ...settings } });
+    };
+    for (const securityProtocol of ['SaslPlaintext', 'SaslSsl']) {
+      configure({ securityProtocol });
+      expect(() => compileTriggers(workspace)).toThrow('username and password secret');
+      configure({ securityProtocol, username: 'client' });
+      expect(() => compileTriggers(workspace)).toThrow('username and password secret');
+      configure({ securityProtocol, password: '${secret.KAFKA_PASSWORD}' });
+      expect(() => compileTriggers(workspace)).toThrow('username and password secret');
+      configure({ securityProtocol, username: 'client', password: 'plaintext' });
+      expect(() => compileTriggers(workspace)).toThrow('secret reference');
+      configure({ securityProtocol, username: 'client', password: '${secret.KAFKA_PASSWORD}', saslMechanism: 'invalid' });
+      expect(() => compileTriggers(workspace)).toThrow('SASL mechanism');
+      configure({ securityProtocol, username: 'client', password: '${secret.KAFKA_PASSWORD}', saslMechanism: 'ScramSha512' });
+      expect(compileTriggers(workspace)[0]).toMatchObject({ provider: { securityProtocol, username: 'client', password: '${secret.KAFKA_PASSWORD}' } });
+    }
+  });
+
+  it('rejects non-messaging providers on reactive triggers', () => {
+    const trigger = workspace.newBlock('trigger_reactiveStart');
+    connectProvider(trigger, workspace.newBlock('provider_csv'));
+    expect(() => compileTriggers(workspace)).toThrow('RabbitMQ or Kafka provider');
+  });
+
+  it('provides a Kafka Compose template using the demo input and output topics', () => {
+    const template = pipelineTemplates.find(item => item.id === 'kafka-to-kafka')!;
+    expect(template.definition.steps).toMatchObject([
+      { type: 'read', provider: { providerType: 'kafka', bootstrapServers: 'kafka:19092', topic: 'pipeline-in' } },
+      { type: 'write', provider: { providerType: 'kafka', bootstrapServers: 'kafka:19092', topic: 'pipeline-out' } },
+    ]);
   });
 
   it('does not rewrite an unchanged schedule dropdown after environment selection', () => {
@@ -527,6 +610,44 @@ describe('pipeline workspace', () => {
       Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
       expect(compileWorkspace(restored)).toEqual(definition);
     } finally { restored.dispose(); }
+  });
+
+  it('round-trips Kafka read and write settings including secrets and message keys', () => {
+    workspace.clear();
+    const input = workspace.newBlock('pipeline_read');
+    const source = workspace.newBlock('provider_kafka');
+    source.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], kafka: {
+      bootstrapServersVariable: '${env.KAFKA_SERVERS}', topic: 'orders', groupId: 'workers', securityProtocol: 'SaslSsl',
+      saslMechanism: 'ScramSha512', username: 'client', password: '${secret.KAFKA_PASSWORD}', initialOffset: 'Earliest',
+      idleTimeoutMilliseconds: 2500, acknowledgmentMode: 'OnReceipt', invalidMessageBehavior: 'WarnAndSkip',
+    } });
+    connectProvider(input, source);
+    const output = workspace.newBlock('pipeline_write');
+    const destination = workspace.newBlock('provider_kafka');
+    destination.data = JSON.stringify({ kafka: { bootstrapServers: 'broker:9092', topic: 'output', keyColumn: 'id', publishUpdateEvents: true } });
+    connectProvider(output, destination);
+    input.nextConnection!.connect(output.previousConnection!);
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps[0]).toMatchObject({ provider: { providerType: 'kafka', bootstrapServers: '${env.KAFKA_SERVERS}',
+      password: '${secret.KAFKA_PASSWORD}', initialOffset: 'Earliest', acknowledgmentMode: 'OnReceipt' } });
+    expect(definition.steps[1]).toMatchObject({ provider: { providerType: 'kafka', keyColumn: 'id', publishUpdateEvents: true } });
+    const restored = new Blockly.Workspace();
+    try {
+      Blockly.serialization.workspaces.load(definitionToWorkspace(definition), restored);
+      expect(compileWorkspace(restored)).toEqual(definition);
+    } finally { restored.dispose(); }
+  });
+
+  it('rejects Kafka SASL credentials that are not secret references', () => {
+    const input = workspace.getBlocksByType('pipeline_read', false)[0];
+    input.getInputTargetBlock('PROVIDER')!.dispose();
+    const provider = workspace.newBlock('provider_kafka');
+    provider.data = JSON.stringify({ schema: [{ name: 'id', type: 'int64', nullable: false }], kafka: {
+      bootstrapServers: 'broker:9092', topic: 'orders', groupId: 'workers', securityProtocol: 'SaslSsl',
+      username: 'client', password: 'plaintext',
+    } });
+    connectProvider(input, provider);
+    expect(() => compileWorkspace(workspace)).toThrow('password secret');
   });
 
   it('compiles native variable assignments and references, including renaming and restored definitions', () => {

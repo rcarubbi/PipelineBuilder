@@ -17,7 +17,9 @@ internal static class PipelineProviderValidation
         [typeof(SqlDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateSqlSource((SqlDataProvider)provider, issues),
             (provider, columns, issues) => PipelineProviderRules.ValidateSqlDestination((SqlDataProvider)provider, columns, issues)),
         [typeof(MessageDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateMessageSource((MessageDataProvider)provider, issues),
-            (provider, _, issues) => PipelineProviderRules.ValidateMessageDestination((MessageDataProvider)provider, issues))
+            (provider, _, issues) => PipelineProviderRules.ValidateMessageDestination((MessageDataProvider)provider, issues)),
+        [typeof(KafkaDataProvider)] = new((provider, issues) => PipelineProviderRules.ValidateKafkaSource((KafkaDataProvider)provider, issues),
+            (provider, columns, issues) => PipelineProviderRules.ValidateKafkaDestination((KafkaDataProvider)provider, columns, issues))
     };
 
     public static Column[] GetSchema(DataProvider provider) => (provider as IProviderSchema)?.Schema ?? [];

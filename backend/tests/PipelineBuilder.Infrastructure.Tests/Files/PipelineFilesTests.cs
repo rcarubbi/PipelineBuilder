@@ -93,9 +93,9 @@ public sealed partial class PipelineFilesTests
             new WriteRecord("write", new ParquetProviderRecord("out", "out.parquet"))
         ]), JsonSerializer.SerializeToElement(new { }), new() { ["test"] = new() { ["HOST"] = "broker" } },
         [
-            new RabbitMqStopTriggerRecord("stop", new RabbitMqProviderRecord("stop-provider", "broker", "5672",
+            new ReactiveStopTriggerRecord("stop", new RabbitMqProviderRecord("stop-provider", "broker", "5672",
                 "pipeline", "${secret.PASSWORD}", "/", "", "control", "stop", []), ["test"]),
-            new RabbitMqStartTriggerRecord("start", new RabbitMqProviderRecord("start-provider", "broker", "5672",
+            new ReactiveStartTriggerRecord("start", new RabbitMqProviderRecord("start-provider", "broker", "5672",
                 "pipeline", "${secret.PASSWORD}", "/", "starts", "", "", []), ["test"])
         ]);
 

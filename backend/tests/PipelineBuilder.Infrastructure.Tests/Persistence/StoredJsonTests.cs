@@ -13,9 +13,29 @@ public sealed class StoredJsonTests
     [TestMethod]
     public void DeserializeDocument_When_MessageTriggerHasSupportedProvider_Then_KeepsTrigger()
     {
-        var document = StoredJson.DeserializeDocument(Document($$"""[{ "type": "rabbitmqStart", "id": "t", "environments": ["dev"], "provider": {{Rabbit}} }]"""));
+        var document = StoredJson.DeserializeDocument(Document($$"""[{ "type": "reactiveStart", "id": "t", "environments": ["dev"], "provider": {{Rabbit}} }]"""));
 
-        document.Triggers.ShouldHaveSingleItem().ShouldBeOfType<RabbitMqStartTriggerRecord>().Id.ShouldBe("t");
+        document.Triggers.ShouldHaveSingleItem().ShouldBeOfType<ReactiveStartTriggerRecord>().Id.ShouldBe("t");
+    }
+
+    [TestMethod]
+    public void DeserializeDocument_When_ReactiveTriggerUsesKafka_Then_PreservesProviderSettings()
+    {
+        var document = StoredJson.DeserializeDocument(Document("""
+            [{ "type": "reactiveStart", "id": "t", "environments": ["dev"],
+               "provider": { "providerType": "kafka", "id": "k", "bootstrapServers": "broker:9092",
+                 "topic": "events", "groupId": "consumers", "schema": [],
+                 "securityProtocol": "SaslSsl", "saslMechanism": "ScramSha256",
+                 "username": "user", "password": "${secret.KAFKA}", "initialOffset": "Earliest" } }]
+            """));
+
+        var trigger = document.Triggers.ShouldHaveSingleItem().ShouldBeOfType<ReactiveStartTriggerRecord>();
+        var kafka = trigger.Provider.ShouldBeOfType<KafkaProviderRecord>();
+        kafka.BootstrapServers.ShouldBe("broker:9092");
+        kafka.Topic.ShouldBe("events");
+        kafka.GroupId.ShouldBe("consumers");
+        kafka.Password.ShouldBe("${secret.KAFKA}");
+        kafka.InitialOffset.ShouldBe("Earliest");
     }
 
     [TestMethod]
@@ -23,8 +43,8 @@ public sealed class StoredJsonTests
     {
         var document = StoredJson.DeserializeDocument(Document($$"""
             [
-              { "type": "rabbitmqStop", "id": "bad", "environments": ["dev"], "provider": { "providerType": "kafka", "id": "p" } },
-              { "type": "rabbitmqStop", "id": "good", "environments": ["dev"], "provider": {{Rabbit}} }
+              { "type": "reactiveStop", "id": "bad", "environments": ["dev"], "provider": { "providerType": "future", "id": "p" } },
+              { "type": "reactiveStop", "id": "good", "environments": ["dev"], "provider": {{Rabbit}} }
             ]
             """));
 
@@ -59,7 +79,7 @@ public sealed class StoredJsonTests
     public void DeserializeDocument_When_ProviderStepHasUnknownProviderType_Then_ReturnsInvalidDocument()
     {
         var json = Document("[]").Replace("\"steps\": []",
-            "\"steps\": [{ \"type\": \"read\", \"id\": \"r\", \"provider\": { \"providerType\": \"kafka\", \"id\": \"p\" } }]");
+            "\"steps\": [{ \"type\": \"read\", \"id\": \"r\", \"provider\": { \"providerType\": \"future\", \"id\": \"p\" } }]");
 
         StoredJson.DeserializeDocument(json).Name.ShouldBe("Invalid pipeline document");
     }

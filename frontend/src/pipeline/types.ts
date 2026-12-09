@@ -31,7 +31,8 @@ export type DataProvider =
   | { providerType: 'parquet'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[] }
   | { providerType: 'api'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string>; batchSize?: number }
   | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[]; writeMode?: 'Insert' | 'Upsert'; destination?: 'Direct' | 'Staging'; targetSchema?: string; targetTable?: string; conflictColumns?: string[] }
-  | { providerType: 'rabbitmq'; id: string; host: string; port: string; username: string; password: string; virtualHost: string; queue: string; exchange: string; routingKey: string; schema: Column[]; idleTimeoutMilliseconds?: number; acknowledgmentMode?: 'AfterDownstreamCommit' | 'OnReceipt'; invalidMessageBehavior?: 'Fail' | 'WarnAndSkip'; sslEnabled?: boolean; publishUpdateEvents?: boolean };
+  | { providerType: 'rabbitmq'; id: string; host: string; port: string; username: string; password: string; virtualHost: string; queue: string; exchange: string; routingKey: string; schema: Column[]; idleTimeoutMilliseconds?: number; acknowledgmentMode?: 'AfterDownstreamCommit' | 'OnReceipt'; invalidMessageBehavior?: 'Fail' | 'WarnAndSkip'; sslEnabled?: boolean; publishUpdateEvents?: boolean }
+  | { providerType: 'kafka'; id: string; bootstrapServers: string; topic: string; groupId: string; schema: Column[]; securityProtocol?: string; saslMechanism?: string; username?: string; password?: string; initialOffset?: string; idleTimeoutMilliseconds?: number; acknowledgmentMode?: 'AfterDownstreamCommit' | 'OnReceipt'; invalidMessageBehavior?: 'Fail' | 'WarnAndSkip'; publishUpdateEvents?: boolean; keyColumn?: string | null };
 type _ProviderTypesMatch = [Exclude<ProviderType, DataProvider['providerType']>, Exclude<DataProvider['providerType'], ProviderType>] extends [never, never] ? true : never;
 export const providerTypesMatch: _ProviderTypesMatch = true;
 export type Step =
@@ -55,8 +56,8 @@ export type PipelineTrigger =
   | { id: string; type: 'schedule'; schedule: string; environments: string[] }
   | { id: string; type: 'file'; path: string; change: 'added' | 'updated'; environments: string[] }
   | { id: string; type: 'pipeline'; sourcePipelineId: string; sourceEnvironment: string; result: 'Success' | 'Error'; environments: string[] }
-  | { id: string; type: 'rabbitmqStart'; provider: DataProvider; environments: string[] }
-  | { id: string; type: 'rabbitmqStop'; provider: DataProvider; environments: string[] };
+  | { id: string; type: 'reactiveStart'; provider: DataProvider; environments: string[] }
+  | { id: string; type: 'reactiveStop'; provider: DataProvider; environments: string[] };
 export interface SavedPipeline { id: string; revision: number; document: PipelineDocument }
 export interface PipelineSecret { name: string; configured: boolean; referencedBy: string[] }
 export interface PipelineSummary {

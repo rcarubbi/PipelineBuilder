@@ -1,6 +1,6 @@
 import type { BlockDefinition } from './types';
 
-export const triggerBlockTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'];
+export const triggerBlockTypes = ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_reactiveStart', 'trigger_reactiveStop'];
 
 export const triggerDefinitions: BlockDefinition[] = [
   { type: 'trigger_schedule', message0: 'When schedule %1 runs in environment %2', args0: [
@@ -18,12 +18,12 @@ export const triggerDefinitions: BlockDefinition[] = [
     { type: 'field_dropdown', name: 'RESULT', options: [['Success', 'Success'], ['Error', 'Error']] },
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], extensions: ['trigger_pipeline_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a source pipeline, source environment, and target environment.' },
-  { type: 'trigger_rabbitmqStart', message0: 'When RabbitMQ Start message arrives in environment %1', args0: [
+  { type: 'trigger_reactiveStart', message0: 'When a Start event arrives in environment %1', args0: [
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], message1: 'using %1', args1: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
-    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Listen on this environment’s control queue (the provider queue) and start one run per message ID.' },
-  { type: 'trigger_rabbitmqStop', message0: 'When RabbitMQ Stop message arrives in environment %1', args0: [
+    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Start a run when the connected reactive provider receives an event.' },
+  { type: 'trigger_reactiveStop', message0: 'When a Stop event arrives in environment %1', args0: [
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], message1: 'using %1', args1: [{ type: 'input_value', name: 'PROVIDER', check: 'DataProvider' }],
-    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Bind the provider exchange and routing key while a run is active; a Stop message drains that run.' },
+    extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Stop active runs when the connected reactive provider receives an event.' },
 ];

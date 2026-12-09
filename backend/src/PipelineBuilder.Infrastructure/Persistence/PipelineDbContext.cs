@@ -352,7 +352,7 @@ internal static class StoredJson
             "pipeline" => HasString(trigger, "id") && HasString(trigger, "sourcePipelineId") &&
                           HasString(trigger, "sourceEnvironment") && HasString(trigger, "result") &&
                           HasStringArray(trigger, "environments"),
-            "rabbitmqStart" or "rabbitmqStop" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
+            "reactiveStart" or "reactiveStop" => HasString(trigger, "id") && HasStringArray(trigger, "environments") &&
                 trigger.TryGetProperty("provider", out var messageProvider) && IsSupportedProvider(messageProvider),
             _ => false,
         };

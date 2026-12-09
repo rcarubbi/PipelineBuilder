@@ -27,7 +27,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
         if (triggers.Length == 0) return;
 
         var subscriptions = new List<Subscription>();
-        foreach (var trigger in triggers)
+        foreach (var trigger in triggers.Where(trigger => trigger.Provider is RabbitMqProviderRecord))
         {
             try { subscriptions.Add(await Subscribe(run.Id, trigger, new TextResolver(run.Snapshot.Environment, run.Snapshot.Variables), secrets, ct)); }
             catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -41,7 +41,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
         finally { _gate.Release(); }
     }
 
-    private async Task<Subscription> Subscribe(Guid runId, RabbitMqStopTriggerRecord trigger,
+    private async Task<Subscription> Subscribe(Guid runId, ReactiveStopTriggerRecord trigger,
         TextResolver resolver, IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
         if (DataProviderModules.Resolve(trigger.Provider, resolver).MapToDomain() is not MessageDataProvider provider)

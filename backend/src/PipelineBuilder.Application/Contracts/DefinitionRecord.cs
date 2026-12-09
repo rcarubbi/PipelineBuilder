@@ -101,6 +101,7 @@ public sealed record PostgresDiscoveryRecord(string Id, string Host, string Port
 [JsonDerivedType(typeof(ApiProviderRecord), ProviderTypes.Http)]
 [JsonDerivedType(typeof(PostgresProviderRecord), ProviderTypes.Sql)]
 [JsonDerivedType(typeof(RabbitMqProviderRecord), ProviderTypes.Message)]
+[JsonDerivedType(typeof(KafkaProviderRecord), ProviderTypes.Kafka)]
 public abstract record DataProviderRecord(string Id)
 {
     [JsonIgnore]
@@ -157,6 +158,18 @@ public sealed record RabbitMqProviderRecord(string Id, string Host, string Port,
         RoutingKey, Schema.Select(column => column.MapTo()).ToArray(), IdleTimeoutMilliseconds, AcknowledgmentMode,
         InvalidMessageBehavior, SslEnabled, PublishUpdateEvents);
 }
+public sealed record KafkaProviderRecord(string Id, string BootstrapServers, string Topic, string GroupId, ColumnRecord[] Schema,
+    string SecurityProtocol = "Plaintext", string SaslMechanism = "Plain", string Username = "", string Password = "",
+    string InitialOffset = "Latest", int IdleTimeoutMilliseconds = 5000,
+    string AcknowledgmentMode = ProviderSettings.MessageAcknowledgmentAfterDownstreamCommit,
+    string InvalidMessageBehavior = ProviderSettings.MessageInvalidFail, bool PublishUpdateEvents = false,
+    string? KeyColumn = null) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Kafka;
+    public override DataProvider MapToDomain() => new KafkaDataProvider(Id, BootstrapServers, Topic, GroupId,
+        Schema.Select(column => column.MapTo()).ToArray(), SecurityProtocol, SaslMechanism, Username, Password,
+        InitialOffset, IdleTimeoutMilliseconds, AcknowledgmentMode, InvalidMessageBehavior, PublishUpdateEvents, KeyColumn);
+}
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(ComparisonRecord), PredicateKinds.Comparison)]
@@ -177,15 +190,15 @@ public sealed record DocumentRecord(string Name, DefinitionRecord Definition, Js
 [JsonDerivedType(typeof(ScheduleTriggerRecord), PipelineTriggerTypes.Schedule)]
 [JsonDerivedType(typeof(FileTriggerRecord), PipelineTriggerTypes.File)]
 [JsonDerivedType(typeof(PipelineCompletionTriggerRecord), PipelineTriggerTypes.Pipeline)]
-[JsonDerivedType(typeof(RabbitMqStartTriggerRecord), PipelineTriggerTypes.MessageStart)]
-[JsonDerivedType(typeof(RabbitMqStopTriggerRecord), PipelineTriggerTypes.MessageStop)]
+[JsonDerivedType(typeof(ReactiveStartTriggerRecord), PipelineTriggerTypes.MessageStart)]
+[JsonDerivedType(typeof(ReactiveStopTriggerRecord), PipelineTriggerTypes.MessageStop)]
 public abstract record PipelineTriggerRecord(string Id);
 public sealed record ScheduleTriggerRecord(string Id, string Schedule, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record FileTriggerRecord(string Id, string Path, string Change, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record PipelineCompletionTriggerRecord(string Id, string SourcePipelineId, string SourceEnvironment,
     string Result, string[] Environments) : PipelineTriggerRecord(Id);
-public sealed record RabbitMqStartTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
-public sealed record RabbitMqStopTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
+public sealed record ReactiveStartTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
+public sealed record ReactiveStopTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record UnsupportedTriggerRecord(string Id) : PipelineTriggerRecord(Id);
 public sealed record SavedPipelineRecord(Guid Id, int Revision, DocumentRecord Document);
 public sealed record PipelineSummaryRecord(Guid Id, string Name, int Revision, string[] Environments);
@@ -213,7 +226,7 @@ public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string En
     Guid? ParentRunId = null, string StopState = RunStopStates.None);
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables,
     string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null,
-    RabbitMqStopTriggerRecord[]? StopTriggers = null, bool IsContinuous = false);
+    ReactiveStopTriggerRecord[]? StopTriggers = null, bool IsContinuous = false);
 public sealed record FinalizedRunOutput(string Name, long Size);
 public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten, long RowsRejected = 0)
 {
@@ -230,6 +243,7 @@ public static class RunTriggers
     private const string CompletionPrefix = "Pipeline:";
     private const string FilePrefix = "File:";
     private const string RabbitMqPrefix = "RabbitMQ:";
+    private const string KafkaPrefix = "Kafka:";
 
     public const string Manual = "Manual";
     public const string Retry = "Retry";
@@ -237,6 +251,8 @@ public static class RunTriggers
     public static string PipelineCompleted(string triggerId, Guid runId, string result) => $"{CompletionPrefix} {triggerId}:{runId}:{result}";
     public static string FileChanged(string triggerId, string fingerprint) => $"{FilePrefix} {triggerId}:{fingerprint}";
     public static string RabbitMqStarted(string triggerId, string messageId) => $"{RabbitMqPrefix} {triggerId}:{messageId}";
+    public static string KafkaStarted(string triggerId, string topic, int partition, long offset) =>
+        $"{KafkaPrefix} {triggerId}:{topic}:{partition}:{offset}";
 
     public static RunTriggerKind KindOf(string trigger)
     {
@@ -244,6 +260,7 @@ public static class RunTriggers
         if (trigger.StartsWith(CompletionPrefix, StringComparison.Ordinal)) return RunTriggerKind.Completion;
         if (trigger.StartsWith(FilePrefix, StringComparison.Ordinal)) return RunTriggerKind.FileChange;
         if (trigger.StartsWith(RabbitMqPrefix, StringComparison.Ordinal)) return RunTriggerKind.MessageBroker;
+        if (trigger.StartsWith(KafkaPrefix, StringComparison.Ordinal)) return RunTriggerKind.MessageBroker;
         return RunTriggerKind.Other;
     }
 }

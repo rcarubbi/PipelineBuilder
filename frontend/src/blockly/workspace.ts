@@ -1,4 +1,4 @@
-import { providerBlockTypes } from '../pipeline/providers';
+import { isTriggerProviderBlockType, providerBlockTypes } from '../pipeline/providers';
 import { validateRabbitTrigger, validateRunningAggregation } from '../pipeline/rules';
 import * as Blockly from 'blockly/core';
 import 'blockly/blocks';
@@ -55,7 +55,7 @@ Blockly.common.defineBlocksWithJsonArray(blockDefinitions);
 
 export const toolbox = {
   kind: 'categoryToolbox', contents: [
-    { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_rabbitmqStart', 'trigger_rabbitmqStop'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_reactiveStart', 'trigger_reactiveStop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Data providers', colour: '165', contents: [...providerBlockTypes].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null', 'criteria_end_of_input', 'criteria_manual_stop'].map(type => ({ kind: 'block', type })) },
@@ -167,15 +167,15 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
         if (!sourcePipelineId || !sourceEnvironment) throw new Error('Select a source pipeline and environment for every completion trigger.');
         return [{ id: block.id, type: 'pipeline', sourcePipelineId, sourceEnvironment, result: block.getFieldValue('RESULT') as 'Success' | 'Error', environments: targetEnvironment(block) }];
       }
-      if (block.type === 'trigger_rabbitmqStart' || block.type === 'trigger_rabbitmqStop') {
+      if (block.type === 'trigger_reactiveStart' || block.type === 'trigger_reactiveStop') {
         const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock || providerBlock.type !== 'provider_rabbitmq')
-          throw new Error('Connect a RabbitMQ provider to every RabbitMQ trigger.');
-        const provider = compileProvider(providerBlock, block.type === 'trigger_rabbitmqStop' ? 'write' : 'read');
-        validateRabbitTrigger(block.type === 'trigger_rabbitmqStart' ? 'start' : 'stop', provider);
-        return [block.type === 'trigger_rabbitmqStart'
-          ? { id: block.id, type: 'rabbitmqStart', provider, environments: targetEnvironment(block) }
-          : { id: block.id, type: 'rabbitmqStop', provider, environments: targetEnvironment(block) }];
+        if (!providerBlock || !isTriggerProviderBlockType(providerBlock.type))
+          throw new Error('Connect a RabbitMQ or Kafka provider to every reactive trigger.');
+        const provider = compileProvider(providerBlock, block.type === 'trigger_reactiveStop' ? 'write' : 'read');
+        if (provider.providerType === 'rabbitmq') validateRabbitTrigger(block.type === 'trigger_reactiveStart' ? 'start' : 'stop', provider);
+        return [block.type === 'trigger_reactiveStart'
+          ? { id: block.id, type: 'reactiveStart', provider, environments: targetEnvironment(block) }
+          : { id: block.id, type: 'reactiveStop', provider, environments: targetEnvironment(block) }];
       }
       return [];
     });
@@ -325,13 +325,13 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
     const environment = trigger.environments[0] ?? '';
     const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: environment }
       : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: environment }
-        : trigger.type === 'rabbitmqStart' || trigger.type === 'rabbitmqStop' ? { ENVIRONMENT: environment }
+        : trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop' ? { ENVIRONMENT: environment }
           : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: environment };
     const existingBlock = blocks.find(block => block.id === trigger.id);
     const type = trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file'
-      : trigger.type === 'rabbitmqStart' ? 'trigger_rabbitmqStart' : trigger.type === 'rabbitmqStop' ? 'trigger_rabbitmqStop'
+      : trigger.type === 'reactiveStart' ? 'trigger_reactiveStart' : trigger.type === 'reactiveStop' ? 'trigger_reactiveStop'
         : 'trigger_pipeline';
-    const provider = trigger.type === 'rabbitmqStart' || trigger.type === 'rabbitmqStop'
+    const provider = trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop'
       ? { block: serializeProvider(trigger.provider, () => ({ block: { type: 'value_literal', fields: { VALUE: '' } } })) }
       : null;
     const inputs = provider ? { PROVIDER: provider } : {};

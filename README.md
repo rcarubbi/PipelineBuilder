@@ -29,10 +29,10 @@ without including their values in exported documents.
 
 ## What you can do
 
-- Read CSV, Parquet, Excel, HTTP API, PostgreSQL, and RabbitMQ data.
+- Read CSV, Parquet, Excel, HTTP API, PostgreSQL, RabbitMQ, and Kafka data.
 - Connect Read, Write, Join, and Lookup actions to separate data provider blocks.
 - Transform rows with map, filter, validation, and grouping. Join supports CSV and Parquet references; Lookup supports CSV references.
-- Write CSV, Parquet, Excel, PostgreSQL, HTTP API, or RabbitMQ output. PostgreSQL supports Insert or Upsert, directly or through a temporary staging table; API output sends JSON rows with POST, PUT, or PATCH and supports batching.
+- Write CSV, Parquet, Excel, PostgreSQL, HTTP API, RabbitMQ, or Kafka output. PostgreSQL supports Insert or Upsert, directly or through a temporary staging table; API output sends JSON rows with POST, PUT, or PATCH and supports batching.
 - Save pipelines, run them immediately or on a schedule, and review run results.
 - Manage encrypted, environment-specific pipeline secrets from the designer.
 - Upload shared or pipeline-specific inputs; browse and download completed outputs.

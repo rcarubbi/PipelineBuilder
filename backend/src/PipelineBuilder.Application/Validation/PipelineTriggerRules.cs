@@ -1,11 +1,20 @@
 using ErrorOr;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 
 namespace PipelineBuilder.Application.Validation;
 
 internal static class PipelineTriggerRules
 {
+    private static readonly IReadOnlyDictionary<Type, Func<DataProviderRecord, bool, string?>> ReactiveProviderRules =
+        new Dictionary<Type, Func<DataProviderRecord, bool, string?>>
+        {
+            [typeof(RabbitMqProviderRecord)] = (provider, start) => ValidateRabbit((RabbitMqProviderRecord)provider, start),
+            [typeof(KafkaProviderRecord)] = (provider, _) => ValidKafkaSettings((KafkaProviderRecord)provider)
+                ? null : "Configure Kafka bootstrap servers, topic, security and initial offset."
+        };
+
     public static Error? ValidateSchedule(PipelineTriggerRecord trigger, DocumentRecord document, HashSet<string> _) =>
         trigger is ScheduleTriggerRecord { Schedule.Length: > 0 } schedule && ValidEnvironments(schedule.Environments, document)
             ? null
@@ -38,26 +47,24 @@ internal static class PipelineTriggerRules
 
     public static Error? ValidateMessageStart(PipelineTriggerRecord trigger, DocumentRecord document, HashSet<string> _)
     {
-        if (trigger is not RabbitMqStartTriggerRecord start ||
-            start.Provider is not RabbitMqProviderRecord provider || string.IsNullOrWhiteSpace(provider.Queue))
+        if (trigger is not ReactiveStartTriggerRecord start)
             return Error.Validation(trigger.Id, "Connect a message provider with a control queue to every Start trigger.");
-        if (!ValidMessageSettings(provider))
-            return Error.Validation(start.Id, "Message provider needs a host, valid port, username, virtual host and secret password.");
-        return ValidEnvironments(start.Environments, document)
-            ? null
-            : Error.Validation(start.Id, "Choose one or more environments defined by this pipeline.");
+        if (ValidateReactiveProvider(start.Provider, true) is { } error)
+            return Error.Validation(start.Id, error);
+        if (!ValidEnvironments(start.Environments, document))
+            return Error.Validation(start.Id, "Choose one or more environments defined by this pipeline.");
+        return ValidateResolvedKafkaSecurity(start.Id, start.Provider, start.Environments, document);
     }
 
     public static Error? ValidateMessageStop(PipelineTriggerRecord trigger, DocumentRecord document, HashSet<string> _)
     {
-        if (trigger is not RabbitMqStopTriggerRecord stop || stop.Provider is not RabbitMqProviderRecord provider ||
-            string.IsNullOrWhiteSpace(provider.Exchange) || string.IsNullOrWhiteSpace(provider.RoutingKey))
+        if (trigger is not ReactiveStopTriggerRecord stop)
             return Error.Validation(trigger.Id, "Connect a message provider with an exchange and routing key to every Stop trigger.");
-        if (!ValidMessageSettings(provider))
-            return Error.Validation(stop.Id, "Message provider needs a host, valid port, username, virtual host and secret password.");
-        return ValidEnvironments(stop.Environments, document)
-            ? null
-            : Error.Validation(stop.Id, "Choose one or more environments defined by this pipeline.");
+        if (ValidateReactiveProvider(stop.Provider, false) is { } error)
+            return Error.Validation(stop.Id, error);
+        if (!ValidEnvironments(stop.Environments, document))
+            return Error.Validation(stop.Id, "Choose one or more environments defined by this pipeline.");
+        return ValidateResolvedKafkaSecurity(stop.Id, stop.Provider, stop.Environments, document);
     }
 
     public static async Task<Error?> ValidateScheduleReference(PipelineTriggerRecord trigger, Guid unusedPipelineId,
@@ -96,4 +103,55 @@ internal static class PipelineTriggerRules
         (DataProviderRecordRules.HasVariable(provider.Port) || DataProviderRecordRules.ValidPort(provider.Port)) &&
         !string.IsNullOrWhiteSpace(provider.Username) && !string.IsNullOrWhiteSpace(provider.VirtualHost) &&
         (string.IsNullOrEmpty(provider.Password) || DataProviderRecordRules.IsSecretReference(provider.Password));
+
+    private static string? ValidateReactiveProvider(DataProviderRecord? provider, bool start) =>
+        provider is not null && ReactiveProviderRules.TryGetValue(provider.GetType(), out var validate)
+            ? validate(provider, start)
+            : "Connect a supported message provider to the trigger.";
+
+    private static string? ValidateRabbit(RabbitMqProviderRecord provider, bool start)
+    {
+        if (start ? string.IsNullOrWhiteSpace(provider.Queue) :
+            string.IsNullOrWhiteSpace(provider.Exchange) || string.IsNullOrWhiteSpace(provider.RoutingKey))
+            return start ? "Connect a message provider with a control queue to every Start trigger." :
+                "Connect a message provider with an exchange and routing key to every Stop trigger.";
+        return ValidMessageSettings(provider) ? null :
+            "Message provider needs a host, valid port, username, virtual host and secret password.";
+    }
+
+    private static Error? ValidateResolvedKafkaSecurity(string triggerId, DataProviderRecord provider,
+        string[] environments, DocumentRecord document)
+    {
+        if (provider is not KafkaProviderRecord kafka) return null;
+        foreach (var environment in environments)
+        {
+            try
+            {
+                var resolver = new TextResolver(environment, document.Environments[environment]);
+                if (!ValidKafkaSettings(kafka with
+                    {
+                        SecurityProtocol = resolver.Text(kafka.SecurityProtocol),
+                        SaslMechanism = resolver.Text(kafka.SaslMechanism),
+                        Username = resolver.Text(kafka.Username),
+                        Password = resolver.Text(kafka.Password)
+                    }, false))
+                    return Error.Validation(triggerId, $"Configure valid Kafka security settings for environment '{environment}'.");
+            }
+            catch (PipelineDataException)
+            {
+                return Error.Validation(triggerId, $"Resolve Kafka security settings for environment '{environment}'.");
+            }
+        }
+        return null;
+    }
+
+    private static bool ValidKafkaSettings(KafkaProviderRecord provider, bool allowVariables = true) =>
+        !string.IsNullOrWhiteSpace(provider.BootstrapServers) && !string.IsNullOrWhiteSpace(provider.Topic) &&
+        (DataProviderRecordRules.HasVariable(provider.InitialOffset) || provider.InitialOffset is "Latest" or "Earliest") &&
+        ((allowVariables && DataProviderRecordRules.HasVariable(provider.SecurityProtocol)) || provider.SecurityProtocol is "Plaintext" or "Ssl" or "SaslPlaintext" or "SaslSsl") &&
+        (string.IsNullOrEmpty(provider.Password) || DataProviderRecordRules.IsSecretReference(provider.Password) || (allowVariables && DataProviderRecordRules.HasVariable(provider.Password))) &&
+        (provider.SecurityProtocol is not ("SaslPlaintext" or "SaslSsl") ||
+            (((allowVariables && DataProviderRecordRules.HasVariable(provider.SaslMechanism)) || provider.SaslMechanism is "Plain" or "ScramSha256" or "ScramSha512") &&
+             !string.IsNullOrWhiteSpace(provider.Username) &&
+             (DataProviderRecordRules.IsSecretReference(provider.Password) || (allowVariables && DataProviderRecordRules.HasVariable(provider.Password)))));
 }

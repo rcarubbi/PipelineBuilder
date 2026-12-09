@@ -8,6 +8,7 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.RabbitMq" />
+    <PackageReference Include="Testcontainers.Kafka" />
     <!-- Test SDK projects do not prune the dashboard's legacy cryptography dependency like the Web SDK does. -->
     <PackageReference Include="System.Security.Cryptography.Xml" />
   </ItemGroup>

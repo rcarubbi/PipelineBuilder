@@ -50,17 +50,13 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
         var secrets = scope.ServiceProvider.GetRequiredService<IPipelineSecretRepository>();
         var desired = new Dictionary<string, Desired>(StringComparer.Ordinal);
         foreach (var pipeline in await queries.GetAllPipelines(ct))
-            foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>())
+            foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>())
                 foreach (var environment in trigger.Environments)
                 {
                     if (!pipeline.Document.Environments.TryGetValue(environment, out var variables)) continue;
                     try
                     {
-                        if (trigger.Provider is not RabbitMqProviderRecord)
-                        {
-                            Log.InvalidSettings(logger, pipeline.Id, trigger.Id, environment, "Connect a RabbitMQ provider.");
-                            continue;
-                        }
+                        if (trigger.Provider is not RabbitMqProviderRecord) continue;
                         var references = PipelineSecretReferences.InProvider(trigger.Provider).ToArray();
                         var values = await secrets.GetValues(pipeline.Id, environment,
                             references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
@@ -153,7 +149,7 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
                 await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false);
                 return;
             }
-            var trigger = (pipeline.Document.Triggers ?? []).OfType<RabbitMqStartTriggerRecord>()
+            var trigger = (pipeline.Document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>()
                 .FirstOrDefault(item => item.Id == settings.TriggerId);
             if (trigger is null)
             {

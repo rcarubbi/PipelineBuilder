@@ -101,7 +101,10 @@ public static class DependencyInjection
         services.AddHostedService<EmailOutboxWorker>();
         services.AddHostedService<FileTriggerWorker>();
         services.AddHostedService<RabbitMqTriggerWorker>();
-        services.AddSingleton<IRunStopSubscriptions, RabbitMqStopSubscriptions>();
+        services.AddHostedService<KafkaTriggerWorker>();
+        services.AddSingleton<RabbitMqStopSubscriptions>();
+        services.AddSingleton<KafkaStopSubscriptions>();
+        services.AddSingleton<IRunStopSubscriptions, ReactiveStopSubscriptions>();
         services.AddTickerQ(options =>
         {
             options.SetMaxConcurrency(1);

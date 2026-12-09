@@ -13,4 +13,5 @@ export const providerDefinitions: BlockDefinition[] = [
   { type: 'provider_api', message0: 'API', output: 'DataProvider', colour: 165, tooltip: 'HTTP API data provider.' },
   { type: 'provider_postgres', message0: 'PostgreSQL', output: 'DataProvider', colour: 165, tooltip: 'PostgreSQL data provider.' },
   { type: 'provider_rabbitmq', message0: 'RabbitMQ', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using RabbitMQ.' },
+  { type: 'provider_kafka', message0: 'Kafka', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using Kafka.' },
 ];

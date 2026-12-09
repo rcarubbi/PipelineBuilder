@@ -9,6 +9,21 @@ namespace PipelineBuilder.Application.Tests.Providers;
 public sealed class PipelineSecretReferencesTests
 {
     [TestMethod]
+    public void InDocument_WhenKafkaPasswordUsesEnvironmentVariable_ThenFindsResolvedSecret()
+    {
+        var kafka = new KafkaProviderRecord("kafka", "broker:9092", "events", "group", [],
+            Password: "${env.KAFKA_PASSWORD}");
+        var document = new DocumentRecord("Test", new(1, [new ReadRecord("read", kafka)]),
+            System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(),
+            new() { ["test"] = new() { ["KAFKA_PASSWORD"] = "${secret.KAFKA_PASSWORD}" } });
+
+        PipelineSecretReferences.InDocument(document, "test")
+            .ShouldContain(new PipelineSecretReference("KAFKA_PASSWORD", "kafka"));
+        PipelineSecretReferences.InProvider(kafka with { Password = "${secret.KAFKA_PASSWORD}" })
+            .ShouldContain(new PipelineSecretReference("KAFKA_PASSWORD", "kafka"));
+    }
+
+    [TestMethod]
     public void InDocument_WhenProvidersAndRabbitTriggersUseSecrets_ThenReturnsTheirNamesAndBlocks()
     {
         var document = new DocumentRecord("Test", new(1, [
@@ -17,7 +32,7 @@ public sealed class PipelineSecretReferencesTests
             new WriteRecord("write", new ApiProviderRecord("api", "https://example.test", [], Authentication: "apiKey",
                 ApiKey: "${secret.API_KEY}", Headers: new() { ["X-Token"] = "${secret.HEADER_TOKEN}" }))
         ]), System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), new() { ["test"] = new() }, [
-            new RabbitMqStartTriggerRecord("start", new RabbitMqProviderRecord("start-provider", "broker", "5672",
+            new ReactiveStartTriggerRecord("start", new RabbitMqProviderRecord("start-provider", "broker", "5672",
                 "pipeline", "${secret.START_PASSWORD}", "/", "starts", "", "", []), ["test"])
         ]);
 

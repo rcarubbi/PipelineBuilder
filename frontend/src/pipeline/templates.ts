@@ -250,6 +250,20 @@ const rabbitContinuousTemplate: PipelineTemplate = {
   },
 };
 
+const kafkaToKafkaTemplate: PipelineTemplate = {
+  id: 'kafka-to-kafka',
+  name: 'Kafka topic to Kafka topic',
+  description: 'Read JSON messages from the Compose pipeline-in topic and publish them to pipeline-out.',
+  source: 'Kafka → Kafka', category: 'Messaging',
+  definition: { formatVersion: 1, steps: [
+    { type: 'read', id: 'kafka-read', criteria: { kind: 'endOfInput' }, batchSize: 50, maxBatchIntervalMilliseconds: 1000,
+      provider: { providerType: 'kafka', id: 'kafka-source', bootstrapServers: 'kafka:19092', topic: 'pipeline-in',
+        groupId: 'pipeline-builder-demo', schema: rabbitSchema, initialOffset: 'Earliest' } },
+    { type: 'write', id: 'kafka-write', provider: { providerType: 'kafka', id: 'kafka-destination',
+      bootstrapServers: 'kafka:19092', topic: 'pipeline-out', groupId: '', schema: [] } },
+  ] },
+};
+
 export const pipelineTemplates: PipelineTemplate[] = [
   ...sqlAndFileTemplates,
   postgresOutputTemplate,
@@ -257,4 +271,5 @@ export const pipelineTemplates: PipelineTemplate[] = [
   rabbitToCsvTemplate,
   rabbitToRabbitTemplate,
   rabbitContinuousTemplate,
+  kafkaToKafkaTemplate,
 ];

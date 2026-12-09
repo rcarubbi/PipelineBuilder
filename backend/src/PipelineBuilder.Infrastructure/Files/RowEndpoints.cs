@@ -68,6 +68,10 @@ internal sealed class RowEndpoints : IRowEndpoints
             [typeof(MessageDataProvider)] = new((provider, read, secrets) => new RabbitMqRowSource((MessageDataProvider)provider, read, secrets, logger),
                 request => new DelegateRowSink((rows, ct) =>
                     RabbitMqOutputWriter.Write((MessageDataProvider)request.Provider, request.Schema, rows, request.RunId, request.Secrets,
+                        request.IsCancelled, ct))),
+            [typeof(KafkaDataProvider)] = new((provider, read, secrets) => new KafkaRowSource((KafkaDataProvider)provider, read, secrets, logger),
+                request => new DelegateRowSink((rows, ct) =>
+                    KafkaOutputWriter.Write((KafkaDataProvider)request.Provider, request.Schema, rows, request.RunId, request.Secrets,
                         request.IsCancelled, ct)))
         };
     }

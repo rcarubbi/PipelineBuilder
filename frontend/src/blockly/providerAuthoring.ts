@@ -8,11 +8,11 @@ export function providerRole(block: Block) {
   if (block.type === 'pipeline_write') return 'write';
   switch (block.getParent()?.type) {
     case 'pipeline_read':
-    case 'trigger_rabbitmqStart': return 'read';
+    case 'trigger_reactiveStart': return 'read';
     case 'pipeline_join':
     case 'pipeline_lookup': return 'reference';
     case 'pipeline_write':
-    case 'trigger_rabbitmqStop': return 'write';
+    case 'trigger_reactiveStop': return 'write';
     default: return undefined;
   }
 }
@@ -60,11 +60,11 @@ function fileProviderSettings(block: Block) {
   };
 }
 
-export function readProviderSettings(block: Block, kind: 'api' | 'postgres' | 'rabbitmq') {
+export function readProviderSettings(block: Block, kind: 'api' | 'postgres' | 'rabbitmq' | 'kafka') {
   return getBlockData(block)[kind] ?? {};
 }
 
-export function updateProviderSetting(block: Block, kind: 'api' | 'postgres' | 'rabbitmq', name: string, value: unknown) {
+export function updateProviderSetting(block: Block, kind: 'api' | 'postgres' | 'rabbitmq' | 'kafka', name: string, value: unknown) {
   updateBlockData(block, { [kind]: { ...readProviderSettings(block, kind), [name]: value } });
 }
 
@@ -212,7 +212,7 @@ const providerCodecs: { [T in ProviderType]: ProviderCodec<T> } = {
       if (action === 'reference') throw new Error('Lookup and Join need a bounded reference dataset. Use a materialized snapshot instead of a live queue.');
       const settings = data.rabbitmq ?? {};
       const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
-      const control = ['trigger_rabbitmqStart', 'trigger_rabbitmqStop'].includes(block.getParent()?.type ?? '');
+      const control = ['trigger_reactiveStart', 'trigger_reactiveStop'].includes(block.getParent()?.type ?? '');
       if (action !== 'write' && !control && !hasSchema()) throw new Error('Define the RabbitMQ message schema first.');
       return {
         providerType: 'rabbitmq', id: block.id, schema: action === 'write' ? [] : schema,
@@ -243,6 +243,58 @@ const providerCodecs: { [T in ProviderType]: ProviderCodec<T> } = {
         sslEnabled: provider.sslEnabled ?? false,
         publishUpdateEvents: provider.publishUpdateEvents ?? false,
       } }) };
+    },
+  },
+  kafka: {
+    compile: ({ block, action, data, schema, hasSchema, schemaBefore }) => {
+      if (action === 'reference') throw new Error('Lookup and Join need a bounded reference dataset. Use a materialized snapshot instead of a live topic.');
+      const settings = data.kafka ?? {};
+      const value = (name: string, fallback = '') => String(settings[`${name}Variable`] || settings[name] || fallback);
+      const writing = action === 'write';
+      const control = ['trigger_reactiveStart', 'trigger_reactiveStop'].includes(block.getParent()?.type ?? '');
+      const bootstrapServers = value('bootstrapServers'), topic = value('topic'), groupId = value('groupId');
+      const securityProtocol = value('securityProtocol', 'Plaintext'), saslMechanism = value('saslMechanism', 'Plain');
+      const username = value('username'), password = value('password'), initialOffset = value('initialOffset', 'Latest');
+      const idleTimeoutMilliseconds = Number(settings.idleTimeoutMilliseconds ?? 5000);
+      const acknowledgmentMode = value('acknowledgmentMode', 'AfterDownstreamCommit');
+      const invalidMessageBehavior = value('invalidMessageBehavior', 'Fail');
+      const keyColumn = value('keyColumn');
+      if (!bootstrapServers.trim() || !topic.trim()) throw new Error('Kafka needs bootstrap servers and a topic.');
+      if (!isVariableReference(securityProtocol) && !['Plaintext', 'Ssl', 'SaslPlaintext', 'SaslSsl'].includes(securityProtocol)) throw new Error('Choose a supported Kafka security protocol.');
+      if (control && !isVariableReference(saslMechanism) && !['Plain', 'ScramSha256', 'ScramSha512'].includes(saslMechanism))
+        throw new Error('Choose a supported Kafka SASL mechanism.');
+      if (control && password && !/^\$\{secret\.[A-Za-z0-9_]{1,128}\}$/.test(password))
+        throw new Error('Kafka password must be a secret reference.');
+      if (securityProtocol.startsWith('Sasl') && (!['Plain', 'ScramSha256', 'ScramSha512'].includes(saslMechanism) || !username.trim() || !/^\$\{secret\.[A-Za-z0-9_]{1,128}\}$/.test(password)))
+        throw new Error('Kafka SASL needs a supported mechanism, username and password secret.');
+      if (control && !isVariableReference(initialOffset) && !['Latest', 'Earliest'].includes(initialOffset))
+        throw new Error('Choose a supported Kafka initial offset.');
+      if (!writing && !control) {
+        if (!groupId.trim()) throw new Error('Kafka input needs a consumer group.');
+        if (!hasSchema() || schema.length > 200 || new Set(schema.map(column => column.name)).size !== schema.length) throw new Error('Define 1 to 200 uniquely named Kafka message columns first.');
+        if (!['Latest', 'Earliest'].includes(initialOffset)) throw new Error('Choose a supported Kafka initial offset.');
+        if (!Number.isInteger(idleTimeoutMilliseconds) || idleTimeoutMilliseconds < 1 || idleTimeoutMilliseconds > 3600000)
+          throw new Error('Kafka idle timeout must be between 1 and 3600000 milliseconds.');
+        if (!['AfterDownstreamCommit', 'OnReceipt'].includes(acknowledgmentMode) || !['Fail', 'WarnAndSkip'].includes(invalidMessageBehavior))
+          throw new Error('Choose valid Kafka acknowledgment and invalid message settings.');
+      } else if (!control && keyColumn && !schemaBefore(block).some(column => column.name === keyColumn)) {
+        throw new Error('Kafka key column must be present in the output schema.');
+      }
+      return { providerType: 'kafka', id: block.id, bootstrapServers, topic, groupId, schema: writing || control ? [] : schema,
+        securityProtocol, saslMechanism, username, password, initialOffset, idleTimeoutMilliseconds,
+        acknowledgmentMode: acknowledgmentMode as 'AfterDownstreamCommit' | 'OnReceipt',
+        invalidMessageBehavior: invalidMessageBehavior as 'Fail' | 'WarnAndSkip',
+        publishUpdateEvents: writing && !control && Boolean(settings.publishUpdateEvents), keyColumn: control ? null : keyColumn || null };
+    },
+    serialize: provider => {
+      const settings: Record<string, unknown> = { ...provider };
+      delete settings.providerType; delete settings.id; delete settings.schema;
+      for (const name of ['bootstrapServers', 'topic', 'groupId', 'username', 'password', 'keyColumn']) {
+        const property = variableProperty(String(settings[name] ?? ''));
+        settings[name] = property.value;
+        settings[`${name}Variable`] = property.variable;
+      }
+      return { type: 'provider_kafka', id: provider.id, data: JSON.stringify({ schema: provider.schema, kafka: settings }) };
     },
   },
 };

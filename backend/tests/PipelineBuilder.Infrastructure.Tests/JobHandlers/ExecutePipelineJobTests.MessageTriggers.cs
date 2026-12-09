@@ -57,7 +57,7 @@ public sealed partial class ExecutePipelineJobTests
             ]);
             var document = new DocumentRecord("Stop trigger", definition, JsonSerializer.SerializeToElement(new { }),
                 new() { ["test"] = environment }, [
-                    new RabbitMqStopTriggerRecord("stop-trigger", new RabbitMqProviderRecord("stop-provider",
+                    new ReactiveStopTriggerRecord("stop-trigger", new RabbitMqProviderRecord("stop-provider",
                         "${env.RMQ_HOST}", "${env.RMQ_PORT}", "${env.RMQ_USER}", $"${{secret.{secretName}}}",
                         "${env.RMQ_VHOST}", "", "${env.RMQ_EXCHANGE}", "${env.RMQ_KEY}", [], SslEnabled: false), ["test"])
                 ]);
@@ -132,7 +132,7 @@ public sealed partial class ExecutePipelineJobTests
             ]);
             var document = new DocumentRecord("Start trigger", definition, JsonSerializer.SerializeToElement(new { }),
                 new() { ["test"] = environment }, [
-                    new RabbitMqStartTriggerRecord("start-trigger", new RabbitMqProviderRecord("start-provider",
+                    new ReactiveStartTriggerRecord("start-trigger", new RabbitMqProviderRecord("start-provider",
                         "${env.RMQ_HOST}", "${env.RMQ_PORT}", "${env.RMQ_USER}", $"${{secret.{secretName}}}",
                         "${env.RMQ_VHOST}", "${env.RMQ_CONTROL_QUEUE}", "", "", [], SslEnabled: false), ["test"])
                 ]);
@@ -144,7 +144,7 @@ public sealed partial class ExecutePipelineJobTests
                 await scope.ServiceProvider.GetRequiredService<IPipelineSecretRepository>()
                     .Set(_pipelineId, "test", secretName, password, _timeout.Token);
                 var stored = await scope.ServiceProvider.GetRequiredService<IDesignerQueries>().GetPipeline(_pipelineId, _timeout.Token);
-                ((RabbitMqProviderRecord)stored!.Document.Triggers!.OfType<RabbitMqStartTriggerRecord>().ShouldHaveSingleItem().Provider)
+                ((RabbitMqProviderRecord)stored!.Document.Triggers!.OfType<ReactiveStartTriggerRecord>().ShouldHaveSingleItem().Provider)
                     .Queue.ShouldBe("${env.RMQ_CONTROL_QUEUE}");
             }
 

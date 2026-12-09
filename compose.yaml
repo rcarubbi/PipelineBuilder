@@ -45,6 +45,42 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+  kafka:
+    image: apache/kafka:4.0.0
+    hostname: kafka
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: CONTROLLER://:29093,INTERNAL://:19092,EXTERNAL://:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+  kafka-topics:
+    image: apache/kafka:4.0.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for topic in pipeline-in pipeline-out pipeline-start pipeline-stop; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1 || exit 1
+        done
   sample-api:
     image: node:24-alpine
     command: ["node", "/app/server.mjs"]
@@ -76,6 +112,8 @@ services:
       PipelinePostgres__AllowedHosts: demo-postgres
       PipelineApi__AllowedHosts: sample-api
       PipelineRabbitMq__AllowedHosts: rabbitmq
+      PipelineKafka__AllowedHosts: kafka
+      PipelineKafka__AllowUnrestrictedBrokerDiscovery: "true"
     ports:
       - "127.0.0.1:5050:8080"
     volumes:
@@ -92,6 +130,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      kafka-topics:
+        condition: service_completed_successfully
   cli:
     extends: backend
     entrypoint: ["dotnet", "cli/PipelineBuilder.Cli.dll"]

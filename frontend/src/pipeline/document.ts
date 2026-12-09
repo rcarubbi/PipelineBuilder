@@ -60,6 +60,16 @@ function normalizeDefinition(value: unknown): Definition {
       if (typeof provider.sslEnabled !== 'boolean') provider.sslEnabled = false;
       if (typeof provider.publishUpdateEvents !== 'boolean') provider.publishUpdateEvents = false;
     }
+    if (provider.providerType === 'kafka') {
+      for (const [field, fallback] of Object.entries({ bootstrapServers: '', topic: '', groupId: '', securityProtocol: 'Plaintext',
+        saslMechanism: 'Plain', username: '', password: '', initialOffset: 'Latest',
+        acknowledgmentMode: 'AfterDownstreamCommit', invalidMessageBehavior: 'Fail' }))
+        if (typeof provider[field] !== 'string') provider[field] = fallback;
+      if (typeof provider.idleTimeoutMilliseconds !== 'number') provider.idleTimeoutMilliseconds = 5000;
+      if (typeof provider.publishUpdateEvents !== 'boolean') provider.publishUpdateEvents = false;
+      if (provider.keyColumn === undefined || provider.keyColumn === '') provider.keyColumn = null;
+      if (provider.schema === undefined) provider.schema = [];
+    }
     if (!isProviderType(provider.providerType)) throw new Error('Definition contains an unsupported data provider.');
     return provider as unknown as DataProvider;
   };
@@ -121,7 +131,7 @@ function normalizeTriggers(value: unknown): PipelineTrigger[] | undefined {
         (trigger.result === 'Success' || trigger.result === 'Error'))
       return { id: trigger.id, type: 'pipeline', sourcePipelineId: trigger.sourcePipelineId, sourceEnvironment: trigger.sourceEnvironment,
         result: trigger.result, environments: trigger.environments as string[] };
-    if ((trigger.type === 'rabbitmqStart' || trigger.type === 'rabbitmqStop') && isRecord(trigger.provider))
+    if ((trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop') && isRecord(trigger.provider))
       return { id: trigger.id, type: trigger.type, provider: trigger.provider as unknown as DataProvider,
         environments: trigger.environments as string[] };
     throw new Error('Pipeline contains an invalid trigger.');

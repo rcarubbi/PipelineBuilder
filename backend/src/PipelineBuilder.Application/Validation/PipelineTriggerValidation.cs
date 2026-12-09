@@ -13,8 +13,8 @@ public static class PipelineTriggerValidation
             [typeof(ScheduleTriggerRecord)] = PipelineTriggerRules.ValidateSchedule,
             [typeof(FileTriggerRecord)] = PipelineTriggerRules.ValidateFile,
             [typeof(PipelineCompletionTriggerRecord)] = PipelineTriggerRules.ValidateCompletion,
-            [typeof(RabbitMqStartTriggerRecord)] = PipelineTriggerRules.ValidateMessageStart,
-            [typeof(RabbitMqStopTriggerRecord)] = PipelineTriggerRules.ValidateMessageStop
+            [typeof(ReactiveStartTriggerRecord)] = PipelineTriggerRules.ValidateMessageStart,
+            [typeof(ReactiveStopTriggerRecord)] = PipelineTriggerRules.ValidateMessageStop
         };
 
     private static readonly IReadOnlyDictionary<Type,

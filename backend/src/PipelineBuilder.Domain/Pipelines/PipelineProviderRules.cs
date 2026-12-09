@@ -89,6 +89,47 @@ internal static class PipelineProviderRules
             issues.Add(new(provider.Id, "Message provider passwords must use a server-side ${secret.NAME} reference."));
     }
 
+    public static void ValidateKafkaSource(KafkaDataProvider provider, List<PipelineIssue> issues)
+    {
+        ValidateKafkaConnection(provider, issues);
+        if (string.IsNullOrWhiteSpace(provider.GroupId)) issues.Add(new(provider.Id, "Kafka input needs a consumer group."));
+        if (provider.InitialOffset is not ("Earliest" or "Latest"))
+            issues.Add(new(provider.Id, "Kafka initial offset must be Earliest or Latest."));
+        if (provider.IdleTimeoutMilliseconds is < 1 or > 3600000)
+            issues.Add(new(provider.Id, "Kafka idle timeout must be between 1 and 3600000 milliseconds."));
+        if (provider.AcknowledgmentMode is not (ProviderSettings.MessageAcknowledgmentAfterDownstreamCommit or ProviderSettings.MessageAcknowledgmentOnReceipt))
+            issues.Add(new(provider.Id, "Choose After downstream commit or On receipt for Kafka acknowledgments."));
+        if (provider.InvalidMessageBehavior is not (ProviderSettings.MessageInvalidFail or ProviderSettings.MessageInvalidWarnAndSkip))
+            issues.Add(new(provider.Id, "Choose Fail or Warn and skip for invalid Kafka messages."));
+        if (provider.Schema.Length is < 1 or > 200 ||
+            provider.Schema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() != provider.Schema.Length)
+            issues.Add(new(provider.Id, "Kafka input needs 1 to 200 uniquely named schema columns."));
+    }
+
+    public static void ValidateKafkaDestination(KafkaDataProvider provider, Column[] columns, List<PipelineIssue> issues)
+    {
+        ValidateKafkaConnection(provider, issues);
+        if (!string.IsNullOrEmpty(provider.KeyColumn) && !columns.Any(column => column.Name == provider.KeyColumn))
+            issues.Add(new(provider.Id, "Kafka key column must be present in the output schema."));
+    }
+
+    private static void ValidateKafkaConnection(KafkaDataProvider provider, List<PipelineIssue> issues)
+    {
+        if (string.IsNullOrWhiteSpace(provider.BootstrapServers) || string.IsNullOrWhiteSpace(provider.Topic))
+            issues.Add(new(provider.Id, "Kafka needs bootstrap servers and a topic."));
+        if (provider.SecurityProtocol is not ("Plaintext" or "Ssl" or "SaslPlaintext" or "SaslSsl"))
+            issues.Add(new(provider.Id, "Choose a supported Kafka security protocol."));
+        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.IsSecretReference(provider.Password))
+            issues.Add(new(provider.Id, "Kafka passwords must use a server-side ${secret.NAME} reference."));
+        if (provider.SecurityProtocol is "SaslPlaintext" or "SaslSsl")
+        {
+            if (provider.SaslMechanism is not ("Plain" or "ScramSha256" or "ScramSha512"))
+                issues.Add(new(provider.Id, "Choose a supported Kafka SASL mechanism."));
+            if (string.IsNullOrWhiteSpace(provider.Username) || !PipelineProviderValidation.IsSecretReference(provider.Password))
+                issues.Add(new(provider.Id, "Kafka SASL needs a username and a server-side password secret."));
+        }
+    }
+
     public static void ValidateHttpDestination(HttpDataProvider provider, List<PipelineIssue> issues)
     {
         ValidateHttpCommon(provider, issues);

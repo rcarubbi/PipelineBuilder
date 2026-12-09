@@ -84,6 +84,18 @@ public static class DataProviderModules
                 Queue = r.Text(rabbit.Queue), Exchange = r.Text(rabbit.Exchange), RoutingKey = r.Text(rabbit.RoutingKey),
                 AcknowledgmentMode = r.Text(rabbit.AcknowledgmentMode), InvalidMessageBehavior = r.Text(rabbit.InvalidMessageBehavior),
                 Schema = r.Columns(rabbit.Schema)
+            }),
+        DataProviderModule.For<KafkaProviderRecord>(ProviderTypes.Kafka, false,
+            kafka => !string.IsNullOrWhiteSpace(kafka.BootstrapServers) && !string.IsNullOrWhiteSpace(kafka.Topic) &&
+                !string.IsNullOrWhiteSpace(kafka.GroupId) && DataProviderRecordRules.ValidColumns(kafka.Schema),
+            kafka => !string.IsNullOrWhiteSpace(kafka.BootstrapServers) && !string.IsNullOrWhiteSpace(kafka.Topic),
+            (kafka, r) => kafka with
+            {
+                BootstrapServers = r.Text(kafka.BootstrapServers), Topic = r.Text(kafka.Topic), GroupId = r.Text(kafka.GroupId),
+                SecurityProtocol = r.Text(kafka.SecurityProtocol), SaslMechanism = r.Text(kafka.SaslMechanism),
+                Username = r.Text(kafka.Username), Password = r.Text(kafka.Password), InitialOffset = r.Text(kafka.InitialOffset),
+                AcknowledgmentMode = r.Text(kafka.AcknowledgmentMode), InvalidMessageBehavior = r.Text(kafka.InvalidMessageBehavior),
+                KeyColumn = kafka.KeyColumn is null ? null : r.Text(kafka.KeyColumn), Schema = r.Columns(kafka.Schema)
             })
     ];
 
