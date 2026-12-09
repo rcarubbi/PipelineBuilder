@@ -378,7 +378,7 @@ const additionalTemplates: PipelineTemplate[] = [
       { type: 'read', id: 'mongodb-orders', criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'mongodb', id: 'mongodb-provider', connectionUri: '${secret.MONGODB_URI}',
         database: '${env.MONGODB_DATABASE}', collection: '${env.MONGODB_COLLECTION}',
-        query: '[{"$sort":{"order_id":1}}]', disableTls: true,
+        query: '[{"$project":{"_id":0,"order_id":1,"region":1,"order_total":1}},{"$sort":{"order_id":1}}]', disableTls: true,
         schema: [
           { name: 'order_id', type: 'int64', nullable: false },
           { name: 'region', type: 'string', nullable: false },

@@ -57,3 +57,15 @@ it.each([
   });
   expect(template.definition.steps.at(-1)).toMatchObject({ type: 'write', provider: { providerType: 'csv' } });
 });
+
+it('projects out MongoDB’s implicit _id in the demo template', () => {
+  const template = pipelineTemplates.find(item => item.id === 'mongodb-demo-orders')!;
+
+  expect(template.definition.steps[0]).toMatchObject({
+    type: 'read',
+    provider: {
+      providerType: 'mongodb',
+      query: '[{"$project":{"_id":0,"order_id":1,"region":1,"order_total":1}},{"$sort":{"order_id":1}}]',
+    },
+  });
+});
