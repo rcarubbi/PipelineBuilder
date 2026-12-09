@@ -46,7 +46,7 @@ public sealed partial class TextResolver
             : throw new PipelineDataException($"Missing environment variable '{name}'.");
     });
 
-    public string Path(string path, TextExpressionRecord? expression) => expression is null ? Text(path) : Expression(expression, 0);
+    public string Path(string path, TextExpressionRecord? expression) => Text(expression is null ? path : Expression(expression, 0));
 
     public bool Boolean(bool value, string? expression)
     {

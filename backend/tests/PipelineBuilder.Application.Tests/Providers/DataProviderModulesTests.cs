@@ -4,6 +4,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Providers;
+using PipelineBuilder.Application.Validation;
 using Shouldly;
 
 namespace PipelineBuilder.Application.Tests.Providers;
@@ -46,6 +47,30 @@ public sealed class DataProviderModulesTests
 
         DataProviderModules.Find(provider)!.IsValidSource(provider).ShouldBeTrue();
         DataProviderModules.Find(destination)!.IsValidDestination(destination).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void Validate_When_OracleReadUsesEnvironmentPort_Then_AcceptsTheRead()
+    {
+        var provider = new OracleProviderRecord("oracle-provider", "${env.ORACLE_HOST}", "${env.ORACLE_PORT}",
+            "${env.ORACLE_SERVICE}", "pipeline_demo", "${secret.ORACLE_PASSWORD}",
+            "SELECT ORDER_ID, REGION, ORDER_TOTAL FROM DEMO_ORDERS ORDER BY ORDER_ID",
+            [new("ORDER_ID", ColumnTypeRecord.Int64), new("REGION", ColumnTypeRecord.String),
+                new("ORDER_TOTAL", ColumnTypeRecord.Decimal, false, 12, 2)], DisableTls: true);
+        var definition = new DefinitionRecord(1, [
+            new ReadRecord("oracle-read", provider, new EndOfInputReadCriteriaRecord()),
+            new WriteRecord("csv-write", new CsvProviderRecord("csv-provider", "${env.OUTPUT_FILE}", [])),
+        ]);
+
+        new DefinitionValidator().Validate(definition).IsValid.ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public void ResolvePath_When_ExpressionContainsEnvironmentReference_Then_ResolvesTheReference()
+    {
+        var resolver = new TextResolver("development", new Dictionary<string, string> { ["OUTPUT_FILE"] = "sqlite_demo_orders.csv" });
+
+        resolver.Path("expression", new TextLiteralRecord("output-path", "${env.OUTPUT_FILE}")).ShouldBe("sqlite_demo_orders.csv");
     }
 
     [TestMethod]

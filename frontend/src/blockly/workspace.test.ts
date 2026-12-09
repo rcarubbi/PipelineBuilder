@@ -848,6 +848,19 @@ describe('pipeline workspace', () => {
     expect(() => compileWorkspace(workspace)).toThrow('Define or discover');
   });
 
+  it('round-trips the Oracle demo template without losing environment references', () => {
+    const template = pipelineTemplates.find(item => item.id === 'oracle-demo-orders')!;
+    workspace.clear();
+
+    Blockly.serialization.workspaces.load(definitionToWorkspace(template.definition), workspace);
+
+    const compiled = compileWorkspace(workspace);
+    expect(compiled.steps[0]).toEqual(template.definition.steps[0]);
+    expect(compiled.steps.at(-1)).toMatchObject({
+      type: 'write', provider: { providerType: 'csv', pathExpression: { kind: 'literal', value: '${env.OUTPUT_FILE}' } },
+    });
+  });
+
   it('keeps upstream columns available while a new map is still unconfigured', () => {
     const output = workspace.getBlockById('parquet')!;
     const previous = output.previousConnection!.targetConnection!;
