@@ -11,7 +11,7 @@ internal static class ProviderEndpointConnector
     {
         var addresses = IPAddress.TryParse(host, out var literal)
             ? [literal]
-            : await Dns.GetHostAddressesAsync(host, ct);
+            : await ResolveAddresses(host, ct, (name, family, token) => Dns.GetHostAddressesAsync(name, family, token));
         if (addresses.Length == 0 || !ApiInputHttpClientRegistration.IsAllowedHost(host, options) && addresses.Any(ApiInputHttpClientRegistration.IsPrivate))
             throw new HttpRequestException("Provider destination resolves to a private or local network address.");
 
@@ -32,5 +32,19 @@ internal static class ProviderEndpointConnector
             }
         }
         throw new HttpRequestException("Could not connect to provider destination.", lastError);
+    }
+
+    internal static async Task<IPAddress[]> ResolveAddresses(string host, CancellationToken ct,
+        Func<string, AddressFamily, CancellationToken, Task<IPAddress[]>> resolve)
+    {
+        List<IPAddress> addresses = [];
+        SocketException? lastError = null;
+        foreach (var family in new[] { AddressFamily.InterNetwork, AddressFamily.InterNetworkV6 })
+        {
+            try { addresses.AddRange(await resolve(host, family, ct)); }
+            catch (SocketException ex) { lastError = ex; }
+        }
+        if (addresses.Count == 0 && lastError is not null) throw lastError;
+        return addresses.Distinct().ToArray();
     }
 }

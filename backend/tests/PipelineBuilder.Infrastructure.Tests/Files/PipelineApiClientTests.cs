@@ -8,6 +8,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.Infrastructure.Files;
+using PipelineBuilder.Infrastructure.Providers;
 using Shouldly;
 
 namespace PipelineBuilder.Infrastructure.Tests.Files;
@@ -35,6 +36,24 @@ public sealed class PipelineApiClientTests
 
         ApiInputHttpClientRegistration.IsAllowedHost("127.0.0.1", options).ShouldBeTrue();
         ApiInputHttpClientRegistration.IsAllowedHost("api.example.test", options).ShouldBeTrue();
+    }
+
+    [TestMethod]
+    public async Task ResolveAddresses_WhenBothFamiliesAreAvailable_ThenTriesIPv4BeforeIPv6()
+    {
+        List<AddressFamily> families = [];
+        var ipv4 = IPAddress.Parse("192.0.2.10");
+        var ipv6 = IPAddress.Parse("2001:db8::10");
+
+        var addresses = await ProviderEndpointConnector.ResolveAddresses("api.example.test", CancellationToken.None,
+            (_, family, _) =>
+            {
+                families.Add(family);
+                return Task.FromResult(family == AddressFamily.InterNetwork ? new[] { ipv4 } : new[] { ipv6 });
+            });
+
+        families.ShouldBe([AddressFamily.InterNetwork, AddressFamily.InterNetworkV6]);
+        addresses.ShouldBe([ipv4, ipv6]);
     }
 
     [TestMethod]
