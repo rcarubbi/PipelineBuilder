@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.PluginSdk;
 
@@ -10,12 +11,12 @@ namespace PipelineBuilder.Infrastructure.Providers;
 internal static partial class ProviderPluginConfigurationResolver
 {
     public static ProviderPluginConfiguration Prepare(LoadedProviderKind kind, int version, string json,
-        IReadOnlyDictionary<string, string> secrets, string blockId)
+        IReadOnlyDictionary<string, string> secrets, string blockId, TextResolver textResolver)
     {
-        // shortcut: Kind migrations retain existing secret references; extend snapshot discovery if a migration must add or rename one.
         if (json.Length > 65536) throw new PipelineDataException("Plugin configuration exceeds 65536 characters.", blockId);
         try
         {
+            var originalReferences = SecretReferences(json, textResolver);
             ProviderPluginConfiguration migrated;
             try
             {
@@ -27,12 +28,53 @@ internal static partial class ProviderPluginConfigurationResolver
             if (migrated.Version != kind.Manifest.ConfigVersion)
                 throw new PipelineDataException($"Plugin kind '{kind.ModuleManifest.Id}/{kind.Manifest.Id}' did not migrate configuration to version {kind.Manifest.ConfigVersion}.", blockId);
             if (migrated.Json.Length > 65536) throw new PipelineDataException("Plugin configuration exceeds 65536 characters.", blockId);
+            if (!originalReferences.SetEquals(SecretReferences(migrated.Json, textResolver)))
+                throw new PipelineDataException(
+                    $"Provider plugin kind '{kind.ModuleManifest.Id}/{kind.Manifest.Id}' migration changed its secret references.", blockId);
             var node = JsonNode.Parse(migrated.Json) ?? throw new JsonException();
             var resolved = JsonSerializer.Serialize(ResolveNode(node, secrets, blockId));
             if (resolved.Length > 65536) throw new PipelineDataException("Resolved plugin configuration exceeds 65536 characters.", blockId);
             return new(migrated.Version, resolved);
         }
         catch (JsonException ex) { throw new PipelineDataException("Plugin configuration is invalid JSON.", blockId, ex); }
+    }
+
+    private static HashSet<string> SecretReferences(string json, TextResolver resolver)
+    {
+        using var document = JsonDocument.Parse(json);
+        HashSet<string> references = new(StringComparer.Ordinal);
+        Collect(document.RootElement);
+        return references;
+
+        void Collect(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in element.EnumerateObject())
+                {
+                    CollectText(property.Name);
+                    Collect(property.Value);
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray()) Collect(item);
+            }
+            else if (element.ValueKind == JsonValueKind.String)
+                CollectText(element.GetString() ?? "");
+        }
+
+        void CollectText(string text)
+        {
+            try { AddReferences(resolver.Text(text)); }
+            catch (PipelineDataException) { AddReferences(text); }
+        }
+
+        void AddReferences(string text)
+        {
+            foreach (Match match in SecretReference().Matches(text))
+                references.Add(match.Groups[1].Value);
+        }
     }
 
     private static JsonNode? ResolveNode(JsonNode? node, IReadOnlyDictionary<string, string> secrets, string blockId)

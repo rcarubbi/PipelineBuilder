@@ -6,6 +6,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Domain.Pipelines;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Infrastructure.Providers;
 using PipelineBuilder.PluginSdk;
@@ -55,7 +56,8 @@ public sealed class ProviderPluginHostTests
         const string json = "{\"clientSecret\":\"${secret.PASSWORD}\",\"showDeleted\":false,\"maxRecords\":100,\"options\":[1,{\"enabled\":true}]}";
 
         var resolved = ProviderPluginConfigurationResolver.Prepare(kind, 2, json,
-            new Dictionary<string, string> { ["PASSWORD"] = "resolved-secret" }, "provider");
+            new Dictionary<string, string> { ["PASSWORD"] = "resolved-secret" }, "provider",
+            new TextResolver("test", new Dictionary<string, string>()));
         using var document = JsonDocument.Parse(resolved.Json);
 
         document.RootElement.GetProperty("clientSecret").GetString().ShouldBe("resolved-secret");
@@ -63,6 +65,63 @@ public sealed class ProviderPluginHostTests
         document.RootElement.GetProperty("maxRecords").GetInt32().ShouldBe(100);
         document.RootElement.GetProperty("options")[0].GetInt32().ShouldBe(1);
         document.RootElement.GetProperty("options")[1].GetProperty("enabled").GetBoolean().ShouldBeTrue();
+    }
+
+    [TestMethod]
+    [DataRow("{\"credential\":\"${secret.PASSWORD}\",\"other\":\"${secret.PASSWORD}\"}", "{\"credential\":\"${secret.PASSWORD}\"}")]
+    public void PreparePluginConfiguration_WhenMigrationPreservesSecretReferenceSet_ThenResolvesConfiguration(string original, string migrated)
+    {
+        var (kind, _) = CreateKind(new MigratingBatchKind(migrated));
+
+        var result = ProviderPluginConfigurationResolver.Prepare(kind, 1, original,
+            new Dictionary<string, string> { ["PASSWORD"] = "resolved" }, "provider",
+            new TextResolver("test", new Dictionary<string, string>()));
+
+        result.Version.ShouldBe(2);
+        result.Json.ShouldContain("resolved");
+    }
+
+    [TestMethod]
+    [DataRow("{\"credential\":\"${secret.OLD}\"}", "{\"credential\":\"${secret.NEW}\"}")]
+    [DataRow("{\"credential\":\"${secret.PASSWORD}\"}", "{\"credential\":\"plain\"}")]
+    public void PreparePluginConfiguration_WhenMigrationChangesSecretReferenceSet_ThenRejectsWithoutSecretValues(string original, string migrated)
+    {
+        var (kind, _) = CreateKind(new MigratingBatchKind(migrated));
+
+        var error = Should.Throw<PipelineDataException>(() => ProviderPluginConfigurationResolver.Prepare(kind, 1, original,
+            new Dictionary<string, string> { ["OLD"] = "private-old", ["NEW"] = "private-new" }, "provider",
+            new TextResolver("test", new Dictionary<string, string>())));
+
+        error.Message.ShouldContain("example.module/batch");
+        error.Message.ShouldContain("changed its secret references");
+        error.Message.ShouldNotContain("private-old");
+        error.Message.ShouldNotContain("private-new");
+    }
+
+    [TestMethod]
+    public void PreparePluginConfiguration_WhenMigrationAddsEnvironmentExpandedReference_ThenRejectsIt()
+    {
+        var (kind, _) = CreateKind(new MigratingBatchKind("{\"credential\":\"${secret.NEW}\"}"));
+
+        var error = Should.Throw<PipelineDataException>(() => ProviderPluginConfigurationResolver.Prepare(kind, 1,
+            "{\"credential\":\"${env.CREDENTIAL}\"}", new Dictionary<string, string> { ["NEW"] = "secret" }, "provider",
+            new TextResolver("test", new Dictionary<string, string> { ["CREDENTIAL"] = "plain" })));
+
+        error.Message.ShouldContain("changed its secret references");
+    }
+
+    [TestMethod]
+    public void PreparePluginConfiguration_WhenSecretReferenceIsResolvedFromEnvironmentAfterMigration_ThenAllowsSameReferenceSet()
+    {
+        const string original = "{\"credential\":\"${env.CREDENTIAL}\"}";
+        const string migrated = "{\"credential\":\"${secret.PASSWORD}\"}";
+        var (kind, _) = CreateKind(new MigratingBatchKind(migrated));
+
+        var result = ProviderPluginConfigurationResolver.Prepare(kind, 1, original,
+            new Dictionary<string, string> { ["PASSWORD"] = "resolved" }, "provider",
+            new TextResolver("test", new Dictionary<string, string> { ["CREDENTIAL"] = "${secret.PASSWORD}" }));
+
+        result.Json.ShouldContain("resolved");
     }
 
     [TestMethod]
@@ -207,6 +266,17 @@ public sealed class ProviderPluginHostTests
         ProviderPluginDependency[]? dependencies = null, ProviderPluginKindManifest[]? kinds = null) =>
         new(id, version, "[1.0.0,2.0.0)", ProviderPluginGraph.ApiVersion, dependencies ?? [], kinds ?? FixtureProviderModule.ManifestKinds);
 
+    private static (LoadedProviderKind Kind, ProviderPluginKindManifest Manifest) CreateKind(IProviderPluginKind runtime)
+    {
+        var schema = new ProviderPluginColumn("key", ProviderPluginColumnType.Int64);
+        var kindManifest = new ProviderPluginKindManifest("batch", "Batch", 2,
+            [ProviderPluginCapabilities.RowSource], [schema]);
+        var moduleManifest = new ProviderPluginManifest("example.module", "1.0.0", "[1.0.0,2.0.0)", 1, [], [kindManifest]);
+        var module = new LoadedProviderModule(moduleManifest, new FixtureProviderModule(),
+            new Dictionary<string, LoadedProviderKind>(), new Dictionary<string, byte[]>());
+        return (new LoadedProviderKind(moduleManifest, module.Runtime, kindManifest, runtime), kindManifest);
+    }
+
     private static void WritePackage(string directory, string assemblyPath, Type entryType, ProviderPluginManifest manifest,
         Dictionary<string, string>? frontendFiles = null)
     {
@@ -269,7 +339,7 @@ public abstract class FixtureProviderKind(string id, int configVersion, Provider
     public string Id => id;
     public int ConfigVersion => configVersion;
     public IReadOnlyList<ProviderPluginColumn> Schema => schema;
-    public ProviderPluginConfiguration MigrateConfiguration(int version, string json) => new(configVersion, json);
+    public virtual ProviderPluginConfiguration MigrateConfiguration(int version, string json) => new(configVersion, json);
     public void ValidateConfiguration(string json) => JsonDocument.Parse(json).Dispose();
 
     public async IAsyncEnumerable<IReadOnlyDictionary<string, object?>> Read(ProviderPluginConfiguration configuration,
@@ -295,3 +365,8 @@ public sealed class FixtureStreamKind() : FixtureProviderKind("stream", 1, [new(
 }
 
 public sealed class FixtureBatchKind() : FixtureProviderKind("batch", 2, [new("key", ProviderPluginColumnType.Int64)]);
+
+public sealed class MigratingBatchKind(string migratedJson) : FixtureProviderKind("batch", 2, [new("key", ProviderPluginColumnType.Int64)])
+{
+    public override ProviderPluginConfiguration MigrateConfiguration(int version, string json) => new(2, migratedJson);
+}

@@ -46,51 +46,52 @@ public sealed partial class ProviderPluginTriggerWorker(IServiceScopeFactory sco
         Dictionary<string, StartSettings> desired = new(StringComparer.Ordinal);
         foreach (var pipeline in await queries.GetAllPipelines(ct))
         {
-        var declarations = (pipeline.Document.Definition.Variables ?? []).Where(variable =>
-                !string.IsNullOrWhiteSpace(variable.Name) && variable.Value is not null)
-            .GroupBy(variable => variable.Name, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.Ordinal);
-        foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>())
-        {
-            if (trigger.Provider is not PluginProviderRecord providerRecord) continue;
-            if (!plugins.TryGetModule(providerRecord.ModuleId, out _))
+            var declarations = (pipeline.Document.Definition.Variables ?? []).Where(variable =>
+                    !string.IsNullOrWhiteSpace(variable.Name) && variable.Value is not null)
+                .GroupBy(variable => variable.Name, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.Ordinal);
+            foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>())
             {
-                WarnUnavailable(providerRecord.ModuleId, providerRecord.KindId, trigger.Id);
-                continue;
-            }
-            if (!plugins.TryGetKind(providerRecord.ModuleId, providerRecord.KindId, out var kind) ||
-                !kind.Manifest.Capabilities.Contains(ProviderPluginCapabilities.StartTrigger) ||
-                kind.Runtime is not IProviderStartTriggerPlugin starter)
-            {
-                WarnUnavailable(providerRecord.ModuleId, providerRecord.KindId, trigger.Id);
-                continue;
-            }
-            foreach (var environment in trigger.Environments)
-            {
-                if (!pipeline.Document.Environments.TryGetValue(environment, out var variables)) continue;
-                try
+                if (trigger.Provider is not PluginProviderRecord providerRecord) continue;
+                if (!plugins.TryGetModule(providerRecord.ModuleId, out _))
                 {
-                    var resolved = (PluginProviderRecord)DataProviderModules.Resolve(providerRecord, new TextResolver(environment, variables, declarations));
-                    var references = PipelineSecretReferences.InProvider(resolved).ToArray();
-                    var values = await secretRepository.GetValues(pipeline.Id, environment,
-                        references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
-                    if (references.Any(reference => !values.ContainsKey(reference.Name)))
+                    WarnUnavailable(providerRecord.ModuleId, providerRecord.KindId, trigger.Id);
+                    continue;
+                }
+                if (!plugins.TryGetKind(providerRecord.ModuleId, providerRecord.KindId, out var kind) ||
+                    !kind.Manifest.Capabilities.Contains(ProviderPluginCapabilities.StartTrigger) ||
+                    kind.Runtime is not IProviderStartTriggerPlugin starter)
+                {
+                    WarnUnavailable(providerRecord.ModuleId, providerRecord.KindId, trigger.Id);
+                    continue;
+                }
+                foreach (var environment in trigger.Environments)
+                {
+                    if (!pipeline.Document.Environments.TryGetValue(environment, out var variables)) continue;
+                    try
                     {
-                        Log.MissingSecret(logger, trigger.Id, environment);
-                        continue;
+                        var resolver = new TextResolver(environment, variables, declarations);
+                        var resolved = (PluginProviderRecord)DataProviderModules.Resolve(providerRecord, resolver);
+                        var references = PipelineSecretReferences.InProvider(resolved).ToArray();
+                        var values = await secretRepository.GetValues(pipeline.Id, environment,
+                            references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
+                        if (references.Any(reference => !values.ContainsKey(reference.Name)))
+                        {
+                            Log.MissingSecret(logger, trigger.Id, environment);
+                            continue;
+                        }
+                        var configuration = ProviderPluginConfigurationResolver.Prepare(kind, resolved.ConfigVersion,
+                            resolved.Config.GetRawText(), values, trigger.Id, resolver);
+                        var key = $"{pipeline.Id:D}|{trigger.Id}|{environment}";
+                        var signature = JsonSerializer.Serialize(new { resolved.Config, values });
+                        desired[key] = new(pipeline.Id, trigger.Id, environment, resolved, kind, starter, configuration, values, signature);
                     }
-                    var configuration = ProviderPluginConfigurationResolver.Prepare(kind, resolved.ConfigVersion,
-                        resolved.Config.GetRawText(), values, trigger.Id);
-                    var key = $"{pipeline.Id:D}|{trigger.Id}|{environment}";
-                    var signature = JsonSerializer.Serialize(new { resolved.Config, values });
-                    desired[key] = new(pipeline.Id, trigger.Id, environment, resolved, kind, starter, configuration, values, signature);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    Log.InvalidTrigger(logger, trigger.Id, environment);
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Log.InvalidTrigger(logger, trigger.Id, environment);
+                    }
                 }
             }
-        }
         }
 
         foreach (var key in subscriptions.Keys.ToArray())

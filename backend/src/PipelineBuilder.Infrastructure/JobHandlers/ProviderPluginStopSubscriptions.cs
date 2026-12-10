@@ -30,7 +30,7 @@ public sealed partial class ProviderPluginStopSubscriptions(IServiceScopeFactory
                 var resolver = new TextResolver(run.Snapshot.Environment, run.Snapshot.Variables);
                 var resolved = (PluginProviderRecord)DataProviderModules.Resolve(provider, resolver);
                 var configuration = ProviderPluginConfigurationResolver.Prepare(kind, resolved.ConfigVersion,
-                    resolved.Config.GetRawText(), secrets, trigger.Id);
+                    resolved.Config.GetRawText(), secrets, trigger.Id, resolver);
                 var context = new ProviderPluginTriggerContext(run.PipelineId, kind.ModuleManifest.Id, kind.Manifest.Id,
                     trigger.Id, run.Snapshot.Environment,
                     resolved.Id, secrets, httpClientFactory, endpointPolicy, plugins.Dependencies(kind.ModuleManifest.Id));

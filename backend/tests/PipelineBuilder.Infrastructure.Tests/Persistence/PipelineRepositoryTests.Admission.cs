@@ -152,6 +152,45 @@ public sealed partial class PipelineRepositoryTests
     }
 
     [TestMethod]
+    public async Task QueuePluginStart_When_ConcurrentSameEventIsAdmitted_Then_QueuesExactlyOneRun()
+    {
+        var pipeline = await CreatePipeline("Plugin event replay");
+        var trigger = RunTriggers.PluginStarted("example.module", "source", "start", "test", "event-1");
+        var snapshot = new RunSnapshotRecord(pipeline.Document.Definition, "test", new(), "1.0.0", trigger);
+
+        async Task<ErrorOr<RunRecord>> Enqueue()
+        {
+            await using var db = new PipelineDbContext(new DbContextOptionsBuilder<PipelineDbContext>()
+                .UseNpgsql(_postgres.GetConnectionString()).Options);
+            return await new PipelineRepository(db).Enqueue(pipeline.Id, pipeline.Revision, snapshot, _ct);
+        }
+
+        var results = await Task.WhenAll(Enqueue(), Enqueue());
+
+        results.Count(result => !result.IsError).ShouldBe(1);
+        results.Single(result => result.IsError).FirstError.Code.ShouldBe("Run.DuplicateTrigger");
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).Length.ShouldBe(1);
+    }
+
+    [TestMethod]
+    public async Task QueuePluginStart_When_PipelineRevisionChangesBeforeEnqueue_Then_RejectsStaleSnapshot()
+    {
+        var pipeline = await CreatePipeline("Plugin revision race");
+        await using (var transaction = await new UnitOfWork(_db).Begin(_ct))
+        {
+            (await _sut.Save(pipeline.Id, pipeline.Revision, pipeline.Document with { Name = "Updated" }, _ct)).IsError.ShouldBeFalse();
+            await transaction.Commit(_ct);
+        }
+        var trigger = RunTriggers.PluginStarted("example.module", "source", "start", "test", "event-1");
+        var snapshot = new RunSnapshotRecord(pipeline.Document.Definition, "test", new(), "1.0.0", trigger);
+
+        var result = await _sut.Enqueue(pipeline.Id, pipeline.Revision, snapshot, _ct);
+
+        result.FirstError.Code.ShouldBe("Pipeline.Revision");
+        (await new DesignerQueries(_db).GetRuns(0, 25, pipeline.Id, _ct)).ShouldBeEmpty();
+    }
+
+    [TestMethod]
     public async Task Enqueue_When_AnotherEnvironmentIsAlreadyActive_Then_AllowsIndependentRun()
     {
         var pipeline = await CreatePipeline("Independent environments");
