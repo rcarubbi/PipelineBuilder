@@ -69,6 +69,8 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   const lifecycle = useDesignerLifecycle(workspaceReady && !loadFailed, leaveGuard);
   const { revision, dirty, restoreSaved, updateDraft } = lifecycle;
   const [deletingBlock, setDeletingBlock] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<{ title: string; description: string; confirmLabel: string } | null>(null);
+  const confirmationResolver = useRef<((confirmed: boolean) => void) | null>(null);
   const [runNotice, setRunNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -202,6 +204,18 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
     finally { setBusy(false); }
   }
 
+  function confirmInDialog(options: { title: string; description: string; confirmLabel: string }): Promise<boolean> {
+    setConfirmation(options);
+    return new Promise(resolve => { confirmationResolver.current = resolve; });
+  }
+
+  function settleConfirmation(confirmed: boolean) {
+    const resolve = confirmationResolver.current;
+    confirmationResolver.current = null;
+    setConfirmation(null);
+    resolve?.(confirmed);
+  }
+
   async function save() {
     const workspace = editor.current!.workspace();
     const tools = workspaceTools.current!;
@@ -211,8 +225,11 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
     if (hasChanges) {
       const removedEnvironments = savedEnvironmentNames.filter(savedEnvironment =>
         !Object.prototype.hasOwnProperty.call(submitted.environments, savedEnvironment));
-      if (removedEnvironments.length > 0 && !window.confirm(
-        `Removing these environments will delete their managed secrets: ${removedEnvironments.join(', ')}. Continue?`)) return null;
+      if (removedEnvironments.length > 0 && !await confirmInDialog({
+        title: 'Remove environments?',
+        description: `Removing these environments will delete their managed secrets: ${removedEnvironments.join(', ')}. Continue?`,
+        confirmLabel: 'Remove environments',
+      })) return null;
       const saveLocation = location.href;
       updateDraft(submitted);
       const saved = await api.save(id, revision, compilePipelineDocument(submitted, workspace, tools));
@@ -250,7 +267,11 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   async function exportSaved() {
     if (dirty) throw new Error('Save changes before exporting.');
     const saved = await api.load(id);
-    if (!window.confirm('This JSON export includes environment variable values and may contain secrets. Only share it with trusted people. Continue?')) return;
+    if (!await confirmInDialog({
+      title: 'Export pipeline JSON?',
+      description: 'This JSON export includes environment variable values and may contain secrets. Only share it with trusted people.',
+      confirmLabel: 'Export JSON',
+    })) return;
     const { downloadPipeline } = await import('./pipeline/exchange');
     setMessage(`Exported ${downloadPipeline(saved)}.`);
   }
@@ -431,6 +452,8 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
       {analysis && analysis.issues.length > 0 && <section aria-label="Validation issues"><h2>Validation issues</h2><ul>{analysis.issues.map((issue, index) => <li key={index}><Button variant="ghost" onClick={() => { const block = editor.current!.workspace().getBlockById(issue.blockId); block?.select(); setSelectedId(issue.blockId); }}>{issue.message}</Button></li>)}</ul></section>}
       <ConfirmDialog open={lifecycle.leaveRequested} title="Leave designer?" description="Your unsaved changes will be lost." confirmLabel="Leave without saving" onCancel={lifecycle.stay} onConfirm={lifecycle.discard} />
       <ConfirmDialog open={!!deletingBlock} title="Remove step?" description="This step will be removed from the pipeline." confirmLabel="Remove step" onCancel={() => setDeletingBlock(null)} onConfirm={() => { if (!deletingBlock) return; editor.current?.workspace().getBlockById(deletingBlock)?.dispose(true); setDeletingBlock(null); setSelectedId(null); refresh(); }} />
+      <ConfirmDialog open={confirmation !== null} title={confirmation?.title ?? ''} description={confirmation?.description ?? ''}
+        confirmLabel={confirmation?.confirmLabel ?? ''} onCancel={() => settleConfirmation(false)} onConfirm={() => settleConfirmation(true)} />
     </main>
   </>;
 }

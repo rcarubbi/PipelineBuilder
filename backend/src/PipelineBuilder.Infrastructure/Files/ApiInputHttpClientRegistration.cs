@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Http.Resilience;
+using PipelineBuilder.Infrastructure.Providers;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
@@ -50,37 +51,15 @@ internal static class ApiInputHttpClientRegistration
         return services;
     }
 
-    private static async ValueTask<Stream> ConnectSafely(SocketsHttpConnectionContext context, PipelineApiOptions options, CancellationToken ct)
+    internal static ValueTask<Stream> ConnectSafely(SocketsHttpConnectionContext context, PipelineApiOptions options, CancellationToken ct) =>
+        ProviderEndpointConnector.Connect(context.DnsEndPoint.Host, context.DnsEndPoint.Port, options, ct);
+
+    internal static bool IsAllowedHost(string host, PipelineApiOptions options)
     {
-        var host = context.DnsEndPoint.Host;
-        var addresses = IPAddress.TryParse(host, out var literal)
-            ? [literal]
-            : await Dns.GetHostAddressesAsync(host, ct);
-        if (addresses.Length == 0 || !IsAllowedHost(host, options) && addresses.Any(IsPrivate))
-            throw new HttpRequestException("API destination resolves to a private or local network address.");
-
-        Exception? lastError = null;
-        foreach (var address in addresses)
-        {
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-            try
-            {
-                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), ct);
-                return new NetworkStream(socket, ownsSocket: true);
-            }
-            catch (Exception ex) when (ex is SocketException or OperationCanceledException)
-            {
-                socket.Dispose();
-                lastError = ex;
-                if (ex is OperationCanceledException) throw;
-            }
-        }
-        throw new HttpRequestException("Could not connect to API destination.", lastError);
+        var allowedHosts = options.AllowedHosts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // A sole wildcard is an explicit opt-in to destinations that resolve to private or reserved addresses.
+        return allowedHosts.Length == 1 && allowedHosts[0] == "*" || allowedHosts.Contains(host, StringComparer.OrdinalIgnoreCase);
     }
-
-    internal static bool IsAllowedHost(string host, PipelineApiOptions options) =>
-        options.AllowedHosts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Contains(host, StringComparer.OrdinalIgnoreCase);
 
     internal static bool IsPrivate(IPAddress ip) => ip.IsIPv4MappedToIPv6 && IsPrivate(ip.MapToIPv4()) ||
         IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal ||

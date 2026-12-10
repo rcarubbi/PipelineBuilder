@@ -5,6 +5,7 @@ using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Application.Validation;
+using PipelineBuilder.PluginSdk;
 using Shouldly;
 
 namespace PipelineBuilder.Application.Tests.Providers;
@@ -36,6 +37,42 @@ public sealed class DataProviderModulesTests
             json.ShouldNotContain(Unresolved, customMessage: module.Kind);
             json.ShouldContain("value", customMessage: module.Kind);
         }
+    }
+
+    [TestMethod]
+    public void Serialize_When_PluginConfigIsOpaque_Then_RoundTripsPluginIdentityVersionConfigAndSchema()
+    {
+        var provider = new PluginProviderRecord("source", "example.module", "source", 4,
+            JsonDocument.Parse("{\"arbitrary\":[1,{\"secret\":\"${secret.PASSWORD}\"}]}").RootElement.Clone(),
+            [new("id", ColumnTypeRecord.String)]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+        var restored = JsonSerializer.Deserialize<DataProviderRecord>(JsonSerializer.Serialize<DataProviderRecord>(provider, options), options);
+
+        var restoredPlugin = restored.ShouldBeOfType<PluginProviderRecord>();
+        restoredPlugin.Id.ShouldBe(provider.Id);
+        restoredPlugin.ModuleId.ShouldBe(provider.ModuleId);
+        restoredPlugin.KindId.ShouldBe(provider.KindId);
+        restoredPlugin.ConfigVersion.ShouldBe(provider.ConfigVersion);
+        restoredPlugin.Config.GetRawText().ShouldBe(provider.Config.GetRawText());
+        restoredPlugin.Schema.ShouldBe(provider.Schema);
+    }
+
+    [TestMethod]
+    public void Resolve_When_PluginConfigHasNonStringValues_Then_ResolvesTextAndPreservesTypedValues()
+    {
+        var config = JsonDocument.Parse("{\"endpoint\":\"${env.X}\",\"showDeleted\":false,\"maxRecords\":100,\"options\":[1,{\"label\":\"${env.X}\",\"enabled\":true}]}").RootElement.Clone();
+        var provider = new PluginProviderRecord("source", "example.module", "source", 1, config,
+            [new("id", ColumnTypeRecord.String)]);
+
+        var resolved = (PluginProviderRecord)DataProviderModules.Resolve(provider, _resolver);
+
+        resolved.Config.GetProperty("endpoint").GetString().ShouldBe("value");
+        resolved.Config.GetProperty("showDeleted").GetBoolean().ShouldBeFalse();
+        resolved.Config.GetProperty("maxRecords").GetInt32().ShouldBe(100);
+        resolved.Config.GetProperty("options")[0].GetInt32().ShouldBe(1);
+        resolved.Config.GetProperty("options")[1].GetProperty("label").GetString().ShouldBe("value");
+        resolved.Config.GetProperty("options")[1].GetProperty("enabled").GetBoolean().ShouldBeTrue();
     }
 
     [TestMethod]
@@ -96,6 +133,10 @@ public sealed class DataProviderModulesTests
 
     private static DataProviderRecord CreateRecord(Type type)
     {
+        if (type == typeof(PluginProviderRecord))
+            return new PluginProviderRecord("id", "example.module", "source", 1,
+                JsonDocument.Parse("{\"endpoint\":\"${env.X}\"}").RootElement.Clone(),
+                [new("id", ColumnTypeRecord.String)]);
         var constructor = type.GetConstructors().Single();
         var arguments = constructor.GetParameters().Select(parameter => parameter.Name == "Id" ? "id" : ArgumentFor(parameter)).ToArray();
         return (DataProviderRecord)constructor.Invoke(arguments);
@@ -106,6 +147,7 @@ public sealed class DataProviderModulesTests
         var type when type == typeof(string) => Unresolved,
         var type when type == typeof(string[]) => new[] { Unresolved },
         var type when type == typeof(ColumnRecord[]) => new[] { new ColumnRecord(Unresolved, ColumnTypeRecord.String) },
+        var type when type == typeof(JsonElement) => JsonDocument.Parse("{}").RootElement.Clone(),
         var type when type == typeof(Dictionary<string, string>) => new Dictionary<string, string> { [Unresolved] = Unresolved },
         _ => parameter.HasDefaultValue ? parameter.DefaultValue : null
     };

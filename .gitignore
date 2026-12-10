@@ -4,6 +4,7 @@
 **/dist/
 **/coverage/
 **/TestResults/
+/artifacts/plugins/
 .vs/
 .env
 data/output/*

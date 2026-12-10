@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/PipelineBuilder.Domain/PipelineBuilder.Domain.csproj" />
     <Project Path="src/PipelineBuilder.Application/PipelineBuilder.Application.csproj" />
+    <Project Path="src/PipelineBuilder.PluginSdk/PipelineBuilder.PluginSdk.csproj" />
     <Project Path="src/PipelineBuilder.Infrastructure/PipelineBuilder.Infrastructure.csproj" />
     <Project Path="src/PipelineBuilder.Presentation/PipelineBuilder.Presentation.csproj" />
     <Project Path="src/PipelineBuilder.Cli/PipelineBuilder.Cli.csproj" />

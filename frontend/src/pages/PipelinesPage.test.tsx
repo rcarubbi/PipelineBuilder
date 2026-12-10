@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import '../pipeline/pluginKindFixture';
 import { api } from '../pipeline/api';
 import type { PipelineTemplate } from '../pipeline/templates';
 import { PipelinesPage } from './PipelinesPage';
@@ -90,6 +91,21 @@ it('lets a user choose a blank canvas or open an example as an unsaved template 
   }));
 });
 
+it('shows plugin-contributed templates in their category', async () => {
+  const openDesigner = vi.fn<(pipelineId?: string, template?: PipelineTemplate | null) => void>();
+  const user = userEvent.setup();
+  render(<PipelinesPage onOpenDesigner={openDesigner} />);
+  await screen.findByText('Customers');
+  await user.click(screen.getByRole('link', { name: 'Create new pipeline' }));
+
+  const category = await screen.findByRole('button', { name: 'Fixture, 1 template' });
+  expect(category.querySelector('.template-category-icon img')).toHaveAttribute('src', '/fixture-logo.png');
+  await user.click(category);
+  expect(screen.getByRole('heading', { name: 'Fixture templates' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: /Fixture plugin pipeline/ }));
+  expect(openDesigner).toHaveBeenCalledWith(undefined, expect.objectContaining({ id: 'fixture-plugin-template' }));
+});
+
 it('searches only the selected category and returns to the category grid', async () => {
   const user = userEvent.setup();
   render(<PipelinesPage />);
@@ -121,7 +137,7 @@ it('shows development environment values and included demo secrets on template c
   await user.click(screen.getByRole('button', { name: 'Databases, 10 templates' }));
 
   const salesTemplate = screen.getByRole('button', { name: /PostgreSQL sales by region/ });
-  expect(within(salesTemplate).getByText(/Environment values \(development\):/)).toHaveTextContent('POSTGRES_HOST, OUTPUT_FILE');
+  expect(within(salesTemplate).getByText(/Environment values:/)).toHaveTextContent('POSTGRES_HOST, OUTPUT_FILE');
   expect(within(salesTemplate).getByText(/Demo secret included:/)).toHaveTextContent('DEMO_POSTGRES_PASSWORD');
   expect(within(salesTemplate).getByText('Stored as managed secrets on save; Compose demo only.')).toBeInTheDocument();
   expect(within(salesTemplate).queryByText('local-demo-reader-password')).not.toBeInTheDocument();

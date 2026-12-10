@@ -3,6 +3,8 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.UseCases.Runs;
 using PipelineBuilder.Application.Validation;
+using PipelineBuilder.Application.Providers;
+using PipelineBuilder.PluginSdk;
 using PipelineBuilder.Domain.Pipelines;
 using Shouldly;
 
@@ -193,8 +195,32 @@ public sealed class DefinitionValidatorTests
 
         result.IsError.ShouldBeFalse();
         result.Value.IsContinuous.ShouldBe(true);
-        result.Value.StopTriggers!.Select(trigger => trigger.Id).ShouldBe(["production-stop"]);
+        var stopTriggers = result.Value.StopTriggers.ShouldNotBeNull();
+        stopTriggers.Select(trigger => trigger.Id).ShouldBe(["production-stop"]);
+        ((RabbitMqProviderRecord)stopTriggers[0].Provider).Host.ShouldBe("production-broker");
         result.Value.Variables["RMQ_HOST"].ShouldBe("production-broker");
+    }
+
+    [TestMethod]
+    public void Create_WhenPluginStopConfigUsesEnvironmentSecretReference_ThenResolvesOnlyTheReferenceIntoTheRunSnapshot()
+    {
+        using var workspace = JsonDocument.Parse("{}");
+        var plugin = new PluginProviderRecord("plugin-stop", "example.module", "control", 1,
+            JsonDocument.Parse("{\"credential\":\"${env.PLUGIN_CREDENTIAL}\"}").RootElement.Clone(),
+            [new("id", ColumnTypeRecord.String)]);
+        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("Plugin", new(1, [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", [new("id", ColumnTypeRecord.String)])),
+            new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
+        ]), workspace.RootElement, new() { ["test"] = new() { ["PLUGIN_CREDENTIAL"] = "${secret.PASSWORD}" } },
+            [new ReactiveStopTriggerRecord("stop", plugin, ["test"])]));
+
+        var result = RunSnapshotFactory.Create(pipeline, "test", RunTriggers.Manual);
+
+        result.IsError.ShouldBeFalse();
+        var stopProvider = (PluginProviderRecord)result.Value.StopTriggers!.Single().Provider;
+        stopProvider.Config.GetRawText().ShouldContain("${secret.PASSWORD}");
+        PipelineSecretReferences.InExecution(result.Value.Definition, result.Value.StopTriggers)
+            .ShouldContain(new PipelineSecretReference("PASSWORD", "plugin-stop"));
     }
 
     [TestMethod]

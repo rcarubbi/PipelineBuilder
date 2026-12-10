@@ -25,6 +25,11 @@ public sealed class RunAdmission(IPipelineRepository repository)
         Queue(pipeline, environment, RunTriggers.KafkaStarted(trigger.Id, topic, partition, offset),
             $"Kafka message {topic}:{partition}:{offset}", ct);
 
+    public Task<ErrorOr<RunRecord>> QueuePluginStart(SavedPipelineRecord pipeline, string environment,
+        string moduleId, string kindId, string triggerId, string eventIdentity, CancellationToken ct) =>
+        Queue(pipeline, environment, RunTriggers.PluginStarted(moduleId, kindId, triggerId, environment, eventIdentity),
+            $"Plugin {moduleId}/{kindId} event", ct);
+
     /// <summary>Returns no outcome when the downstream snapshot cannot be created.</summary>
     public async Task<ErrorOr<RunRecord>?> QueueCompletion(SavedPipelineRecord pipeline, string environment,
         PipelineCompletionTriggerRecord trigger, Guid sourceRunId, CancellationToken ct)

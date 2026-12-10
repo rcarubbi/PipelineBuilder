@@ -29,6 +29,15 @@ public sealed class PipelineApiClientTests
     }
 
     [TestMethod]
+    public void IsAllowedHost_WhenWildcardConfigured_ThenAllowsPrivateAndExternalHosts()
+    {
+        var options = new PipelineApiOptions { AllowedHosts = "*" };
+
+        ApiInputHttpClientRegistration.IsAllowedHost("127.0.0.1", options).ShouldBeTrue();
+        ApiInputHttpClientRegistration.IsAllowedHost("api.example.test", options).ShouldBeTrue();
+    }
+
+    [TestMethod]
     public async Task Discover_WhenTransientFailureThenAnonymousCall_ThenRetriesAllowlistedHttp()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

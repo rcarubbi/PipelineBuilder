@@ -336,7 +336,7 @@ internal static class StoredJson
 
     private static bool IsSupportedProvider(JsonElement provider) => provider.ValueKind == JsonValueKind.Object &&
         provider.TryGetProperty("providerType", out var type) && type.ValueKind == JsonValueKind.String &&
-        DataProviderModules.All.Any(module => module.Kind == type.GetString());
+        (type.GetString() == ProviderTypes.Plugin || DataProviderModules.All.Any(module => module.Kind == type.GetString()));
 
     private static bool IsSupportedTrigger(JsonElement trigger)
     {

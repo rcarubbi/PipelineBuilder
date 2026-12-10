@@ -3,6 +3,9 @@ using Polly;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
+using PipelineBuilder.Infrastructure.Providers;
+using PipelineBuilder.Application.Providers;
+using PipelineBuilder.PluginSdk;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
@@ -12,8 +15,10 @@ public sealed partial class PipelineFiles : IPipelineFiles
     private readonly SchemaDiscovery discovery;
 
     public PipelineFiles(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
-        IManagedFileCatalog? catalog = null, ILogger<PipelineFiles>? logger = null)
-        : this(paths, postgresResilience, apiClient, new RowEndpoints(paths, postgresResilience, apiClient, catalog, logger))
+        IManagedFileCatalog? catalog = null, ILogger<PipelineFiles>? logger = null, ProviderPluginRegistry? plugins = null,
+        IProviderPluginHttpClientFactory? pluginHttpClientFactory = null, IProviderPluginEndpointPolicy? pluginEndpointPolicy = null)
+        : this(paths, postgresResilience, apiClient, new RowEndpoints(paths, postgresResilience, apiClient, catalog, logger,
+            plugins, pluginHttpClientFactory, pluginEndpointPolicy))
     {
     }
 

@@ -13,11 +13,14 @@ import { Card } from '../components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { formatDateTime } from '../lib/date';
 import type { PipelineList, PipelineSummary, PipelineTrigger, Schedule } from '../pipeline/types';
+import { providerKinds } from '../pipeline/providers';
 import { pipelineTemplates, type PipelineTemplate } from '../pipeline/templates';
 
 const pipelinePageSize = 25;
-const templateCategories = ['Files', 'Databases', 'APIs', 'Messaging'] as const;
+const builtinTemplateCategories = ['Files', 'Databases', 'APIs', 'Messaging'] as const;
 const categoryIcons = { Files: 'table', Databases: 'database', APIs: 'globe', Messaging: 'blocks' } as const;
+const categoryIcon = (category: string) => category in categoryIcons
+  ? categoryIcons[category as keyof typeof categoryIcons] : 'blocks';
 
 function templateRequirements(template: PipelineTemplate) {
   const environmentNames = [...new Set(Object.values(template.environments ?? {}).flatMap(Object.keys))];
@@ -50,13 +53,21 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
   const importInput = useRef<HTMLInputElement>(null);
   const firstTemplateCategory = useRef<HTMLButtonElement>(null);
   const templateSearchInput = useRef<HTMLInputElement>(null);
+  const availableTemplates = [...pipelineTemplates, ...providerKinds().flatMap(kind => kind.templates ?? [])];
+  const templateCategories = [...new Set([...builtinTemplateCategories, ...availableTemplates.map(template => template.category)])];
+  const categoryIconUrl = (category: string) => availableTemplates.find(template =>
+    template.category === category && template.categoryIcon)?.categoryIcon;
+  const categoryIconContent = (category: string) => {
+    const url = categoryIconUrl(category);
+    return url ? <img src={url} alt="" /> : <Icon name={categoryIcon(category)} />;
+  };
   useEffect(() => {
     if (!newPipelineOpen) return;
     if (selectedTemplateCategory) templateSearchInput.current?.focus();
     else firstTemplateCategory.current?.focus();
   }, [newPipelineOpen, selectedTemplateCategory]);
   const categoryTemplates = selectedTemplateCategory
-    ? pipelineTemplates.filter(template => {
+    ? availableTemplates.filter(template => {
       if (template.category !== selectedTemplateCategory) return false;
       const requirements = templateRequirements(template);
       return [template.name, template.description, template.source, ...requirements.environmentNames,
@@ -291,12 +302,14 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
                 const requirements = templateRequirements(template);
                 return (
                   <button type="button" className="template-choice" key={template.id} onClick={() => createFrom(template)}>
-                    <span className="template-choice-icon" aria-hidden="true"><Icon name={categoryIcons[template.category]} /></span>
+                    <span className={`template-choice-icon${categoryIconUrl(template.category) ? ' has-logo' : ''}`} aria-hidden="true">
+                      {categoryIconContent(template.category)}
+                    </span>
                     <span className="template-choice-content">
                       <strong>{template.name}</strong><small>{template.description}</small><em>{template.source}</em>
                       {(requirements.environmentNames.length > 0 || requirements.demoSecretNames.length > 0 || requirements.requiredSecretNames.length > 0) && <span className="template-requirements">
                         {requirements.environmentNames.length > 0 && <span className="template-requirement">
-                          Environment values (development): <code>{requirements.environmentNames.join(', ')}</code>
+                           Environment values: <code>{requirements.environmentNames.join(', ')}</code>
                         </span>}
                         {requirements.demoSecretNames.length > 0 && <span className="template-requirement template-requirement-secret">
                           Demo secret included: <code>{requirements.demoSecretNames.join(', ')}</code>
@@ -316,12 +329,14 @@ export function PipelinesPage({ onOpenDesigner }: { onOpenDesigner?: (pipelineId
           </> : <>
             <div className="template-category-grid" role="group" aria-label="Template categories">
               {templateCategories.map(category => {
-                const count = pipelineTemplates.filter(template => template.category === category).length;
+                const count = availableTemplates.filter(template => template.category === category).length;
                 return <button type="button" className="template-category-choice" key={category}
                   ref={category === 'Files' ? firstTemplateCategory : undefined}
                   aria-label={`${category}, ${count} ${count === 1 ? 'template' : 'templates'}`}
                   onClick={() => { setSelectedTemplateCategory(category); setTemplateSearch(''); }}>
-                  <span className="template-category-icon" aria-hidden="true"><Icon name={categoryIcons[category]} /></span>
+                  <span className={`template-category-icon${categoryIconUrl(category) ? ' has-logo' : ''}`} aria-hidden="true">
+                    {categoryIconContent(category)}
+                  </span>
                   <strong>{category}</strong>
                   <small>{count} templates</small>
                 </button>;

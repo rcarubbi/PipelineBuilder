@@ -2,6 +2,7 @@ using ErrorOr;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Providers;
+using PipelineBuilder.PluginSdk;
 
 namespace PipelineBuilder.Application.Validation;
 
@@ -12,7 +13,9 @@ internal static class PipelineTriggerRules
         {
             [typeof(RabbitMqProviderRecord)] = (provider, start) => ValidateRabbit((RabbitMqProviderRecord)provider, start),
             [typeof(KafkaProviderRecord)] = (provider, _) => ValidKafkaSettings((KafkaProviderRecord)provider)
-                ? null : "Configure Kafka bootstrap servers, topic, security and initial offset."
+                ? null : "Configure Kafka bootstrap servers, topic, security and initial offset.",
+            [typeof(PluginProviderRecord)] = (provider, _) => ValidPluginTrigger((PluginProviderRecord)provider)
+                ? null : "Configure a valid plugin trigger provider."
         };
 
     public static Error? ValidateSchedule(PipelineTriggerRecord trigger, DocumentRecord document, HashSet<string> _) =>
@@ -153,5 +156,9 @@ internal static class PipelineTriggerRules
         (provider.SecurityProtocol is not ("SaslPlaintext" or "SaslSsl") ||
             (((allowVariables && DataProviderRecordRules.HasVariable(provider.SaslMechanism)) || provider.SaslMechanism is "Plain" or "ScramSha256" or "ScramSha512") &&
              !string.IsNullOrWhiteSpace(provider.Username) &&
-             (DataProviderRecordRules.IsSecretReference(provider.Password) || (allowVariables && DataProviderRecordRules.HasVariable(provider.Password)))));
+              (DataProviderRecordRules.IsSecretReference(provider.Password) || (allowVariables && DataProviderRecordRules.HasVariable(provider.Password)))));
+
+    private static bool ValidPluginTrigger(PluginProviderRecord provider) => !string.IsNullOrWhiteSpace(provider.ModuleId) &&
+        !string.IsNullOrWhiteSpace(provider.KindId) &&
+        provider.ConfigVersion > 0 && provider.Config.ValueKind != System.Text.Json.JsonValueKind.Undefined;
 }

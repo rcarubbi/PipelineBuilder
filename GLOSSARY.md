@@ -13,6 +13,15 @@ A persisted version of a pipeline. It is the baseline for deciding whether an ex
 **Data provider**:
 A file, HTTP endpoint, PostgreSQL connection, or message broker configured for a pipeline action. A data provider can be a source for Read, a reference for Join or Lookup, or a destination for Write, depending on its type.
 
+**Provider module**:
+A versioned extension that contributes one or more **Provider kinds**, or shared runtime support without user-facing kinds.
+
+**Provider kind**:
+A data-provider kind contributed by a **Provider module** and available as a block in the designer. A kind supplies a row source and may also provide Start or Stop triggers.
+
+**Plugin configuration**:
+Settings owned by a **Provider module** for one **Provider kind** block instance, stored opaquely with that kind's configuration version.
+
 **Finite source**:
 A source with a natural end of input, such as a file reaching EOF or a database query exhausting its results.
 

@@ -128,22 +128,39 @@ it('opens the environment-scoped secrets section and releases the block properti
 
 it('confirms that removing an environment deletes its managed secrets before saving', async () => {
   const user = userEvent.setup();
-  const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
   vi.mocked(api.load).mockResolvedValueOnce({ ...saved, document: {
     ...saved.document, environments: { ...saved.document.environments, production: { OUTPUT_FILE: 'production.parquet' } },
   } });
   render(<App pipelineId="pipeline-1" />);
   await screen.findByText('Revision 4 · saved');
 
-  await user.click(screen.getByRole('button', { name: 'Remove test environment' }));
+  await user.click(await screen.findByRole('button', { name: 'Remove test environment' }));
   expect(screen.getByLabelText('Test block editor')).toHaveAttribute('data-environments', JSON.stringify({
     'production.OUTPUT_FILE': 'production.parquet',
   }));
   expect(screen.getByText('Revision 4 · unsaved changes')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: 'Save' }));
 
-  expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('delete their managed secrets: test'));
+  const confirmation = await screen.findByRole('dialog', { name: 'Remove environments?' });
+  expect(confirmation).toHaveTextContent('Removing these environments will delete their managed secrets: test. Continue?');
+  await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }));
   expect(api.save).not.toHaveBeenCalled();
+});
+
+it('saves removed environments after confirmation', async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.load).mockResolvedValueOnce({ ...saved, document: {
+    ...saved.document, environments: { ...saved.document.environments, production: { OUTPUT_FILE: 'production.parquet' } },
+  } });
+  render(<App pipelineId="pipeline-1" />);
+  await screen.findByText('Revision 4 · saved');
+
+  await user.click(await screen.findByRole('button', { name: 'Remove test environment' }));
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+  await user.click(screen.getByRole('button', { name: 'Remove environments' }));
+
+  await waitFor(() => expect(api.save).toHaveBeenCalled());
+  expect(vi.mocked(api.save).mock.calls[0][2].environments).toEqual({ production: { OUTPUT_FILE: 'production.parquet' } });
 });
 
 it('resizes the properties panel by dragging its divider', async () => {
@@ -398,12 +415,14 @@ it('automatically opens the saved workspace and uses its revision when saving', 
 
 it('exports the latest saved revision from the designer', async () => {
   const createObjectURL = vi.fn().mockReturnValue('blob:export');
+  const user = userEvent.setup();
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
   render(<App pipelineId="pipeline-1" />);
   await screen.findByLabelText('Pipeline name');
 
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Export pipeline as JSON' }));
+  await user.click(screen.getByRole('button', { name: 'Export pipeline as JSON' }));
+  await screen.findByRole('dialog', { name: 'Export pipeline JSON?' });
+  await user.click(screen.getByRole('button', { name: 'Export JSON' }));
 
   expect(await screen.findByText('Exported Saved export.json.')).toBeInTheDocument();
   expect(api.load).toHaveBeenCalledTimes(2);
@@ -413,14 +432,16 @@ it('exports the latest saved revision from the designer', async () => {
 
 it('does not export environment values when sensitive export is declined', async () => {
   const createObjectURL = vi.fn();
+  const user = userEvent.setup();
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
-  vi.spyOn(window, 'confirm').mockReturnValue(false);
   render(<App pipelineId="pipeline-1" />);
   await screen.findByLabelText('Pipeline name');
 
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Export pipeline as JSON' }));
+  await user.click(screen.getByRole('button', { name: 'Export pipeline as JSON' }));
+  const confirmation = await screen.findByRole('dialog', { name: 'Export pipeline JSON?' });
+  expect(confirmation).toHaveTextContent('includes environment variable values and may contain secrets');
+  await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }));
 
-  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('includes environment variable values'));
   expect(createObjectURL).not.toHaveBeenCalled();
   expect(screen.queryByText('Exported Saved export.json.')).not.toBeInTheDocument();
 });

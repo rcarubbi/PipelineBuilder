@@ -1,6 +1,8 @@
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace PipelineBuilder.Application.Providers;
 
@@ -18,6 +20,7 @@ public static class PipelineSecretReferences
             MongoProviderRecord mongo => [mongo.ConnectionUri],
             RabbitMqProviderRecord rabbit => [rabbit.Password],
             KafkaProviderRecord kafka => [kafka.Password],
+            PluginProviderRecord plugin => PluginSecrets(plugin.Config),
             ApiProviderRecord api => ActiveApiValues(api.Authentication, api.Username, api.Password, api.Token, api.ApiKey, api.OAuthTokenUrl,
                 api.ClientId, api.ClientSecret, api.Scope, api.Headers),
             _ => []
@@ -45,6 +48,47 @@ public static class PipelineSecretReferences
     private static IEnumerable<PipelineSecretReference> FromValues(string blockId, IEnumerable<string?> values) =>
         values.Select(value => TryParse(value, out var name) ? new PipelineSecretReference(name, blockId) : null)
             .OfType<PipelineSecretReference>();
+
+    private static IEnumerable<string?> PluginSecrets(JsonElement config, TextResolver? resolver = null)
+    {
+        if (config.ValueKind == JsonValueKind.Undefined) return [];
+        using var document = JsonDocument.Parse(config.GetRawText());
+        List<string?> values = [];
+        Collect(document.RootElement);
+        return values;
+
+        void Collect(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in element.EnumerateObject())
+                {
+                    CollectText(property.Name);
+                    Collect(property.Value);
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray()) Collect(item);
+            }
+            else if (element.ValueKind == JsonValueKind.String)
+            {
+                CollectText(element.GetString() ?? "");
+            }
+        }
+
+        void CollectText(string text)
+        {
+            if (resolver is not null)
+            {
+                var original = text;
+                try { text = resolver.Text(text); }
+                catch (PipelineDataException) { text = original; }
+            }
+            values.AddRange(Regex.Matches(text, @"\$\{secret\.[A-Za-z0-9_]{1,128}\}",
+                RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).Select(match => match.Value));
+        }
+    }
 
     public static IEnumerable<PipelineSecretReference> InDocument(DocumentRecord document, string? environment = null)
     {
@@ -95,6 +139,7 @@ public static class PipelineSecretReferences
             MongoProviderRecord mongo => [Resolve(mongo.ConnectionUri, resolver)],
             RabbitMqProviderRecord rabbit => [Resolve(rabbit.Password, resolver)],
             KafkaProviderRecord kafka => [Resolve(kafka.Password, resolver)],
+            PluginProviderRecord plugin => PluginSecrets(plugin.Config, resolver),
             ApiProviderRecord api => ResolvedApiValues(api, resolver),
             _ => []
         };

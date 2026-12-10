@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isProviderType, isTriggerProviderBlockType, providerBlockTypes, providerLabel, providerTypes, writeSupportMessage } from './providers';
+import { isProviderType, isTriggerProviderBlockType, providerBlockTypes, providerLabel, providerTypes, registerProviderKind, writeSupportMessage } from './providers';
 import { validateRabbitTrigger } from './rules';
 import type { DataProvider } from './types';
 
 describe('provider registry', () => {
   it('derives block types, labels and guards', () => {
-    expect(providerBlockTypes).toEqual(providerTypes.map(type => `provider_${type}`));
+    expect(providerBlockTypes()).toEqual(providerTypes.map(type => `provider_${type}`));
     expect(providerLabel('postgres')).toBe('PostgreSQL');
     expect(providerLabel('sqlserver')).toBe('SQL Server');
     expect(providerLabel('sqlite')).toBe('SQLite');
@@ -20,6 +20,29 @@ describe('provider registry', () => {
     expect(isTriggerProviderBlockType('provider_kafka')).toBe(true);
     expect(isTriggerProviderBlockType('provider_csv')).toBe(false);
     expect(isTriggerProviderBlockType('provider_unknown')).toBe(false);
+  });
+  it('registers a compiled provider plugin in the provider catalog', () => {
+    registerProviderKind({
+      moduleId: 'test.connector', kindId: 'source', label: 'Test source', blockType: 'provider_test-connector-source',
+      configVersion: 1, capabilities: ['rowSource', 'startTrigger'],
+      blockDefinition: { type: 'provider_test-connector-source', output: 'DataProvider' },
+      schema: [{ name: 'id', type: 'string', nullable: false }],
+      compile: () => ({ config: { endpoint: '${env.ENDPOINT}' } }), serialize: () => ({}),
+    });
+    registerProviderKind({
+      moduleId: 'test.connector', kindId: 'batch', label: 'Test batch source', blockType: 'provider_test-connector-batch',
+      configVersion: 3, capabilities: ['rowSource', 'stopTrigger'],
+      blockDefinition: { type: 'provider_test-connector-batch', output: 'DataProvider' },
+      schema: [{ name: 'key', type: 'int64', nullable: false }],
+      compile: () => ({ config: { batch: true } }), serialize: () => ({}),
+    });
+    expect(providerBlockTypes()).toContain('provider_test-connector-source');
+    expect(providerBlockTypes()).toContain('provider_test-connector-batch');
+    expect(isTriggerProviderBlockType('provider_test-connector-source', 'start')).toBe(true);
+    expect(isTriggerProviderBlockType('provider_test-connector-source', 'stop')).toBe(false);
+    expect(isTriggerProviderBlockType('provider_test-connector-batch', 'stop')).toBe(true);
+    expect(providerLabel('provider_test-connector-batch')).toBe('Test batch source');
+    expect(providerLabel('provider_test-connector-source')).toBe('Test source');
   });
 });
 

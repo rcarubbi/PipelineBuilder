@@ -8,6 +8,24 @@ namespace PipelineBuilder.Domain.Tests.Pipelines;
 public sealed class PipelineValidationTests
 {
     [TestMethod]
+    public void Analyze_When_PluginRowSourceIsConfigured_Then_UsesItsStaticSchemaWithoutAddingSinkSupport()
+    {
+        var plugin = new PluginDataProvider("plugin-source", "example.module", "source", 1, "{}", [new("id", ColumnType.String)]);
+        var definition = new PipelineDefinition(1, [new ReadStep("read", plugin), new WriteStep("write", new CsvDataProvider("output", "out.csv", []))]);
+
+        PipelineValidation.Analyze(definition).Issues.ShouldBeEmpty();
+        plugin.SupportsRead.ShouldBeTrue();
+        plugin.SupportsWrite.ShouldBeFalse();
+        plugin.SupportsReferenceRead.ShouldBeFalse();
+
+        var writeAnalysis = PipelineValidation.Analyze(new PipelineDefinition(1, [
+            new ReadStep("read", new CsvDataProvider("source", "in.csv", [new("id", ColumnType.String)])),
+            new WriteStep("write", plugin)
+        ]));
+        writeAnalysis.Issues.ShouldContain(issue => issue.Message.Contains("supported write provider", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
     public void Analyze_WhenRabbitAckAfterCommitHasNoBatch_ThenRejectsDefinition()
     {
         var rabbit = new MessageDataProvider("rabbit", "broker", "5672", "pipeline", "${secret.RABBIT_PASSWORD}",

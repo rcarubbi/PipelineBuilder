@@ -1,9 +1,46 @@
+import './pluginKindFixture';
 import * as Blockly from 'blockly/core';
-import { compileEnvironments, compileWorkspace, definitionToWorkspace, seedWorkspace } from '../blockly/workspace';
-import type { SavedPipeline } from './types';
+import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, seedWorkspace, setTriggerBlockOptions } from '../blockly/workspace';
+import { restoreEnvironmentBlocks, restoreTriggerBlocks } from '../blockly/workspace';
+import * as workspaceTools from '../blockly/workspace';
+import type { Definition, SavedPipeline } from './types';
 import { downloadPipeline, parseImport } from './exchange';
+import { restoreDesignerWorkspace } from './document';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+function pluginPipeline(moduleId: string, kindId: string, configVersion: number, config: unknown): SavedPipeline {
+  const definition: Definition = { formatVersion: 1, steps: [
+    { type: 'read', id: 'plugin-read', criteria: { kind: 'endOfInput' }, provider: {
+      providerType: 'plugin', id: 'plugin-source', moduleId, kindId, configVersion, config,
+      schema: [{ name: 'id', type: 'string', nullable: false, precision: 18, scale: 2 }],
+    } },
+    { type: 'write', id: 'csv-write', provider: {
+      providerType: 'csv', id: 'csv-output', path: 'expression',
+      pathExpression: { kind: 'literal', id: 'output-path', value: 'output.csv' },
+      schema: [], delimiter: ',', hasHeader: true,
+    } },
+  ] };
+  return { id: 'pipeline', revision: 1, document: {
+    name: 'Plugin pipeline', definition, workspace: definitionToWorkspace(definition), environments: { default: {} },
+  } };
+}
+
+function exportBlob(pipeline: SavedPipeline) {
+  const createObjectURL = vi.fn().mockReturnValue('blob:plugin-export');
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL: vi.fn() }));
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  downloadPipeline(pipeline);
+  return createObjectURL.mock.calls[0][0] as Blob;
+}
+
+function findBlock(value: unknown, id: string): Record<string, unknown> | undefined {
+  if (Array.isArray(value)) return value.map(item => findBlock(item, id)).find(Boolean);
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.id === id && typeof record.type === 'string') return record;
+  return Object.values(record).map(item => findBlock(item, id)).find(Boolean);
+}
 
 let saved: SavedPipeline;
 beforeEach(() => {
@@ -147,6 +184,97 @@ it('round-trips a RabbitMQ provider in an exported pipeline', async () => {
     providerType: 'rabbitmq', id: 'source', host: 'broker', queue: 'orders', password: '${secret.PASSWORD}',
     schema: [{ name: 'id', type: 'int64' }],
   });
+});
+
+it('exports and imports a registered plugin kind with its opaque config', async () => {
+  const config = { endpoint: '${env.ENDPOINT}', credential: '${secret.PASSWORD}', options: { enabled: true } };
+  const source = pluginPipeline('fixture.module', 'source', 2, config);
+  const blob = exportBlob(source);
+
+  const imported = await parseImport(await blob.text(), 'plugin.json');
+
+  expect(imported.definition.steps).toEqual(source.document.definition.steps);
+  expect(imported.definition.steps[0]).toMatchObject({ provider: {
+    providerType: 'plugin', moduleId: 'fixture.module', kindId: 'source', configVersion: 2, config,
+  } });
+});
+
+it('exports and imports an unavailable plugin module without dropping its kind or config', async () => {
+  const config = { connection: { endpoint: 'endpoint.example', credential: '${secret.PASSWORD}' }, mode: 'safe' };
+  const source = pluginPipeline('missing.module', 'missing.kind', 7, config);
+  const blob = exportBlob(source);
+
+  const imported = await parseImport(await blob.text(), 'unavailable.json');
+
+  expect(imported.definition.steps).toEqual(source.document.definition.steps);
+  expect(imported.definition.steps[0]).toMatchObject({ provider: {
+    providerType: 'plugin', moduleId: 'missing.module', kindId: 'missing.kind', configVersion: 7, config,
+  } });
+});
+
+it('rebuilds a supplied export workspace with an unavailable module block from the executable definition', async () => {
+  const config = { endpoint: '${env.PLUGIN_ENDPOINT}', credential: '${secret.PASSWORD}' };
+  const source = pluginPipeline('missing.module', 'missing.kind', 7, config);
+  const environments = { test: { PLUGIN_ENDPOINT: 'endpoint.example' } };
+  const triggers = [{ id: 'schedule', type: 'schedule' as const, schedule: 'hourly', environments: ['test'] }];
+  const workspace = restoreTriggerBlocks(restoreEnvironmentBlocks(source.document.workspace, environments), triggers);
+  const oldProviderBlock = findBlock(workspace, 'plugin-source')!;
+  oldProviderBlock.type = 'provider_retired_connector_source';
+  oldProviderBlock.data = JSON.stringify({ stale: 'workspace-only config' });
+  oldProviderBlock.x = 731;
+  oldProviderBlock.y = 222;
+  const oldReadBlock = findBlock(workspace, 'plugin-read')!;
+  oldReadBlock.x = 321;
+  oldReadBlock.y = 123;
+  const blob = exportBlob({ ...source, document: { ...source.document, workspace, environments, triggers } });
+
+  const imported = await parseImport(await blob.text(), 'unavailable-workspace.json');
+  const providerBlock = findBlock(imported.workspace, 'plugin-source')!;
+
+  expect(providerBlock).toMatchObject({ type: 'provider_plugin', x: 731, y: 222 });
+  expect(JSON.parse(providerBlock.data as string)).toMatchObject({ moduleId: 'missing.module', kindId: 'missing.kind',
+    configVersion: 7, config, schema: [{ name: 'id', type: 'string' }] });
+  expect(findBlock(imported.workspace, 'plugin-read')).toMatchObject({ x: 321, y: 123 });
+  expect(findBlock(imported.workspace, 'schedule')?.type).toBe('trigger_schedule');
+  expect(findBlock(imported.workspace, 'restored-environment-1')?.type).toBe('define_environment');
+  expect(imported.environments).toEqual(environments);
+  expect(imported.triggers).toEqual(triggers);
+});
+
+it('rebuilds an unavailable saved Blockly provider from its executable definition', () => {
+  const config = { endpoint: '${env.PLUGIN_ENDPOINT}', credential: '${secret.PASSWORD}' };
+  const source = pluginPipeline('missing.module', 'missing.kind', 7, config);
+  const triggers = [{ id: 'schedule', type: 'schedule' as const, schedule: 'hourly', environments: ['test'] }];
+  const environments = { test: { PLUGIN_ENDPOINT: 'endpoint.example' } };
+  const savedWorkspace = restoreTriggerBlocks(restoreEnvironmentBlocks(source.document.workspace, environments), triggers);
+  const oldProviderBlock = findBlock(savedWorkspace, 'plugin-source')!;
+  oldProviderBlock.type = 'provider_retired_connector_source';
+  oldProviderBlock.data = JSON.stringify({ oldConfig: 'ignored' });
+  oldProviderBlock.x = 731;
+  oldProviderBlock.y = 222;
+  const document = { ...source.document, workspace: savedWorkspace, environments, triggers };
+
+  const restored = restoreDesignerWorkspace(document, workspaceTools).workspace;
+  const providerBlock = findBlock(restored, 'plugin-source')!;
+
+  expect(providerBlock).toMatchObject({ type: 'provider_plugin', x: 731, y: 222 });
+  expect(JSON.parse(providerBlock.data as string)).toMatchObject({ moduleId: 'missing.module', kindId: 'missing.kind',
+    configVersion: 7, config, schema: [{ name: 'id', type: 'string' }] });
+  expect(findBlock(restored, 'schedule')?.type).toBe('trigger_schedule');
+  expect(findBlock(restored, 'restored-environment-1')?.type).toBe('define_environment');
+
+  const workspace = new Blockly.Workspace();
+  try {
+    Blockly.serialization.workspaces.load(restored as never, workspace);
+    setTriggerBlockOptions(workspace, ['hourly'], [], 'pipeline', ['test']);
+    workspace.getBlockById('schedule')!.setFieldValue('hourly', 'SCHEDULE');
+    workspace.getBlockById('schedule')!.setFieldValue('test', 'ENVIRONMENT');
+    expect(compileWorkspace(workspace).steps[0]).toMatchObject({ provider: {
+      providerType: 'plugin', moduleId: 'missing.module', kindId: 'missing.kind', configVersion: 7, config,
+    } });
+    expect(compileTriggers(workspace)).toEqual(triggers);
+    expect(compileEnvironments(workspace)).toEqual(environments);
+  } finally { workspace.dispose(); }
 });
 
 it('rebuilds Blockly and default variables from a definition-only file', async () => {

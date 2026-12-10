@@ -111,7 +111,8 @@ public static class RunSnapshotFactory
             var analysis = PipelineValidation.Analyze(mappedDefinition);
             if (analysis.Issues.Length > 0) return analysis.Issues.Select(i => Error.Validation(i.BlockId, i.Message)).ToList();
             var stopTriggers = (pipeline.Document.Triggers ?? []).OfType<ReactiveStopTriggerRecord>()
-                .Where(item => item.Environments.Contains(environment, StringComparer.Ordinal)).ToArray();
+                .Where(item => item.Environments.Contains(environment, StringComparer.Ordinal))
+                .Select(item => item with { Provider = ResolveProvider(item.Provider) }).ToArray();
             var isContinuous = mappedDefinition.Steps[0] is ReadStep read && read.EffectiveCriteria.IsContinuous;
             return new RunSnapshotRecord(definition, environment, new(variables), EngineVersion, trigger,
                 StopTriggers: stopTriggers, IsContinuous: isContinuous);
