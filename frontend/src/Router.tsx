@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
 import { Loading } from './components/Loading';
 import { api } from './pipeline/api';
+import { registerProviderPlugins } from './plugins/register';
 import type { SavedPipeline } from './pipeline/types';
 import { ExecutionLogsPage } from './pages/ExecutionLogsPage';
 import { PipelinesPage } from './pages/PipelinesPage';
@@ -32,6 +33,7 @@ export function Router() {
   const [openError, setOpenError] = useState('');
   const [session, setSession] = useState<Session | null>(null);
   const [sessionError, setSessionError] = useState('');
+  const [providerPluginsLoaded, setProviderPluginsLoaded] = useState(false);
   const openingRef = useRef(false);
   const [path, setPath] = useState(location.pathname);
   const route = path.replace(/\/+$/, '') || '/';
@@ -56,6 +58,13 @@ export function Router() {
       .catch(error => { if (active) setSessionError(error instanceof Error ? error.message : 'Could not check sign-in status.'); });
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (!session?.authenticated || providerPluginsLoaded) return;
+    let active = true;
+    void registerProviderPlugins().catch(error => console.error('Could not load provider plugin frontends.', error))
+      .finally(() => { if (active) setProviderPluginsLoaded(true); });
+    return () => { active = false; };
+  }, [session?.authenticated, providerPluginsLoaded]);
   const { leaveGuard, pushDesigner } = useDesignerHistory(() => {
     setPath(location.pathname);
     setQueryString(location.search);
@@ -95,6 +104,7 @@ export function Router() {
     : currentPage === 'recovery'
     ? <RecoveryPage />
     : <LoginPage onLogin={setSession} />;
+  if (!providerPluginsLoaded) return <Loading label="Loading provider plugins…" />;
 
   let page;
   if (isUnknownPath) {

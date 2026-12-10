@@ -115,6 +115,32 @@ public sealed class ProviderPluginHostTests
     }
 
     [TestMethod]
+    public void FrontendCatalog_WhenPackageContainsKindBundle_ThenListsAndServesOnlyFrontendFiles()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"provider-frontend-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var manifest = Manifest("example.connector", "1.0.0");
+            WritePackage(directory, typeof(FixtureProviderModule).Assembly.Location, typeof(FixtureProviderModule), manifest,
+                new Dictionary<string, string>
+                {
+                    ["frontend/stream.kind.js"] = "var PipelineBuilderProviderPlugin = {};",
+                    ["frontend/assets/logo.svg"] = "<svg />",
+                    ["frontend/stream.kind.ts"] = "source must not be served",
+                });
+            var catalog = new ProviderPluginFrontendCatalog(ProviderPluginRegistry.Load(directory));
+
+            catalog.ListKinds().ShouldBe([new ProviderPluginFrontendKindRecord("example.connector", "stream")]);
+            catalog.GetFile("example.connector", "stream.kind.js")!.ContentType.ShouldBe("text/javascript; charset=utf-8");
+            System.Text.Encoding.UTF8.GetString(catalog.GetFile("example.connector", "assets/logo.svg")!.Content).ShouldBe("<svg />");
+            catalog.GetFile("example.connector", "stream.kind.ts").ShouldBeNull();
+            catalog.GetFile("example.connector", "../PipelineBuilder.PluginSdk.dll").ShouldBeNull();
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
     public void Load_WhenFoundationModuleHasNoKindsButIsRequired_ThenLoadsItForDependentModule()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"provider-foundation-{Guid.NewGuid():N}");
@@ -181,13 +207,16 @@ public sealed class ProviderPluginHostTests
         ProviderPluginDependency[]? dependencies = null, ProviderPluginKindManifest[]? kinds = null) =>
         new(id, version, "[1.0.0,2.0.0)", ProviderPluginGraph.ApiVersion, dependencies ?? [], kinds ?? FixtureProviderModule.ManifestKinds);
 
-    private static void WritePackage(string directory, string assemblyPath, Type entryType, ProviderPluginManifest manifest)
+    private static void WritePackage(string directory, string assemblyPath, Type entryType, ProviderPluginManifest manifest,
+        Dictionary<string, string>? frontendFiles = null)
     {
         var package = new ProviderPluginPackage(Path.GetFileName(assemblyPath), entryType.FullName!, manifest);
         using var archive = ZipFile.Open(Path.Combine(directory, $"{manifest.Id}-{manifest.Version}.zip"), ZipArchiveMode.Create);
         using (var writer = new StreamWriter(archive.CreateEntry("plugin.json").Open()))
             writer.Write(JsonSerializer.Serialize(package, ProviderPluginPackageJson.CreateOptions()));
         archive.CreateEntryFromFile(assemblyPath, Path.GetFileName(assemblyPath));
+        foreach (var (path, content) in frontendFiles ?? new Dictionary<string, string>())
+            using (var writer = new StreamWriter(archive.CreateEntry(path).Open())) writer.Write(content);
     }
 
     private sealed class HttpFailureProviderKind : IProviderPluginKind, IProviderRowSourcePlugin

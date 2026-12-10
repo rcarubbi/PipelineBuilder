@@ -76,6 +76,15 @@ public interface IManagedFileCatalog
     Task<ManagedFileDownload?> GetOutput(Guid runId, string fileName, CancellationToken ct);
 }
 
+public sealed record ProviderPluginFrontendKindRecord(string ModuleId, string KindId);
+public sealed record ProviderPluginFrontendFileRecord(byte[] Content, string ContentType);
+
+public interface IProviderPluginFrontendCatalog
+{
+    ProviderPluginFrontendKindRecord[] ListKinds();
+    ProviderPluginFrontendFileRecord? GetFile(string moduleId, string path);
+}
+
 public sealed record RunFailureAlertRecord(Guid RunId, Guid PipelineId, string PipelineName, int Revision, string Environment,
     string Trigger, string? BlockId, string Error);
 

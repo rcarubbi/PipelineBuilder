@@ -62,6 +62,7 @@ public static class DependencyInjection
         services.AddPipelineApiClient();
         services.AddSingleton(ProviderPluginRegistry.Load(Path.GetFullPath(configuration["Plugins:Directory"] ??
             Path.Combine(AppContext.BaseDirectory, "plugins"))));
+        services.AddSingleton<IProviderPluginFrontendCatalog, ProviderPluginFrontendCatalog>();
         services.AddProviderPluginHttpClient();
         services.AddSingleton<ServerPaths>();
         services.AddScoped<IPipelineFiles>(provider => new PipelineFiles(provider.GetRequiredService<ServerPaths>(),

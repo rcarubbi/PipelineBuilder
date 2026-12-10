@@ -9,7 +9,7 @@ namespace PipelineBuilder.Infrastructure.Providers;
 public sealed record LoadedProviderKind(ProviderPluginManifest ModuleManifest, IProviderPluginModule ModuleRuntime,
     ProviderPluginKindManifest Manifest, IProviderPluginKind Runtime);
 public sealed record LoadedProviderModule(ProviderPluginManifest Manifest, IProviderPluginModule Runtime,
-    IReadOnlyDictionary<string, LoadedProviderKind> Kinds);
+    IReadOnlyDictionary<string, LoadedProviderKind> Kinds, IReadOnlyDictionary<string, byte[]> FrontendFiles);
 
 public sealed class ProviderPluginRegistry(IReadOnlyDictionary<string, LoadedProviderModule> modules)
 {
@@ -66,7 +66,7 @@ public sealed class ProviderPluginRegistry(IReadOnlyDictionary<string, LoadedPro
                     throw new InvalidOperationException($"Provider plugin kind '{manifest.Id}/{kindManifest.Id}' does not match its manifest.");
                 kinds.Add(kindManifest.Id, new(manifest, runtime, kindManifest, kind));
             }
-            modules.Add(manifest.Id, new(manifest, runtime, kinds));
+            modules.Add(manifest.Id, new(manifest, runtime, kinds, package.FrontendFiles));
         }
         return new(modules);
     }
@@ -95,10 +95,53 @@ public sealed class ProviderPluginRegistry(IReadOnlyDictionary<string, LoadedPro
         using var assemblyStream = assemblyEntry.Open();
         using MemoryStream bytes = new();
         assemblyStream.CopyTo(bytes);
-        return new(package.EntryType, package.Manifest, bytes.ToArray());
+        Dictionary<string, byte[]> frontendFiles = new(StringComparer.Ordinal);
+        long frontendBytes = 0;
+        foreach (var entry in archive.Entries.Where(entry => entry.FullName.StartsWith("frontend/", StringComparison.Ordinal) &&
+                     !entry.FullName.EndsWith("/", StringComparison.Ordinal)))
+        {
+            var relativePath = entry.FullName["frontend/".Length..];
+            if (!ValidFrontendPath(relativePath))
+                throw new InvalidOperationException($"Provider plugin module '{package.Manifest.Id}' has an invalid frontend asset path.");
+            if (!TryGetFrontendContentType(Path.GetExtension(relativePath), out _)) continue;
+            if (entry.Length is 0 or > 16 * 1024 * 1024 || frontendBytes + entry.Length > 32 * 1024 * 1024)
+                throw new InvalidOperationException($"Provider plugin module '{package.Manifest.Id}' has oversized frontend assets.");
+            using var frontendStream = entry.Open();
+            using MemoryStream frontendContent = new();
+            frontendStream.CopyTo(frontendContent);
+            var content = frontendContent.ToArray();
+            if (content.LongLength != entry.Length || !frontendFiles.TryAdd(relativePath, content))
+                throw new InvalidOperationException($"Provider plugin module '{package.Manifest.Id}' has invalid or duplicate frontend assets.");
+            frontendBytes += content.LongLength;
+        }
+        return new(package.EntryType, package.Manifest, bytes.ToArray(), frontendFiles);
     }
 
-    private sealed record ProviderPluginPackageFile(string EntryType, ProviderPluginManifest Manifest, byte[] AssemblyBytes);
+    private static bool ValidFrontendPath(string path) => path.Length is > 0 and <= 512 && !path.Contains('\\') &&
+        !path.Contains(':') && !Path.IsPathRooted(path) && !path.Split('/').Any(part => part is "" or "." or "..");
+
+    internal static bool TryGetFrontendContentType(string extension, out string contentType) =>
+        FrontendContentTypes.TryGetValue(extension, out contentType!);
+
+    private static readonly IReadOnlyDictionary<string, string> FrontendContentTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        [".js"] = "text/javascript; charset=utf-8",
+        [".css"] = "text/css; charset=utf-8",
+        [".json"] = "application/json; charset=utf-8",
+        [".png"] = "image/png",
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".webp"] = "image/webp",
+        [".svg"] = "image/svg+xml",
+        [".gif"] = "image/gif",
+        [".ico"] = "image/x-icon",
+        [".woff"] = "font/woff",
+        [".woff2"] = "font/woff2",
+        [".ttf"] = "font/ttf",
+    };
+
+    private sealed record ProviderPluginPackageFile(string EntryType, ProviderPluginManifest Manifest, byte[] AssemblyBytes,
+        IReadOnlyDictionary<string, byte[]> FrontendFiles);
 }
 
 public static class ProviderPluginGraph

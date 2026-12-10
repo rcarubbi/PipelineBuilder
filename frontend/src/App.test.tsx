@@ -13,7 +13,7 @@ import { SessionProvider } from './auth/SessionContext';
 vi.mock('./pipeline/api', () => ({ api: {
   load: vi.fn(), save: vi.fn(), run: vi.fn(), getRun: vi.fn(), validateEnvironment: vi.fn(),
   pipelineSecrets: vi.fn(), setPipelineSecret: vi.fn(), deletePipelineSecret: vi.fn(),
-  session: vi.fn(), pipelines: vi.fn(), schedules: vi.fn(), discover: vi.fn(), inputFiles: vi.fn(),
+  session: vi.fn(), pipelines: vi.fn(), schedules: vi.fn(), discover: vi.fn(), inputFiles: vi.fn(), providerPluginFrontends: vi.fn(),
 } }));
 vi.mock('./blockly/BlockEditor', async () => {
   const { forwardRef, useEffect, useImperativeHandle, useState } = await import('react');
@@ -67,6 +67,7 @@ beforeEach(() => {
   vi.mocked(api.setPipelineSecret).mockReset().mockResolvedValue({ saved: true });
   vi.mocked(api.deletePipelineSecret).mockReset().mockResolvedValue({ deleted: true });
   vi.mocked(api.session).mockReset().mockResolvedValue({ authenticated: true, email: 'operator@example.test', roles: ['pipeline.admin'] });
+  vi.mocked(api.providerPluginFrontends).mockReset().mockResolvedValue([]);
   vi.mocked(api.pipelines).mockReset().mockResolvedValue({ pipelines: [{
     id: saved.id, revision: saved.revision, name: saved.document.name, environments: ['test'],
   }], page: 1, totalCount: 1, hasMore: false });

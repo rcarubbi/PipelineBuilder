@@ -7,6 +7,7 @@ public static class ApiRoutes
     public const string Runs = Versioned + "/runs";
     public const string Files = Versioned + "/files";
     public const string Schemas = Versioned + "/schemas";
+    public const string ProviderPlugins = Versioned + "/provider-plugins";
     public const string Schedules = Versioned + "/schedules";
     public const string Accounts = Versioned + "/auth/users";
     public const string Authentication = Versioned + "/auth";

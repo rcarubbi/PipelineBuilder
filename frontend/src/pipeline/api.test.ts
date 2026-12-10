@@ -10,6 +10,15 @@ it('turns backend ProblemDetails into readable errors', async () => {
   await expect(api.load('pipeline')).rejects.toThrow('Unknown column age.');
 });
 
+it('lists frontend provider plugin kinds from the backend', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([{ moduleId: 'example.connector', kindId: 'source' }])));
+  vi.stubGlobal('fetch', fetchMock);
+
+  await expect(api.providerPluginFrontends()).resolves.toEqual([{ moduleId: 'example.connector', kindId: 'source' }]);
+
+  expect(fetchMock).toHaveBeenCalledWith('/api/v1/provider-plugins/frontend', expect.objectContaining({ method: 'GET' }));
+});
+
 it('turns non-JSON server failures into a recoverable message', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Bad gateway', { status: 502 })));
   await expect(api.schedules()).rejects.toThrow('The server could not complete this request (502). Try again.');

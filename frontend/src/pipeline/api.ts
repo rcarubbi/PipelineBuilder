@@ -86,6 +86,7 @@ export const api = {
   run: (pipelineId: string, revision: number, environment: string) => request<Run>('runs', 'POST', { pipelineId, revision, environment }),
   getRun: (id: string) => request<Run>(`runs/${id}`),
   workerSettings: () => request<{ regularCapacity: number; longRunningCapacity: number }>('runs/settings'),
+  providerPluginFrontends: () => request<{ moduleId: string; kindId: string }[]>('provider-plugins/frontend'),
   updateWorkerSettings: (settings: { regularCapacity: number; longRunningCapacity: number }) =>
     request<{ regularCapacity: number; longRunningCapacity: number }>('runs/settings', 'PUT', settings),
   history: (page: number, pipelineId?: string, pageSize = 25) => request<RunHistory>(`runs?page=${page}&pageSize=${pageSize}${pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''}`),
