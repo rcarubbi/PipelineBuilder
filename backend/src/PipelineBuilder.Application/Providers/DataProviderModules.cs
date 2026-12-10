@@ -244,8 +244,9 @@ public static class DataProviderModules
         if (scheme < 0) return false;
         var slash = connectionUri.IndexOf('/', scheme + 3);
         var question = connectionUri.IndexOf('?', scheme + 3);
-        var end = slash < 0 ? question : question < 0 ? slash : Math.Min(slash, question);
-        if (end < 0) end = connectionUri.Length;
+        var end = connectionUri.Length;
+        if (slash >= 0) end = slash;
+        if (question >= 0 && question < end) end = question;
         return connectionUri.AsSpan(scheme + 3, end - scheme - 3).Contains('@');
     }
 

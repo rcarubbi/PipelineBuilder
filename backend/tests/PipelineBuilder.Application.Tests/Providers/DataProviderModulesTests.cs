@@ -142,13 +142,14 @@ public sealed class DataProviderModulesTests
         return (DataProviderRecord)constructor.Invoke(arguments);
     }
 
-    private static object? ArgumentFor(ParameterInfo parameter) => parameter.Name!.EndsWith("Variable", StringComparison.Ordinal) ? null : parameter.ParameterType switch
+    private static object? ArgumentFor(ParameterInfo parameter)
     {
-        var type when type == typeof(string) => Unresolved,
-        var type when type == typeof(string[]) => new[] { Unresolved },
-        var type when type == typeof(ColumnRecord[]) => new[] { new ColumnRecord(Unresolved, ColumnTypeRecord.String) },
-        var type when type == typeof(JsonElement) => JsonDocument.Parse("{}").RootElement.Clone(),
-        var type when type == typeof(Dictionary<string, string>) => new Dictionary<string, string> { [Unresolved] = Unresolved },
-        _ => parameter.HasDefaultValue ? parameter.DefaultValue : null
-    };
+        if (parameter.Name!.EndsWith("Variable", StringComparison.Ordinal)) return null;
+        if (parameter.ParameterType == typeof(string)) return Unresolved;
+        if (parameter.ParameterType == typeof(string[])) return new[] { Unresolved };
+        if (parameter.ParameterType == typeof(ColumnRecord[])) return new[] { new ColumnRecord(Unresolved, ColumnTypeRecord.String) };
+        if (parameter.ParameterType == typeof(JsonElement)) return JsonDocument.Parse("{}").RootElement.Clone();
+        if (parameter.ParameterType == typeof(Dictionary<string, string>)) return new Dictionary<string, string> { [Unresolved] = Unresolved };
+        return parameter.HasDefaultValue ? parameter.DefaultValue : null;
+    }
 }
