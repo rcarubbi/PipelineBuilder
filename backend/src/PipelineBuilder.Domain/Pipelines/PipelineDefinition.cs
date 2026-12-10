@@ -21,6 +21,13 @@ public abstract record DataProvider(string Id)
     public virtual int? MaximumWriteBatchSize => null;
     public virtual bool SupportsRunningAggregationOutput => true;
 }
+public sealed record PluginDataProvider(string Id, string ModuleId, string KindId, int ConfigVersion, string ConfigJson, Column[] Schema)
+    : DataProvider(Id), IProviderSchema
+{
+    public override bool SupportsRead => true;
+    public override bool SupportsWrite => false;
+    public override bool SupportsReferenceRead => false;
+}
 public sealed record CsvDataProvider(string Id, string Path, Column[] Schema, string Delimiter = ",", bool HasHeader = true,
     string? HasHeaderVariable = null) : DataProvider(Id), IFilePath, IProviderSchema
 {

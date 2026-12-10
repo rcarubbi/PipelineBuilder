@@ -1,12 +1,13 @@
 import type { Definition } from './types';
 
-type TemplateCategory = 'Files' | 'Databases' | 'APIs' | 'Messaging';
+type TemplateCategory = string;
 export interface PipelineTemplate {
   id: string;
   name: string;
   description: string;
   source: string;
   category: TemplateCategory;
+  categoryIcon?: string;
   definition: Definition;
   environments?: Record<string, Record<string, string>>;
   demoSecrets?: Record<string, Record<string, string>>;

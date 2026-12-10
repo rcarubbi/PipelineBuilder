@@ -2,7 +2,7 @@ import type { Block } from 'blockly/core';
 import { api } from '../pipeline/api';
 import type { Column, DataProvider, TextExpression } from '../pipeline/types';
 import { getBlockData, updateBlockData, validColumn, type BlockData } from './blockData';
-import { providerTypes, providers, type ProviderType } from '../pipeline/providers';
+import { providerTypes, providers, providerKind, providerKindForBlock, type ProviderType } from '../pipeline/providers';
 
 export function providerRole(block: Block) {
   if (block.type === 'pipeline_write') return 'write';
@@ -467,6 +467,25 @@ export function compileDataProvider(block: Block, action: ProviderRole, workspac
   const data = getBlockData(block);
   if (action === 'write' && data.managedInputPath)
     throw new Error('Clear the uploaded input selection before using this provider as a destination.');
+  if (block.type === 'provider_plugin') {
+    const trigger = block.getParent()?.type;
+    if (action === 'reference' || action === 'write' && !['trigger_reactiveStart', 'trigger_reactiveStop'].includes(trigger ?? ''))
+      throw new Error('Plugin providers support row sources only.');
+    if (!data.moduleId || !data.kindId || !data.configVersion || data.config === undefined)
+      throw new Error('Unavailable plugin provider configuration is incomplete.');
+    return { providerType: 'plugin', id: block.id, moduleId: data.moduleId, kindId: data.kindId, configVersion: data.configVersion,
+      config: data.config, schema: data.schema ?? [] };
+  }
+  const kind = providerKindForBlock(block.type);
+  if (kind) {
+    const trigger = block.getParent()?.type;
+    if (action === 'reference' || action === 'write' && !['trigger_reactiveStart', 'trigger_reactiveStop'].includes(trigger ?? ''))
+      throw new Error('Provider kinds support row sources only.');
+    const compiled = kind.compile(block, action);
+    if (compiled.config === undefined) throw new Error(`Provider kind '${kind.moduleId}/${kind.kindId}' returned no configuration.`);
+    return { providerType: 'plugin', id: block.id, moduleId: kind.moduleId, kindId: kind.kindId,
+      configVersion: kind.configVersion, config: compiled.config, schema: kind.schema };
+  }
   const type = providerTypes.find(candidate => providers[candidate].blockType === block.type);
   if (!type) throw new Error('Connect a supported data provider.');
   const schema = data.schema ?? [];
@@ -492,6 +511,14 @@ export function serializeProvider(
   textBlock: (expression: TextExpression) => Record<string, unknown>,
   action: 'read' | 'write' = 'read',
 ): Record<string, unknown> {
+  if (provider.providerType === 'plugin') {
+    const kind = providerKind(provider.moduleId, provider.kindId);
+    return kind ? kind.serialize(provider, action) : {
+      type: 'provider_plugin', id: provider.id,
+      data: JSON.stringify({ moduleId: provider.moduleId, kindId: provider.kindId, configVersion: provider.configVersion,
+        config: provider.config, schema: provider.schema }),
+    };
+  }
   const pathInput = provider.providerType === 'csv' || provider.providerType === 'excel' || provider.providerType === 'parquet'
     ? { PATH: { block: textBlock(provider.pathExpression ?? { kind: 'literal', id: `${provider.id}-path`, value: provider.path }) } }
     : {};

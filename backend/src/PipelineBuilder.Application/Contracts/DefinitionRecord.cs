@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PipelineBuilder.Domain.Pipelines;
+using PipelineBuilder.PluginSdk;
 
 namespace PipelineBuilder.Application.Contracts;
 
@@ -128,11 +129,19 @@ public sealed record MongoDiscoveryRecord(string Id, string ConnectionUri, strin
 [JsonDerivedType(typeof(MongoProviderRecord), ProviderTypes.Mongo)]
 [JsonDerivedType(typeof(RabbitMqProviderRecord), ProviderTypes.Message)]
 [JsonDerivedType(typeof(KafkaProviderRecord), ProviderTypes.Kafka)]
+[JsonDerivedType(typeof(PluginProviderRecord), ProviderTypes.Plugin)]
 public abstract record DataProviderRecord(string Id)
 {
     [JsonIgnore]
     public abstract string Kind { get; }
     public abstract DataProvider MapToDomain();
+}
+public sealed record PluginProviderRecord(string Id, string ModuleId, string KindId, int ConfigVersion, JsonElement Config,
+    ColumnRecord[] Schema) : DataProviderRecord(Id)
+{
+    public override string Kind => ProviderTypes.Plugin;
+    public override DataProvider MapToDomain() => new PluginDataProvider(Id, ModuleId, KindId, ConfigVersion,
+        Config.ValueKind == JsonValueKind.Undefined ? "" : Config.GetRawText(), Schema.Select(column => column.MapTo()).ToArray());
 }
 public sealed record CsvProviderRecord(string Id, string Path, ColumnRecord[] Schema, string Delimiter = ",", bool HasHeader = true,
     TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
@@ -302,6 +311,7 @@ public static class RunTriggers
     private const string FilePrefix = "File:";
     private const string RabbitMqPrefix = "RabbitMQ:";
     private const string KafkaPrefix = "Kafka:";
+    private const string PluginPrefix = "Plugin:";
 
     public const string Manual = "Manual";
     public const string Retry = "Retry";
@@ -311,6 +321,8 @@ public static class RunTriggers
     public static string RabbitMqStarted(string triggerId, string messageId) => $"{RabbitMqPrefix} {triggerId}:{messageId}";
     public static string KafkaStarted(string triggerId, string topic, int partition, long offset) =>
         $"{KafkaPrefix} {triggerId}:{topic}:{partition}:{offset}";
+    public static string PluginStarted(string moduleId, string kindId, string triggerId, string environment, string eventIdentity) =>
+        $"{PluginPrefix} {moduleId}/{kindId}:{triggerId}:{environment}:{eventIdentity}";
 
     public static RunTriggerKind KindOf(string trigger)
     {
@@ -319,6 +331,7 @@ public static class RunTriggers
         if (trigger.StartsWith(FilePrefix, StringComparison.Ordinal)) return RunTriggerKind.FileChange;
         if (trigger.StartsWith(RabbitMqPrefix, StringComparison.Ordinal)) return RunTriggerKind.MessageBroker;
         if (trigger.StartsWith(KafkaPrefix, StringComparison.Ordinal)) return RunTriggerKind.MessageBroker;
+        if (trigger.StartsWith(PluginPrefix, StringComparison.Ordinal)) return RunTriggerKind.MessageBroker;
         return RunTriggerKind.Other;
     }
 }

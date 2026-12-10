@@ -22,6 +22,7 @@ public static class ProviderTypes
     public const string Mongo = "mongodb";
     public const string Message = "rabbitmq";
     public const string Kafka = "kafka";
+    public const string Plugin = "plugin";
 }
 
 public static class StepTypes

@@ -4,6 +4,9 @@ using Polly;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
+using PipelineBuilder.Application.Providers;
+using PipelineBuilder.Infrastructure.Providers;
+using PipelineBuilder.PluginSdk;
 
 namespace PipelineBuilder.Infrastructure.Files;
 
@@ -36,10 +39,17 @@ internal sealed class RowEndpoints : IRowEndpoints
         Func<SinkRequest, IRowSink> Sink);
 
     private readonly IReadOnlyDictionary<Type, Endpoint> _endpoints;
+    private readonly ProviderPluginRegistry? _plugins;
+    private readonly IProviderPluginHttpClientFactory? _pluginHttpClientFactory;
+    private readonly IProviderPluginEndpointPolicy? _pluginEndpointPolicy;
 
     public RowEndpoints(ServerPaths paths, ResiliencePipeline postgresResilience, PipelineApiClient apiClient,
-        IManagedFileCatalog? catalog, ILogger? logger)
+        IManagedFileCatalog? catalog, ILogger? logger, ProviderPluginRegistry? plugins = null,
+        IProviderPluginHttpClientFactory? pluginHttpClientFactory = null, IProviderPluginEndpointPolicy? pluginEndpointPolicy = null)
     {
+        _plugins = plugins;
+        _pluginHttpClientFactory = pluginHttpClientFactory;
+        _pluginEndpointPolicy = pluginEndpointPolicy;
         IRowSource Csv(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => CsvInputReader.Read((CsvDataProvider)provider, paths.Input(((IFilePath)provider).Path), ct));
         IRowSource Excel(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
@@ -52,7 +62,7 @@ internal sealed class RowEndpoints : IRowEndpoints
             new ProviderRowSource(ct => PostgresInputReader.Read((SqlDataProvider)provider, postgresResilience, secrets, ct, null));
         IRowSource Relational(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => RelationalInputReader.Read(RelationalProvider.From(provider), secrets, paths, ct));
-        IRowSource Mongo(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
+        static IRowSource Mongo(DataProvider provider, ReadStep? _, IReadOnlyDictionary<string, string> secrets) =>
             new ProviderRowSource(ct => MongoDatabaseProvider.Read((MongoDataProvider)provider, secrets, ct));
         IRowSink FileSink(SinkRequest request) => new FileRowSink(request, paths, catalog);
         _endpoints = new Dictionary<Type, Endpoint>
@@ -92,8 +102,18 @@ internal sealed class RowEndpoints : IRowEndpoints
         };
     }
 
-    public IRowSource CreateSource(DataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets) =>
-        EndpointOf(provider, "read").Source(provider, read, secrets);
+    public IRowSource CreateSource(DataProvider provider, ReadStep? read, IReadOnlyDictionary<string, string> secrets)
+    {
+        if (provider is PluginDataProvider pluginProvider)
+        {
+            if (_plugins?.TryGetKind(pluginProvider.ModuleId, pluginProvider.KindId, out var kind) != true)
+                throw new PipelineDataException($"Provider kind '{pluginProvider.ModuleId}/{pluginProvider.KindId}' is unavailable.", pluginProvider.Id);
+            return new PluginRowSource(kind, pluginProvider, secrets,
+                _pluginHttpClientFactory ?? ProviderPluginHttpClientFactory.Unavailable,
+                _pluginEndpointPolicy ?? ProviderPluginEndpointPolicy.Unavailable, _plugins.Dependencies(pluginProvider.ModuleId));
+        }
+        return EndpointOf(provider, "read").Source(provider, read, secrets);
+    }
 
     public IRowSink CreateSink(SinkRequest request) => EndpointOf(request.Provider, "write").Sink(request);
 

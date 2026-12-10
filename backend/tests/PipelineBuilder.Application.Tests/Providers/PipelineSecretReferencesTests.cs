@@ -1,6 +1,7 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Providers;
+using PipelineBuilder.PluginSdk;
 using Shouldly;
 
 namespace PipelineBuilder.Application.Tests.Providers;
@@ -66,6 +67,35 @@ public sealed class PipelineSecretReferencesTests
     }
 
     [TestMethod]
+    public void InProvider_WhenPluginConfigContainsSecretReferences_ThenReturnsOnlyNamesAndBlockId()
+    {
+        var plugin = new PluginProviderRecord("plugin-source", "example.module", "source", 1,
+            System.Text.Json.JsonDocument.Parse("{\"credential\":\"${secret.PASSWORD}\",\"other\":\"${secret.TOKEN}\"}").RootElement.Clone(),
+            [new("id", ColumnTypeRecord.String)]);
+
+        PipelineSecretReferences.InProvider(plugin).ShouldBe([
+            new PipelineSecretReference("PASSWORD", "plugin-source"), new PipelineSecretReference("TOKEN", "plugin-source")]);
+    }
+
+    [TestMethod]
+    public void InDocument_WhenPluginEnvironmentTextResolvesToSecretReference_ThenFindsTheEnvironmentScopedSecret()
+    {
+        var plugin = new PluginProviderRecord("plugin-source", "example.module", "source", 1,
+            System.Text.Json.JsonDocument.Parse("{\"credential\":\"${env.PLUGIN_CREDENTIAL}\"}").RootElement.Clone(),
+            [new("id", ColumnTypeRecord.String)]);
+        var document = new DocumentRecord("Plugin", new(1, [new ReadRecord("read", plugin),
+            new WriteRecord("write", new CsvProviderRecord("csv", "out.csv", []))]),
+            System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), new()
+            {
+                ["test"] = new() { ["PLUGIN_CREDENTIAL"] = "${secret.PASSWORD}" },
+                ["other"] = new() { ["PLUGIN_CREDENTIAL"] = "not-a-secret" }
+            });
+
+        PipelineSecretReferences.InDocument(document, "test").ShouldContain(new PipelineSecretReference("PASSWORD", "plugin-source"));
+        PipelineSecretReferences.InDocument(document, "other").ShouldNotContain(reference => reference.Name == "PASSWORD");
+    }
+
+    [TestMethod]
     public void TryParse_WhenReferenceIsMalformed_ThenRejectsIt()
     {
         PipelineSecretReferences.TryParse("${secret.DB_PASSWORD}", out var name).ShouldBeTrue();
@@ -111,7 +141,7 @@ public sealed class PipelineSecretReferencesTests
             new PipelineSecretReference("HEADER", "api")
         };
 
-        PipelineSecretReferences.InDocument(document, "production").ToArray().ShouldBe(expected, ignoreOrder: true);
-        PipelineSecretReferences.InProvider(provider with { Authentication = "basic" }).ToArray().ShouldBe(expected, ignoreOrder: true);
+        PipelineSecretReferences.InDocument(document, "production").ShouldBe(expected, ignoreOrder: true);
+        PipelineSecretReferences.InProvider(provider with { Authentication = "basic" }).ShouldBe(expected, ignoreOrder: true);
     }
 }

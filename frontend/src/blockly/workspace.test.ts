@@ -214,7 +214,7 @@ describe('pipeline workspace', () => {
   it('rejects non-messaging providers on reactive triggers', () => {
     const trigger = workspace.newBlock('trigger_reactiveStart');
     connectProvider(trigger, workspace.newBlock('provider_csv'));
-    expect(() => compileTriggers(workspace)).toThrow('RabbitMQ or Kafka provider');
+    expect(() => compileTriggers(workspace)).toThrow('matching trigger capability');
   });
 
   it('provides a Kafka Compose template using the demo input and output topics', () => {
@@ -846,6 +846,20 @@ describe('pipeline workspace', () => {
   it('rejects malformed schemas before calling the backend', () => {
     workspace.getBlockById('csv-provider')!.data = JSON.stringify({ schema: [{ name: 'age', type: 'executable-code', nullable: false }] });
     expect(() => compileWorkspace(workspace)).toThrow('Define or discover');
+  });
+
+  it('round-trips an unavailable plugin provider without changing its opaque configuration', () => {
+    const config = { endpoint: '${env.ENDPOINT}', password: '${secret.PASSWORD}', options: { mode: 'safe' } };
+    const definition: Definition = { formatVersion: 1, steps: [
+      { type: 'read', id: 'read-plugin', provider: { providerType: 'plugin', id: 'plugin-source', moduleId: 'example.module', kindId: 'source',
+        configVersion: 3, config, schema: [{ name: 'id', type: 'string', nullable: false }] } },
+      { type: 'write', id: 'write-csv', provider: { providerType: 'csv', id: 'csv-output', path: 'output.csv', schema: [], delimiter: ',', hasHeader: true } },
+    ] };
+    Blockly.serialization.workspaces.load(definitionToWorkspace(definition) as never, workspace);
+
+    expect(compileWorkspace(workspace).steps[0]).toMatchObject({ provider: {
+      providerType: 'plugin', moduleId: 'example.module', kindId: 'source', configVersion: 3, config, schema: [{ name: 'id' }],
+    } });
   });
 
   it('round-trips the Oracle demo template without losing environment references', () => {

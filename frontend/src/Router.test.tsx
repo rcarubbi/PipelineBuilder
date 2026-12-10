@@ -16,6 +16,7 @@ vi.mock('./pipeline/api', () => ({ api: {
   logout: vi.fn().mockResolvedValue({ loggedOut: true }),
   users: vi.fn().mockResolvedValue({ users: [] }),
   createUser: vi.fn(),
+  providerPluginFrontends: vi.fn().mockResolvedValue([]),
   requestPasswordReset: vi.fn().mockResolvedValue({ message: 'If the account exists, a password-reset email has been sent.' }),
   resetPassword: vi.fn().mockResolvedValue({ reset: true }),
   confirmEmail: vi.fn().mockResolvedValue({ confirmed: true }),

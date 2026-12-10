@@ -15,13 +15,16 @@ using Polly.Retry;
 using PipelineBuilder.Infrastructure.Dashboard;
 using PipelineBuilder.Infrastructure.Email;
 using PipelineBuilder.Application.Interfaces;
+using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Application.UseCases.Runs;
+using PipelineBuilder.PluginSdk;
 using PipelineBuilder.Infrastructure.Files;
 using PipelineBuilder.Infrastructure.Health;
 using PipelineBuilder.Infrastructure.JobHandlers;
 using PipelineBuilder.Infrastructure.Persistence;
 using PipelineBuilder.Infrastructure.Scheduling;
 using PipelineBuilder.Infrastructure.Settings;
+using PipelineBuilder.Infrastructure.Providers;
 using TickerQ.DependencyInjection;
 
 namespace PipelineBuilder.Infrastructure;
@@ -57,11 +60,16 @@ public static class DependencyInjection
             .Validate(options => options.SmtpPort is > 0 and <= 65535, "Email:SmtpPort must be between 1 and 65535.")
             .ValidateOnStart();
         services.AddPipelineApiClient();
+        services.AddSingleton(ProviderPluginRegistry.Load(Path.GetFullPath(configuration["Plugins:Directory"] ??
+            Path.Combine(AppContext.BaseDirectory, "plugins"))));
+        services.AddSingleton<IProviderPluginFrontendCatalog, ProviderPluginFrontendCatalog>();
+        services.AddProviderPluginHttpClient();
         services.AddSingleton<ServerPaths>();
         services.AddScoped<IPipelineFiles>(provider => new PipelineFiles(provider.GetRequiredService<ServerPaths>(),
             provider.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline("postgres-input"),
             provider.GetRequiredService<PipelineApiClient>(), provider.GetRequiredService<IManagedFileCatalog>(),
-            provider.GetRequiredService<ILogger<PipelineFiles>>()));
+            provider.GetRequiredService<ILogger<PipelineFiles>>(), provider.GetRequiredService<ProviderPluginRegistry>(),
+            provider.GetRequiredService<IProviderPluginHttpClientFactory>(), provider.GetRequiredService<IProviderPluginEndpointPolicy>()));
         services.AddScoped<IManagedFileCatalog, ManagedFileCatalog>();
         services.AddDbContext<PipelineDbContext>(options => options.UseNpgsql(configuration.GetConnectionString(PipelineDbContext.ConnectionStringName)
             ?? throw new InvalidOperationException("Configure ConnectionStrings:Pipelines using user-secrets or environment variables.")));
@@ -102,6 +110,8 @@ public static class DependencyInjection
         services.AddHostedService<FileTriggerWorker>();
         services.AddHostedService<RabbitMqTriggerWorker>();
         services.AddHostedService<KafkaTriggerWorker>();
+        services.AddHostedService<ProviderPluginTriggerWorker>();
+        services.AddSingleton<ProviderPluginStopSubscriptions>();
         services.AddSingleton<RabbitMqStopSubscriptions>();
         services.AddSingleton<KafkaStopSubscriptions>();
         services.AddSingleton<IRunStopSubscriptions, ReactiveStopSubscriptions>();

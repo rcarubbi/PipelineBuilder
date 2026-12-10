@@ -1,4 +1,5 @@
 import type { BlockDefinition } from './types';
+import { providerKinds } from '../../pipeline/providers';
 
 export const providerDefinitions: BlockDefinition[] = [
   { type: 'provider_csv', message0: 'CSV %1 delimiter %2 header %3', args0: [
@@ -18,4 +19,7 @@ export const providerDefinitions: BlockDefinition[] = [
   { type: 'provider_mongodb', message0: 'MongoDB', output: 'DataProvider', colour: 165, tooltip: 'MongoDB data provider.' },
   { type: 'provider_rabbitmq', message0: 'RabbitMQ', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using RabbitMQ.' },
   { type: 'provider_kafka', message0: 'Kafka', output: 'DataProvider', colour: 165, tooltip: 'Consume or publish JSON messages using Kafka.' },
+  { type: 'provider_plugin', message0: 'Unavailable provider', output: 'DataProvider', colour: 165,
+    tooltip: 'This provider plugin is not included in the frontend release.' },
+  ...providerKinds().map(kind => kind.blockDefinition as BlockDefinition),
 ];

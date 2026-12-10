@@ -1,4 +1,5 @@
-import { isProviderType } from './providers';
+import { columnTypes } from './types';
+import { isProviderType, providerKind } from './providers';
 import type { Workspace } from 'blockly/core';
 import type { Column, DataProvider, Definition, PipelineDocument, PipelineTrigger, Step } from './types';
 
@@ -7,8 +8,20 @@ type WorkspaceTools = Pick<typeof import('../blockly/workspace'),
   'compileEnvironments' | 'saveWorkspace' | 'compileWorkspace' | 'compileTriggers'>;
 export type PipelineDraftSnapshot = Pick<PipelineDocument, 'name' | 'workspace' | 'environments'>;
 
+function hasUnavailablePluginKind(definition: Definition, triggers?: PipelineTrigger[]) {
+  const providerSteps = definition.steps.flatMap(step => step.type === 'read' || step.type === 'write' ||
+    step.type === 'lookup' || step.type === 'join' ? [step.provider] : []);
+  const triggerProviders = (triggers ?? []).flatMap(trigger =>
+    trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop' ? [trigger.provider] : []);
+  const unavailable = [...providerSteps, ...triggerProviders]
+    .some(provider => provider.providerType === 'plugin' && !providerKind(provider.moduleId, provider.kindId));
+  return unavailable;
+}
+
 export function restoreDesignerWorkspace(document: PipelineDocument, tools: WorkspaceTools) {
-  return { workspace: tools.restoreTriggerBlocks(tools.restoreEnvironmentBlocks(document.workspace, document.environments), document.triggers) };
+  const sourceWorkspace = hasUnavailablePluginKind(document.definition, document.triggers)
+    ? tools.definitionToWorkspace(document.definition, document.workspace) : document.workspace;
+  return { workspace: tools.restoreTriggerBlocks(tools.restoreEnvironmentBlocks(sourceWorkspace, document.environments), document.triggers) };
 }
 
 export function readPipelineDraft(name: string, workspace: Workspace, environment: string, tools: WorkspaceTools): PipelineDraftSnapshot {
@@ -29,11 +42,33 @@ function normalizedColumn(value: unknown): Column {
   return { ...value, nullable: value.nullable ?? false, precision: value.precision ?? 18, scale: value.scale ?? 2 } as Column;
 }
 
+function normalizePluginProvider(raw: unknown): Extract<DataProvider, { providerType: 'plugin' }> {
+  if (!isRecord(raw) || raw.providerType !== 'plugin' || typeof raw.id !== 'string')
+    throw new Error('Definition contains an invalid plugin provider.');
+  const validId = (id: unknown) => typeof id === 'string' && /^[a-z0-9][a-z0-9.-]{0,127}$/.test(id);
+  if (!validId(raw.moduleId) || !validId(raw.kindId) || typeof raw.configVersion !== 'number' ||
+      !Number.isSafeInteger(raw.configVersion) || raw.configVersion < 1 || !Object.hasOwn(raw, 'config') ||
+      !Array.isArray(raw.schema) || raw.schema.length < 1 || raw.schema.length > 200)
+    throw new Error('Definition contains an invalid plugin provider.');
+  const schema = raw.schema.map(normalizedColumn);
+  if (schema.some(column => typeof column.name !== 'string' || !column.name.trim() || !columnTypes.includes(column.type) ||
+      typeof column.nullable !== 'boolean') ||
+      new Set(schema.map(column => column.name)).size !== schema.length ||
+      schema.some(column => column.type === 'decimal' && (!Number.isInteger(column.precision) || column.precision! < 1 ||
+        column.precision! > 28 || !Number.isInteger(column.scale) || column.scale! < 0 || column.scale! > column.precision!)))
+    throw new Error('Plugin provider schema is invalid.');
+  return {
+    providerType: 'plugin', id: raw.id, moduleId: raw.moduleId as string, kindId: raw.kindId as string,
+    configVersion: raw.configVersion as number, config: raw.config, schema,
+  };
+}
+
 function normalizeDefinition(value: unknown): Definition {
   if (!isRecord(value) || value.formatVersion !== 1 || !Array.isArray(value.steps))
     throw new Error('Definition must use a supported format version and contain steps.');
   const normalizeProvider = (raw: unknown): DataProvider => {
     if (!isRecord(raw) || typeof raw.id !== 'string' || typeof raw.providerType !== 'string') throw new Error('Definition contains an invalid data provider.');
+    if (raw.providerType === 'plugin') return normalizePluginProvider(raw);
     const provider = { ...raw };
     if ('path' in provider) Object.assign(provider, typeof provider.path === 'string' && provider.pathExpression === undefined
       ? { path: 'expression', pathExpression: { kind: 'literal', id: `${provider.id}-path`, value: provider.path } } : {});
@@ -132,7 +167,8 @@ function normalizeTriggers(value: unknown): PipelineTrigger[] | undefined {
       return { id: trigger.id, type: 'pipeline', sourcePipelineId: trigger.sourcePipelineId, sourceEnvironment: trigger.sourceEnvironment,
         result: trigger.result, environments: trigger.environments as string[] };
     if ((trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop') && isRecord(trigger.provider))
-      return { id: trigger.id, type: trigger.type, provider: trigger.provider as unknown as DataProvider,
+      return { id: trigger.id, type: trigger.type,
+        provider: trigger.provider.providerType === 'plugin' ? normalizePluginProvider(trigger.provider) : trigger.provider as unknown as DataProvider,
         environments: trigger.environments as string[] };
     throw new Error('Pipeline contains an invalid trigger.');
   });
@@ -148,10 +184,14 @@ type ImportedWorkspace =
   | { kind: 'supplied'; workspace: Record<string, unknown> }
   | { kind: 'rebuild'; workspace?: Record<string, unknown> };
 
-async function reconcileImportedWorkspace(definition: Definition, source: ImportedWorkspace): Promise<Record<string, unknown>> {
+async function reconcileImportedWorkspace(definition: Definition, source: ImportedWorkspace,
+  environments: PipelineDocument['environments'], triggers?: PipelineTrigger[]): Promise<Record<string, unknown>> {
   const Blockly = await import('blockly/core');
-  const { compileWorkspace, definitionToWorkspace, saveWorkspace } = await import('../blockly/workspace');
-  const state = source.kind === 'supplied' ? source.workspace : definitionToWorkspace(definition, source.workspace);
+  const { compileWorkspace, definitionToWorkspace, restoreEnvironmentBlocks, restoreTriggerBlocks, saveWorkspace } =
+    await import('../blockly/workspace');
+  const unavailable = hasUnavailablePluginKind(definition, triggers);
+  let state = source.kind === 'supplied' && !unavailable ? source.workspace : definitionToWorkspace(definition, source.workspace);
+  if (unavailable) state = restoreTriggerBlocks(restoreEnvironmentBlocks(state, environments), triggers);
   const workspace = new Blockly.Workspace();
   try {
     let compiled: Definition;
@@ -198,19 +238,23 @@ export async function parseImport(text: string, fileName: string): Promise<Pipel
     const source = parsed.pipeline;
     if (typeof source.name !== 'string') throw new Error('Pipeline export is missing its name.');
     const definition = normalizeDefinition(source.definition);
-    const workspace = await reconcileImportedWorkspace(definition, importWorkspaceSource( source.workspace));
-    return { name: source.name, definition, workspace, environments: normalizeEnvironments(source.environments), triggers: normalizeTriggers(source.triggers) };
+    const environments = normalizeEnvironments(source.environments);
+    const triggers = normalizeTriggers(source.triggers);
+    const workspace = await reconcileImportedWorkspace(definition, importWorkspaceSource(source.workspace), environments, triggers);
+    return { name: source.name, definition, workspace, environments, triggers };
   }
 
   if (parsed.format !== undefined) throw new Error('Unsupported pipeline export format.');
   const definition = normalizeDefinition(parsed);
+  const triggers = normalizeTriggers(parsed.triggers);
+  const environments = parsed.environments === undefined
+    ? { default: Object.fromEntries(referencedVariables(definition).map(variable => [variable, ''])) }
+    : normalizeEnvironments(parsed.environments);
   return {
     name: fileNameWithoutExtension(fileName), definition,
-    workspace: await reconcileImportedWorkspace(definition, { kind: 'rebuild' }),
-    triggers: normalizeTriggers(parsed.triggers),
-    environments: parsed.environments === undefined
-      ? { default: Object.fromEntries(referencedVariables(definition).map(variable => [variable, ''])) }
-      : normalizeEnvironments(parsed.environments),
+    workspace: await reconcileImportedWorkspace(definition, { kind: 'rebuild' }, environments, triggers),
+    triggers,
+    environments,
   };
 }
 

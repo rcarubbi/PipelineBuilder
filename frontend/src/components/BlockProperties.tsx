@@ -3,7 +3,7 @@ import { ColumnEditor } from './ColumnEditor';
 import { IconButton } from './Icon';
 import type { Column, Mapping } from '../pipeline/types';
 import { blockSections } from './block-properties';
-import { providerLabel, providerTypes, providers } from '../pipeline/providers';
+import { providerLabel, providerTypes, providers, providerKindForBlock } from '../pipeline/providers';
 import { VariableModeField } from './VariableModeField';
 import { Input } from './ui/input';
 import { Select } from './ui/select';
@@ -23,8 +23,11 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
   function field(name: string, value: string) { block.setFieldValue(value, name); onChange(); }
   function data(changes: BlockData) { updateBlockData(block, changes); onChange(); }
   const configuration = getBlockData(block);
+  const providerKind = providerKindForBlock(block.type);
+  const PluginProperties = providerKind?.Properties;
   const mappings = configuration.mappings ?? [];
-  const title = (Object.fromEntries([...providerTypes.map(type => [providers[type].blockType, `${providerLabel(type)} provider`]),
+  const title = providerKind ? `${providerKind.label} provider` : block.type === 'provider_plugin'
+    ? `Unavailable provider ${configuration.moduleId ?? ''}/${configuration.kindId ?? ''}` : (Object.fromEntries([...providerTypes.map(type => [providers[type].blockType, `${providerLabel(type)} provider`]),
     ['pipeline_read', 'Read action'], ['pipeline_write', 'Write action']]) as Record<string, string>)[block.type] ??
     block.type.replace('pipeline_', '').replace('predicate_', '');
   const role = providerRole(block);
@@ -72,6 +75,12 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
     {(['provider_parquet', 'provider_excel'].includes(block.type) && providerInput) && <>
       <IconButton icon="search" label="Discover schema" onClick={onDiscover} />
       <ColumnEditor columns={configuration.schema ?? []} onChange={schema => data({ schema })} />
+    </>}
+    {PluginProperties && <PluginProperties block={block} inputSchema={inputSchema} onChange={onChange}
+      onDiscover={onDiscover} role={role} />}
+    {block.type === 'provider_plugin' && <>
+      <p>This pipeline references an extension that is not included in this frontend release. Its saved configuration is preserved.</p>
+      {configuration.schema?.length ? <p>Saved static schema: {configuration.schema.map(column => column.name).join(', ')}</p> : null}
     </>}
     {blockSections.filter(section => section.matches(block)).map(({ Component }, index) => <Component key={index} {...sectionProps} />)}
   </section>;

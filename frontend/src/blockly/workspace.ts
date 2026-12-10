@@ -57,7 +57,7 @@ export const toolbox = {
   kind: 'categoryToolbox', contents: [
     { kind: 'category', name: 'Triggers', colour: '45', contents: ['trigger_schedule', 'trigger_file', 'trigger_pipeline', 'trigger_reactiveStart', 'trigger_reactiveStop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Data providers', colour: '165', contents: [...providerBlockTypes].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Data providers', colour: '165', contents: providerBlockTypes().map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null', 'criteria_end_of_input', 'criteria_manual_stop'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
@@ -169,8 +169,9 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
       }
       if (block.type === 'trigger_reactiveStart' || block.type === 'trigger_reactiveStop') {
         const providerBlock = block.getInputTargetBlock('PROVIDER');
-        if (!providerBlock || !isTriggerProviderBlockType(providerBlock.type))
-          throw new Error('Connect a RabbitMQ or Kafka provider to every reactive trigger.');
+        const triggerKind = block.type === 'trigger_reactiveStart' ? 'start' : 'stop';
+        if (!providerBlock || !isTriggerProviderBlockType(providerBlock.type, triggerKind))
+          throw new Error('Connect a provider with the matching trigger capability to every reactive trigger.');
         const provider = compileProvider(providerBlock, block.type === 'trigger_reactiveStop' ? 'write' : 'read');
         if (provider.providerType === 'rabbitmq') validateRabbitTrigger(block.type === 'trigger_reactiveStart' ? 'start' : 'stop', provider);
         return [block.type === 'trigger_reactiveStart'
@@ -332,7 +333,8 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
       : trigger.type === 'reactiveStart' ? 'trigger_reactiveStart' : trigger.type === 'reactiveStop' ? 'trigger_reactiveStop'
         : 'trigger_pipeline';
     const provider = trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop'
-      ? { block: serializeProvider(trigger.provider, () => ({ block: { type: 'value_literal', fields: { VALUE: '' } } })) }
+      ? { block: serializeProvider(trigger.provider, () => ({ block: { type: 'value_literal', fields: { VALUE: '' } } }),
+        trigger.type === 'reactiveStop' ? 'write' : 'read') }
       : null;
     const inputs = provider ? { PROVIDER: provider } : {};
     if (existingBlock) {
@@ -418,7 +420,19 @@ export function definitionToWorkspace(definition: Definition, previousWorkspace?
       }
   };
   previousBlocks.forEach(collectPositions);
-  for (const block of blocks) if (typeof block.id === 'string' && positions.has(block.id)) Object.assign(block, positions.get(block.id));
+  const applyPositions = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.id === 'string' && positions.has(item.id)) Object.assign(item, positions.get(item.id));
+    if (item.next && typeof item.next === 'object' && !Array.isArray(item.next)) applyPositions((item.next as Record<string, unknown>).block);
+    if (item.inputs && typeof item.inputs === 'object' && !Array.isArray(item.inputs))
+      for (const input of Object.values(item.inputs as Record<string, unknown>)) if (input && typeof input === 'object' && !Array.isArray(input)) {
+        const connection = input as Record<string, unknown>;
+        applyPositions(connection.block);
+        applyPositions(connection.shadow);
+      }
+  };
+  blocks.forEach(applyPositions);
   const surroundingBlocks = previousBlocks.filter(block => typeof block.type === 'string' &&
     (block.type.startsWith('trigger_') || block.type === 'define_environment'));
   const variables = (definition.variables ?? []).map((variable, index) => ({

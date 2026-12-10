@@ -2,6 +2,9 @@ using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.Validation;
 using PipelineBuilder.Domain.Pipelines;
+using PipelineBuilder.PluginSdk;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace PipelineBuilder.Application.Providers;
 
@@ -137,7 +140,10 @@ public static class DataProviderModules
                 Username = r.Text(kafka.Username), Password = r.Text(kafka.Password), InitialOffset = r.Text(kafka.InitialOffset),
                 AcknowledgmentMode = r.Text(kafka.AcknowledgmentMode), InvalidMessageBehavior = r.Text(kafka.InvalidMessageBehavior),
                 KeyColumn = kafka.KeyColumn is null ? null : r.Text(kafka.KeyColumn), Schema = r.Columns(kafka.Schema)
-            })
+            }),
+        DataProviderModule.For<PluginProviderRecord>(ProviderTypes.Plugin, false,
+            plugin => ValidPluginProvider(plugin), _ => false,
+            (plugin, resolver) => plugin with { Config = ResolvePluginConfiguration(plugin.Config, resolver) })
     ];
 
     public static DataProviderModule? Find(DataProviderRecord? provider) =>
@@ -145,6 +151,48 @@ public static class DataProviderModules
 
     public static DataProviderRecord Resolve(DataProviderRecord provider, TextResolver resolver) =>
         (Find(provider) ?? throw new PipelineDataException("Unsupported data provider.", provider.Id)).Resolve(provider, resolver);
+
+    private static bool ValidPluginProvider(PluginProviderRecord provider)
+    {
+        if (!ValidPluginId(provider.ModuleId) || !ValidPluginId(provider.KindId) ||
+            provider.ConfigVersion < 1 ||
+            !DataProviderRecordRules.ValidColumns(provider.Schema) || provider.Config.ValueKind == JsonValueKind.Undefined)
+            return false;
+        try { return provider.Config.GetRawText().Length <= 65536; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static bool ValidPluginId(string? id) => System.Text.RegularExpressions.Regex.IsMatch(id ?? "", "^[a-z0-9][a-z0-9.-]{0,127}$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+
+    private static JsonElement ResolvePluginConfiguration(JsonElement config, TextResolver resolver)
+    {
+        var node = JsonNode.Parse(config.GetRawText());
+        return JsonSerializer.SerializeToElement(ResolveNode(node, resolver));
+    }
+
+    private static JsonNode? ResolveNode(JsonNode? node, TextResolver resolver)
+    {
+        if (node is JsonObject obj)
+        {
+            JsonObject resolved = new();
+            foreach (var pair in obj)
+            {
+                var key = resolver.Text(pair.Key);
+                if (resolved.ContainsKey(key)) throw new PipelineDataException("Plugin configuration keys collide after environment resolution.");
+                resolved.Add(key, ResolveNode(pair.Value, resolver));
+            }
+            return resolved;
+        }
+        if (node is JsonArray array)
+        {
+            JsonArray resolved = new();
+            foreach (var item in array) resolved.Add(ResolveNode(item, resolver));
+            return resolved;
+        }
+        return node is JsonValue value && value.TryGetValue<string>(out var text)
+            ? JsonValue.Create(resolver.Text(text)) : node?.DeepClone();
+    }
 
     private static bool IsValidSqlDestination(PostgresProviderRecord sql)
     {
@@ -196,8 +244,9 @@ public static class DataProviderModules
         if (scheme < 0) return false;
         var slash = connectionUri.IndexOf('/', scheme + 3);
         var question = connectionUri.IndexOf('?', scheme + 3);
-        var end = slash < 0 ? question : question < 0 ? slash : Math.Min(slash, question);
-        if (end < 0) end = connectionUri.Length;
+        var end = connectionUri.Length;
+        if (slash >= 0) end = slash;
+        if (question >= 0 && question < end) end = question;
         return connectionUri.AsSpan(scheme + 3, end - scheme - 3).Contains('@');
     }
 

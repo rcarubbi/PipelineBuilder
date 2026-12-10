@@ -32,10 +32,23 @@ internal static class PipelineProviderValidation
 
     public static Column[] GetSchema(DataProvider provider) => (provider as IProviderSchema)?.Schema ?? [];
 
-    public static void ValidateSource(DataProvider provider, List<PipelineIssue> issues) => RulesFor(provider).Source(provider, issues);
+    public static void ValidateSource(DataProvider provider, List<PipelineIssue> issues)
+    {
+        if (provider is PluginDataProvider plugin)
+        {
+            if (string.IsNullOrWhiteSpace(plugin.ModuleId) || string.IsNullOrWhiteSpace(plugin.KindId) ||
+                plugin.ConfigVersion < 1 || string.IsNullOrWhiteSpace(plugin.ConfigJson))
+                issues.Add(new(plugin.Id, "Configure a valid plugin provider."));
+            return;
+        }
+        RulesFor(provider).Source(provider, issues);
+    }
 
-    public static void ValidateDestination(DataProvider provider, Column[] output, List<PipelineIssue> issues) =>
+    public static void ValidateDestination(DataProvider provider, Column[] output, List<PipelineIssue> issues)
+    {
+        if (provider is PluginDataProvider) return;
         RulesFor(provider).Destination(provider, output, issues);
+    }
 
     private static Rules RulesFor(DataProvider provider) => ByType.TryGetValue(provider.GetType(), out var rules)
         ? rules : throw new InvalidOperationException($"No validation rules are registered for {provider.GetType().Name}.");

@@ -114,6 +114,7 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
         SqliteProviderRecord => "SQLite",
         OracleProviderRecord => "Oracle",
         MongoProviderRecord => "MongoDB",
+        PluginProviderRecord plugin => $"plugin {plugin.ModuleId}/{plugin.KindId}",
         _ => "data provider"
     };
 }

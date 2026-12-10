@@ -12,6 +12,7 @@ export type BlockData = {
   rightSchema?: Column[]; keys?: { leftColumn: string; rightColumn: string }[];
   joinColumns?: { source: string; target: Column }[]; joinType?: 'Inner' | 'Left'; format?: 'csv' | 'parquet'; hasHeader?: boolean;
   managedInputPath?: string; managedInputName?: string; managedInputId?: string;
+   moduleId?: string; kindId?: string; configVersion?: number; config?: unknown;
 };
 
 export function getBlockData(block: Block): BlockData {

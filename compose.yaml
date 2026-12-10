@@ -191,6 +191,7 @@ services:
       HOME: /home/app
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:8080
+      Plugins__Directory: /app/plugins
       PipelineSecrets__EncryptionKey: ${PIPELINE_SECRETS_KEY:-}
       ConnectionStrings__Pipelines: Host=postgres;Port=5432;Database=pipelines;Username=pipelines;Password=local-development-only
       Cors__AllowedOrigins__0: http://localhost:5173
@@ -204,7 +205,8 @@ services:
       PipelinePostgres__AllowedHosts: demo-postgres
       PipelineDatabase__AllowedHosts: sqlserver,oracle,mongodb
       Files__DatabaseRoot: /app/data/databases
-      PipelineApi__AllowedHosts: sample-api
+      # Local only: user-authored pipelines may target private or reserved destinations.
+      PipelineApi__AllowedHosts: "*"
       PipelineRabbitMq__AllowedHosts: rabbitmq
       PipelineKafka__AllowedHosts: kafka
       PipelineKafka__AllowUnrestrictedBrokerDiscovery: "true"
@@ -214,6 +216,7 @@ services:
       - ./data/input:/app/data/input
       - ./data/input/managed:/app/data/input/managed
       - ./data/output:/app/data/output
+      - ./artifacts/plugins:/app/plugins:ro
       - demo-sqlite-data:/app/data/databases
       - pipeline-keys:/home/app/.aspnet/DataProtection-Keys
     depends_on:

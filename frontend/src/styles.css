@@ -1020,6 +1020,10 @@ legend { color: #526a66; }
 :root[data-theme="dark"] .template-category-choice:hover, :root[data-theme="dark"] .template-category-choice:focus-visible,
 :root[data-theme="dark"] .template-choice:hover, :root[data-theme="dark"] .template-choice:focus-visible { border-color: #58c5b0; outline-color: #d2a83e; }
 :root[data-theme="dark"] .template-category-icon, :root[data-theme="dark"] .template-choice-icon { background: #203c35; color: #9fe3d2; }
+.template-category-icon.has-logo, .template-choice-icon.has-logo { background: #fff; }
+.template-category-icon.has-logo img, .template-choice-icon.has-logo img {
+  display: block; width: 100%; height: 100%; padding: .12rem; border-radius: 4px; object-fit: contain;
+}
 :root[data-theme="dark"] .template-category-choice small, :root[data-theme="dark"] .template-list-heading > span { color: #b9cbc3; }
 :root[data-theme="dark"] .template-search { border-color: #536b63; background: #17231f; color: #b9cbc3; }
 :root[data-theme="dark"] .template-search input { color: #e5eee9; }

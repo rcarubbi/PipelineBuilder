@@ -29,7 +29,7 @@ export const stepCompilers: Record<string, StepCompiler> = {
     const providerBlock = block.getInputTargetBlock('PROVIDER');
     if (!providerBlock) throw new Error('Connect a destination provider to Write.');
     const provider = c.compileProvider(providerBlock, 'write');
-    if (!providers[provider.providerType]?.canWrite) throw new Error(writeSupportMessage);
+    if (provider.providerType === 'plugin' || !providers[provider.providerType]?.canWrite) throw new Error(writeSupportMessage);
     steps.push({ type: 'write', id: block.id, provider });
   },
   pipeline_map: (block, steps) => {
