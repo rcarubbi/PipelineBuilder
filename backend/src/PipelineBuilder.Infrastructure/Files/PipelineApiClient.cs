@@ -435,5 +435,5 @@ public sealed class PipelineApiClient(HttpClient client, IOptions<PipelineApiOpt
         left.Host.Equals(right.Host, StringComparison.OrdinalIgnoreCase) && left.Port == right.Port;
 
     private static string? Secret(string? reference, IReadOnlyDictionary<string, string> secrets, string blockId) =>
-        PipelineSecretResolver.Resolve(reference, secrets, blockId);
+        PipelineSecretResolver.ResolveExpression(reference, secrets, blockId);
 }

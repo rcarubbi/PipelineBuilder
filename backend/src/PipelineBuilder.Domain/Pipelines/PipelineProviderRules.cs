@@ -51,8 +51,8 @@ internal static class PipelineProviderRules
             ProviderSettings.SslPrefer or ProviderSettings.SslRequire or ProviderSettings.SslVerifyCA or ProviderSettings.SslVerifyFull))
             issues.Add(new(provider.Id, "Choose a supported SQL SSL mode."));
         if (provider.Query.Length > 65536) issues.Add(new(provider.Id, "SQL query is limited to 64 KiB."));
-        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.IsSecretReference(provider.Password))
-            issues.Add(new(provider.Id, "SQL passwords must use a server-side ${secret.NAME} reference."));
+        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.ContainsSecretReference(provider.Password))
+            issues.Add(new(provider.Id, "SQL passwords must use a secret expression."));
     }
 
     public static void ValidateMessageDestination(MessageDataProvider provider, List<PipelineIssue> issues)
@@ -87,8 +87,8 @@ internal static class PipelineProviderRules
             issues.Add(new(provider.Id, "Message provider needs a host, username and virtual host."));
         if (!PipelineProviderValidation.HasVariable(provider.Port) && !PipelineProviderValidation.IsValidPort(provider.Port))
             issues.Add(new(provider.Id, "Message provider port must be between 1 and 65535."));
-        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.IsSecretReference(provider.Password))
-            issues.Add(new(provider.Id, "Message provider passwords must use a server-side ${secret.NAME} reference."));
+        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.ContainsSecretReference(provider.Password))
+            issues.Add(new(provider.Id, "Message provider passwords must use a secret expression."));
     }
 
     public static void ValidateKafkaSource(KafkaDataProvider provider, List<PipelineIssue> issues)
@@ -121,13 +121,13 @@ internal static class PipelineProviderRules
             issues.Add(new(provider.Id, "Kafka needs bootstrap servers and a topic."));
         if (provider.SecurityProtocol is not ("Plaintext" or "Ssl" or "SaslPlaintext" or "SaslSsl"))
             issues.Add(new(provider.Id, "Choose a supported Kafka security protocol."));
-        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.IsSecretReference(provider.Password))
-            issues.Add(new(provider.Id, "Kafka passwords must use a server-side ${secret.NAME} reference."));
+        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.ContainsSecretReference(provider.Password))
+            issues.Add(new(provider.Id, "Kafka passwords must use a secret expression."));
         if (provider.SecurityProtocol is "SaslPlaintext" or "SaslSsl")
         {
             if (provider.SaslMechanism is not ("Plain" or "ScramSha256" or "ScramSha512"))
                 issues.Add(new(provider.Id, "Choose a supported Kafka SASL mechanism."));
-            if (string.IsNullOrWhiteSpace(provider.Username) || !PipelineProviderValidation.IsSecretReference(provider.Password))
+            if (string.IsNullOrWhiteSpace(provider.Username) || !PipelineProviderValidation.ContainsSecretReference(provider.Password))
                 issues.Add(new(provider.Id, "Kafka SASL needs a username and a server-side password secret."));
         }
     }
@@ -163,8 +163,8 @@ internal static class PipelineProviderRules
         if (provider.Headers?.Count > 50 || provider.Headers?.Any(header => header.Key.Length > 128 || header.Value.Length > 4096 ||
             (header.Key.Equals(HttpHeaderNames.Authorization, StringComparison.OrdinalIgnoreCase) ||
              header.Key.Contains(HttpHeaderNames.ApiKey, StringComparison.OrdinalIgnoreCase)) &&
-            !PipelineProviderValidation.IsSecretReference(header.Value)) == true)
-            issues.Add(new(provider.Id, "Sensitive HTTP headers must use ${secret.NAME}; values are limited to 4096 characters and 50 headers."));
+             !PipelineProviderValidation.ContainsSecretReference(header.Value)) == true)
+            issues.Add(new(provider.Id, "Sensitive HTTP headers must contain a secret expression; values are limited to 4096 characters and 50 headers."));
         if (!PipelineProviderValidation.HasVariable(provider.Authentication) && provider.Authentication is not
             (ProviderSettings.AuthenticationNone or ProviderSettings.AuthenticationBasic or ProviderSettings.AuthenticationBearer or
              ProviderSettings.AuthenticationApiKey or ProviderSettings.AuthenticationOAuth2))
@@ -172,11 +172,11 @@ internal static class PipelineProviderRules
         if (provider.Authentication == ProviderSettings.AuthenticationOAuth2 && (string.IsNullOrWhiteSpace(provider.OAuthTokenUrl) ||
             string.IsNullOrWhiteSpace(provider.ClientId) || string.IsNullOrWhiteSpace(provider.ClientSecret)))
             issues.Add(new(provider.Id, "OAuth 2.0 Client Credentials requires token URL, client ID and client secret."));
-        if (provider.Authentication == ProviderSettings.AuthenticationBasic && !PipelineProviderValidation.IsSecretReference(provider.Password) ||
-            provider.Authentication == ProviderSettings.AuthenticationBearer && !PipelineProviderValidation.IsSecretReference(provider.Token) ||
-            provider.Authentication == ProviderSettings.AuthenticationApiKey && !PipelineProviderValidation.IsSecretReference(provider.ApiKey) ||
-            provider.Authentication == ProviderSettings.AuthenticationOAuth2 && !PipelineProviderValidation.IsSecretReference(provider.ClientSecret))
-            issues.Add(new(provider.Id, "Credentials must use a server-side ${secret.NAME} reference."));
+        if (provider.Authentication == ProviderSettings.AuthenticationBasic && !PipelineProviderValidation.ContainsSecretReference(provider.Password) ||
+            provider.Authentication == ProviderSettings.AuthenticationBearer && !PipelineProviderValidation.ContainsSecretReference(provider.Token) ||
+            provider.Authentication == ProviderSettings.AuthenticationApiKey && !PipelineProviderValidation.ContainsSecretReference(provider.ApiKey) ||
+            provider.Authentication == ProviderSettings.AuthenticationOAuth2 && !PipelineProviderValidation.ContainsSecretReference(provider.ClientSecret))
+            issues.Add(new(provider.Id, "Credentials must contain a secret expression."));
     }
 
     public static void ValidateSqlDestination(SqlDataProvider provider, Column[] output, List<PipelineIssue> issues)
@@ -187,8 +187,8 @@ internal static class PipelineProviderRules
         if (!PipelineProviderValidation.HasVariable(provider.SslMode) && provider.SslMode is not (ProviderSettings.SslDisable or
             ProviderSettings.SslPrefer or ProviderSettings.SslRequire or ProviderSettings.SslVerifyCA or ProviderSettings.SslVerifyFull))
             issues.Add(new(provider.Id, "Choose a supported SQL SSL mode."));
-        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.IsSecretReference(provider.Password))
-            issues.Add(new(provider.Id, "SQL passwords must use a server-side ${secret.NAME} reference."));
+        if (!string.IsNullOrEmpty(provider.Password) && !PipelineProviderValidation.ContainsSecretReference(provider.Password))
+            issues.Add(new(provider.Id, "SQL passwords must use a secret expression."));
         if (string.IsNullOrWhiteSpace(provider.TargetSchema) || string.IsNullOrWhiteSpace(provider.TargetTable))
             issues.Add(new(provider.Id, "SQL destination schema and table are required."));
         if (provider.WriteMode is not (ProviderSettings.SqlWriteInsert or ProviderSettings.SqlWriteUpsert))
@@ -292,8 +292,8 @@ internal static class PipelineProviderRules
             issues.Add(new(id, $"{label} input needs a host, database/service and username."));
         if (!PipelineProviderValidation.HasVariable(port) && !PipelineProviderValidation.IsValidPort(port))
             issues.Add(new(id, $"{label} port must be between 1 and 65535."));
-        if (!string.IsNullOrEmpty(password) && !PipelineProviderValidation.IsSecretReference(password))
-            issues.Add(new(id, $"{label} passwords must use a server-side ${{secret.NAME}} reference."));
+        if (!string.IsNullOrEmpty(password) && !PipelineProviderValidation.ContainsSecretReference(password))
+            issues.Add(new(id, $"{label} passwords must contain a secret expression."));
         if (string.IsNullOrWhiteSpace(query)) issues.Add(new(id, $"{label} input query is required."));
         if (query.Length > 65536) issues.Add(new(id, $"{label} query is limited to 64 KiB."));
         ValidateSourceSchema(id, label, schema, issues);
@@ -307,8 +307,8 @@ internal static class PipelineProviderRules
             issues.Add(new(id, $"{label} destination needs a host, database/service and username."));
         if (!PipelineProviderValidation.HasVariable(port) && !PipelineProviderValidation.IsValidPort(port))
             issues.Add(new(id, $"{label} port must be between 1 and 65535."));
-        if (!string.IsNullOrEmpty(password) && !PipelineProviderValidation.IsSecretReference(password))
-            issues.Add(new(id, $"{label} passwords must use a server-side ${{secret.NAME}} reference."));
+        if (!string.IsNullOrEmpty(password) && !PipelineProviderValidation.ContainsSecretReference(password))
+            issues.Add(new(id, $"{label} passwords must contain a secret expression."));
         if (string.IsNullOrWhiteSpace(targetSchema) || string.IsNullOrWhiteSpace(targetTable))
             issues.Add(new(id, $"{label} destination schema and table are required."));
         ValidateWriteOptions(id, label, writeMode, destination, allowStaging, issues);
@@ -365,8 +365,8 @@ internal static class PipelineProviderRules
         if (string.IsNullOrWhiteSpace(provider.ConnectionUri) || provider.ConnectionUri.Length > 65536 ||
             string.IsNullOrWhiteSpace(provider.Database))
             issues.Add(new(provider.Id, "MongoDB needs a connection URI and database."));
-        if (provider.ConnectionUri.Contains('@') && !PipelineProviderValidation.IsSecretReference(provider.ConnectionUri))
-            issues.Add(new(provider.Id, "MongoDB connection URIs containing credentials must be stored as a ${secret.NAME} reference."));
+        if (provider.ConnectionUri.Contains('@') && !PipelineProviderValidation.ContainsSecretReference(provider.ConnectionUri))
+            issues.Add(new(provider.Id, "MongoDB connection URIs containing credentials must contain a secret expression."));
     }
 
     private static void ValidateMongoPipeline(string id, string query, List<PipelineIssue> issues)

@@ -4,7 +4,6 @@ using PipelineBuilder.Application.Validation;
 using PipelineBuilder.Domain.Pipelines;
 using PipelineBuilder.PluginSdk;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace PipelineBuilder.Application.Providers;
 
@@ -28,7 +27,8 @@ public static class DataProviderModules
             csv => DataProviderRecordRules.ValidOutputPath(csv.Path) && DataProviderRecordRules.ValidDelimiter(csv.Delimiter),
             (csv, r) => csv with
             {
-                Path = r.Path(csv.Path, csv.PathExpression), PathExpression = null, Delimiter = r.Text(csv.Delimiter),
+                Path = r.RuntimePath(csv.Path, csv.PathExpression), PathExpression = null,
+                Delimiter = csv.DelimiterExpression is null ? r.Text(csv.Delimiter) : RuntimeTextResolver.Resolve(csv.DelimiterExpression, r), DelimiterExpression = null,
                 HasHeader = r.Boolean(csv.HasHeader, csv.HasHeaderVariable), HasHeaderVariable = null, Schema = r.Columns(csv.Schema)
             }),
         DataProviderModule.For<ExcelProviderRecord>(ProviderTypes.Excel, true,
@@ -36,7 +36,8 @@ public static class DataProviderModules
             excel => DataProviderRecordRules.ValidOutputPath(excel.Path) && !string.IsNullOrWhiteSpace(excel.Sheet),
             (excel, r) => excel with
             {
-                Path = r.Path(excel.Path, excel.PathExpression), PathExpression = null, Sheet = r.Text(excel.Sheet),
+                Path = r.RuntimePath(excel.Path, excel.PathExpression), PathExpression = null,
+                Sheet = excel.SheetExpression is null ? r.Text(excel.Sheet) : RuntimeTextResolver.Resolve(excel.SheetExpression, r), SheetExpression = null,
                 HasHeader = r.Boolean(excel.HasHeader, excel.HasHeaderVariable), HasHeaderVariable = null, Schema = excel.Schema?.Select(r.Column).ToArray()
             }),
         DataProviderModule.For<ParquetProviderRecord>(ProviderTypes.Parquet, true,
@@ -44,7 +45,7 @@ public static class DataProviderModules
             parquet => DataProviderRecordRules.ValidOutputPath(parquet.Path),
             (parquet, r) => parquet with
             {
-                Path = r.Path(parquet.Path, parquet.PathExpression), PathExpression = null, Schema = parquet.Schema?.Select(r.Column).ToArray()
+                Path = r.RuntimePath(parquet.Path, parquet.PathExpression), PathExpression = null, Schema = parquet.Schema?.Select(r.Column).ToArray()
             }),
         DataProviderModule.For<ApiProviderRecord>(ProviderTypes.Http, true,
             http => !string.IsNullOrWhiteSpace(http.Url) && DataProviderRecordRules.ValidColumns(http.Schema),
@@ -142,8 +143,8 @@ public static class DataProviderModules
                 KeyColumn = kafka.KeyColumn is null ? null : r.Text(kafka.KeyColumn), Schema = r.Columns(kafka.Schema)
             }),
         DataProviderModule.For<PluginProviderRecord>(ProviderTypes.Plugin, false,
-            plugin => ValidPluginProvider(plugin), _ => false,
-            (plugin, resolver) => plugin with { Config = ResolvePluginConfiguration(plugin.Config, resolver) })
+             plugin => ValidPluginProvider(plugin), _ => false,
+             (plugin, _) => plugin)
     ];
 
     public static DataProviderModule? Find(DataProviderRecord? provider) =>
@@ -164,35 +165,6 @@ public static class DataProviderModules
 
     private static bool ValidPluginId(string? id) => System.Text.RegularExpressions.Regex.IsMatch(id ?? "", "^[a-z0-9][a-z0-9.-]{0,127}$",
         System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-
-    private static JsonElement ResolvePluginConfiguration(JsonElement config, TextResolver resolver)
-    {
-        var node = JsonNode.Parse(config.GetRawText());
-        return JsonSerializer.SerializeToElement(ResolveNode(node, resolver));
-    }
-
-    private static JsonNode? ResolveNode(JsonNode? node, TextResolver resolver)
-    {
-        if (node is JsonObject obj)
-        {
-            JsonObject resolved = new();
-            foreach (var pair in obj)
-            {
-                var key = resolver.Text(pair.Key);
-                if (resolved.ContainsKey(key)) throw new PipelineDataException("Plugin configuration keys collide after environment resolution.");
-                resolved.Add(key, ResolveNode(pair.Value, resolver));
-            }
-            return resolved;
-        }
-        if (node is JsonArray array)
-        {
-            JsonArray resolved = new();
-            foreach (var item in array) resolved.Add(ResolveNode(item, resolver));
-            return resolved;
-        }
-        return node is JsonValue value && value.TryGetValue<string>(out var text)
-            ? JsonValue.Create(resolver.Text(text)) : node?.DeepClone();
-    }
 
     private static bool IsValidSqlDestination(PostgresProviderRecord sql)
     {

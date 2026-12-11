@@ -54,5 +54,5 @@ internal sealed class ApiRequestAuthenticationHandler : DelegatingHandler
     }
 
     private static string? ResolveSecret(string? reference, IReadOnlyDictionary<string, string> secrets, string blockId) =>
-        PipelineSecretResolver.Resolve(reference, secrets, blockId);
+        PipelineSecretResolver.ResolveExpression(reference, secrets, blockId);
 }

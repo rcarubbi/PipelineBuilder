@@ -6,12 +6,10 @@ export const predicateDefinitions: BlockDefinition[] = [
     tooltip: 'Stop when the source has no more records; RabbitMQ ends after its idle timeout.' },
   { type: 'criteria_manual_stop', message0: 'manual stop', output: 'Boolean', colour: 285,
     tooltip: 'Keep reading through idle periods until an operator stops the run. Valid only for messaging providers.' },
-  { type: 'predicate_compare', message0: 'column %1 override %2 %3 value %4 override %5', args0: [
-    { type: 'field_input', name: 'COLUMN', text: 'age' },
-    { type: 'input_value', name: 'COLUMN_EXPRESSION', check: 'String' },
+  { type: 'predicate_compare', message0: 'column %1 %2 value %3', args0: [
+    { type: 'input_value', name: 'COLUMN', check: 'String' },
     { type: 'field_dropdown', name: 'OP', options: [['=', 'equal'], ['≠', 'notEqual'], ['>', 'greater'], ['≥', 'greaterOrEqual'], ['<', 'less'], ['≤', 'lessOrEqual']] },
-    { type: 'field_input', name: 'VALUE', text: '18' },
-    { type: 'input_value', name: 'VALUE_EXPRESSION', check: 'String' },
+    { type: 'input_value', name: 'VALUE', check: 'String' },
   ], output: 'Boolean', colour: 285 },
   { type: 'predicate_logic', message0: '%1 %2 %3', args0: [
     { type: 'input_value', name: 'LEFT', check: 'Boolean' },
@@ -20,7 +18,7 @@ export const predicateDefinitions: BlockDefinition[] = [
   ], output: 'Boolean', colour: 285 },
   { type: 'predicate_not', message0: 'NOT %1', args0: [{ type: 'input_value', name: 'VALUE', check: 'Boolean' }], output: 'Boolean', colour: 285 },
   { type: 'predicate_null', message0: 'column %1 %2', args0: [
-    { type: 'field_input', name: 'COLUMN', text: 'age' },
+    { type: 'input_value', name: 'COLUMN', check: 'String' },
     { type: 'field_dropdown', name: 'IS_NULL', options: [['is null', 'TRUE'], ['is not null', 'FALSE']] },
   ], output: 'Boolean', colour: 285 },
 ];
@@ -31,8 +29,8 @@ type IdFactory = (prefix: 'predicate' | 'criteria') => string;
 export function predicateToBlock(predicate: Predicate, textBlock: TextBlock, id: IdFactory): SerializedBlock {
   const next = (child: Predicate) => predicateToBlock(child, textBlock, id);
   switch (predicate.kind) {
-    case 'compare': return { type: 'predicate_compare', id: id('predicate'), data: JSON.stringify({ predicate: { operatorVariable: predicate.operatorVariable ?? '' } }), fields: { COLUMN: predicate.column, OP: predicate.operator, VALUE: predicate.value }, inputs: { ...(predicate.columnExpression ? { COLUMN_EXPRESSION: { block: textBlock(predicate.columnExpression) } } : {}), ...(predicate.valueExpression ? { VALUE_EXPRESSION: { block: textBlock(predicate.valueExpression) } } : {}) } };
-    case 'null': return { type: 'predicate_null', id: id('predicate'), data: JSON.stringify({ predicate: { isNullVariable: predicate.isNullVariable ?? '' } }), fields: { COLUMN: predicate.column, IS_NULL: predicate.isNull ? 'TRUE' : 'FALSE' } };
+    case 'compare': return { type: 'predicate_compare', id: id('predicate'), data: JSON.stringify({ predicate: { operatorVariable: predicate.operatorVariable ?? '' } }), fields: { OP: predicate.operator }, inputs: { COLUMN: { block: textBlock(predicate.columnExpression ?? { kind: 'literal', id: `${predicate.column}-column`, value: predicate.column }) }, VALUE: { block: textBlock(predicate.valueExpression ?? { kind: 'literal', id: `${predicate.value}-value`, value: predicate.value }) } } };
+    case 'null': return { type: 'predicate_null', id: id('predicate'), data: JSON.stringify({ predicate: { isNullVariable: predicate.isNullVariable ?? '' } }), fields: { IS_NULL: predicate.isNull ? 'TRUE' : 'FALSE' }, inputs: { COLUMN: { block: textBlock({ kind: 'literal', id: `${predicate.column}-column`, value: predicate.column }) } } };
     case 'logical':
       if (predicate.operator === 'not' && predicate.children.length === 1)
         return { type: 'predicate_not', id: id('predicate'), inputs: { VALUE: { block: next(predicate.children[0]) } } };

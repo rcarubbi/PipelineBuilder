@@ -71,8 +71,8 @@ internal sealed record RelationalProvider(string Id, RelationalEngine Engine, st
         {
             DataSource = $"{Host},{port}",
             InitialCatalog = Database,
-            UserID = PipelineSecretResolver.Resolve(Username, secrets, Id),
-            Password = PipelineSecretResolver.Resolve(Password, secrets, Id),
+            UserID = PipelineSecretResolver.ResolveExpression(Username, secrets, Id),
+            Password = PipelineSecretResolver.ResolveExpression(Password, secrets, Id),
             Encrypt = true,
             TrustServerCertificate = TrustServerCertificate,
             ConnectTimeout = 15,
@@ -103,8 +103,8 @@ internal sealed record RelationalProvider(string Id, RelationalEngine Engine, st
         var builder = new DbConnectionStringBuilder
         {
             ["Data Source"] = descriptor,
-            ["User Id"] = PipelineSecretResolver.Resolve(Username, secrets, Id),
-            ["Password"] = PipelineSecretResolver.Resolve(Password, secrets, Id),
+            ["User Id"] = PipelineSecretResolver.ResolveExpression(Username, secrets, Id),
+            ["Password"] = PipelineSecretResolver.ResolveExpression(Password, secrets, Id),
             ["Connection Timeout"] = 15
         };
         return builder.ConnectionString;

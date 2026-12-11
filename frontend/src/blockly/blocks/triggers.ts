@@ -8,7 +8,7 @@ export const triggerDefinitions: BlockDefinition[] = [
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], extensions: ['trigger_schedule_options', 'trigger_environment_options'], colour: 45, tooltip: 'Choose a saved schedule and target environment.' },
   { type: 'trigger_file', message0: 'When file %1 is %2 in environment %3', args0: [
-    { type: 'field_input', name: 'PATH', text: '' },
+    { type: 'input_value', name: 'PATH', check: 'String' },
     { type: 'field_dropdown', name: 'CHANGE', options: [['added', 'added'], ['updated', 'updated']] },
     { type: 'field_dropdown', name: 'ENVIRONMENT', options: [['Select environment', '']] },
   ], extensions: ['trigger_environment_options'], colour: 45, tooltip: 'Watch a path in the backend input directory.' },

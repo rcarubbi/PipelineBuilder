@@ -51,7 +51,7 @@ public sealed class ExecuteNextRunCommandTests
         _repository.Setup(repository => repository.LockTriggerGraph(_ct)).Returns(Task.CompletedTask);
         _repository.Setup(repository => repository.Complete(_run.Id, It.IsAny<string>(),
             It.IsAny<ExecutionResultRecord?>(), It.IsAny<string?>(), It.IsAny<string?>(), _ct)).ReturnsAsync(true);
-        _files.Setup(files => files.Execute(_run.Id, definition, It.IsAny<IReadOnlyDictionary<string, string>>(),
+        _files.Setup(files => files.Execute(_run.Id, definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
             It.IsAny<Func<CancellationToken, Task<bool>>>(),
             It.IsAny<Func<CancellationToken, Task<bool>>?>(),
             It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
@@ -70,7 +70,7 @@ public sealed class ExecuteNextRunCommandTests
     [TestMethod]
     public async Task Handle_WhenRunSucceeds_ThenPublishesOutputsAndCompletesWithoutAlert()
     {
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
             It.IsAny<Func<CancellationToken, Task<bool>>?>(),
             It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });
@@ -112,8 +112,9 @@ public sealed class ExecuteNextRunCommandTests
 
         _repository.Verify(repository => repository.Complete(_run.Id, "Failed", null,
             It.Is<string>(message => message.Contains("DB_PASSWORD", StringComparison.Ordinal)), "postgres", _ct), Times.Once);
-        _files.Verify(files => files.Execute(It.IsAny<Guid>(), It.IsAny<DefinitionRecord>(),
-            It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
+        _files.Verify(files => files.Execute(It.IsAny<Guid>(), It.IsAny<DefinitionRecord>(), It.IsAny<string>(),
+            It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(),
+            It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
             It.IsAny<Func<CancellationToken, Task<bool>>?>(), It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(),
             It.IsAny<CancellationToken>()), Times.Never);
         _stopSubscriptions.Verify(subscriptions => subscriptions.Open(It.IsAny<ClaimedRunRecord>(),
@@ -149,7 +150,7 @@ public sealed class ExecuteNextRunCommandTests
     public async Task Handle_WhenErrorMatchesCompletionTrigger_ThenQueuesDownstreamAfterFailure()
     {
         var targetId = ConfigureCompletionTrigger("Error", "test");
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
@@ -192,7 +193,7 @@ public sealed class ExecuteNextRunCommandTests
     [TestMethod]
     public async Task Handle_WhenPipelineFails_ThenCommitsFailureAndAlertTogether()
     {
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new PipelineDataException("Input failed.", "input"));
@@ -237,7 +238,7 @@ public sealed class ExecuteNextRunCommandTests
     {
         var targetId = ConfigureCompletionTrigger("Error", "test");
         _repository.Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(true);
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>>(), It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new PipelineDataException("Flush failed.", "output"));
@@ -258,7 +259,7 @@ public sealed class ExecuteNextRunCommandTests
     public async Task Handle_WhenStopDrainsSuccessfully_ThenPublishesWithoutCompletionTrigger()
     {
         _repository.Setup(repository => repository.IsStopRequested(_run.Id, _ct)).ReturnsAsync(true);
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>>(), It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });
@@ -275,7 +276,7 @@ public sealed class ExecuteNextRunCommandTests
     [TestMethod]
     public async Task Handle_WhenRunIsCancelled_ThenDoesNotQueueFailureAlert()
     {
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ThrowsAsync(new OperationCanceledException("Run cancelled."));
@@ -292,7 +293,7 @@ public sealed class ExecuteNextRunCommandTests
     {
         _repository.Setup(repository => repository.GetRunState(_run.Id, _ct))
             .ReturnsAsync(new RunExecutionState("Running", "None", true, "The Stop subscription was lost."));
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(),
             It.IsAny<Func<CancellationToken, Task<bool>>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
@@ -312,7 +313,7 @@ public sealed class ExecuteNextRunCommandTests
     {
         _repository.Setup(repository => repository.GetRunState(_run.Id, _ct))
             .ReturnsAsync(new RunExecutionState("Running", "None", true, "The Stop subscription was lost."));
-        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
+        _files.Setup(files => files.Execute(_run.Id, _run.Snapshot.Definition, It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<IReadOnlyList<EnvironmentExpressionRecord>>(), It.IsAny<IReadOnlyList<VariableRecord>>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<Func<CancellationToken, Task<bool>>>(),
                 It.IsAny<Func<CancellationToken, Task<bool>>?>(),
                 It.IsAny<Func<StepExecutionLogRecord, CancellationToken, Task>?>(), _ct))
             .ReturnsAsync(new ExecutionResultRecord(4, 4) { Output = _output });

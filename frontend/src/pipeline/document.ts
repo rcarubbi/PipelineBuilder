@@ -138,7 +138,13 @@ function normalizeDefinition(value: unknown): Definition {
     if (raw.type === 'filter' && isRecord(raw.criteria)) return raw as unknown as Step;
     throw new Error(`Definition contains an invalid '${String(raw.type)}' step.`);
   });
-  return { formatVersion: 1, steps, variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [] };
+  return {
+    formatVersion: 1,
+    steps,
+    variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [],
+    environmentExpressions: Array.isArray(value.environmentExpressions)
+      ? value.environmentExpressions as Definition['environmentExpressions'] : [],
+  };
 }
 
 function normalizeEnvironments(value: unknown): PipelineDocument['environments'] {

@@ -30,7 +30,7 @@ public sealed class KafkaStopSubscriptions(IServiceScopeFactory scopes, ILogger<
                 {
                     var provider = (KafkaProviderRecord)DataProviderModules.Resolve(trigger.Provider,
                         new TextResolver(run.Snapshot.Environment, run.Snapshot.Variables));
-                    var password = PipelineSecretResolver.Resolve(provider.Password, secrets, trigger.Id) ?? "";
+                    var password = PipelineSecretResolver.ResolveExpression(provider.Password, secrets, trigger.Id);
                     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     task = Task.Run(() => Consume(run.Id, provider, password, ready, cancel.Token), CancellationToken.None);
                     await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);

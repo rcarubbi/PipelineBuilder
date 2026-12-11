@@ -144,4 +144,46 @@ public sealed class PipelineSecretReferencesTests
         PipelineSecretReferences.InDocument(document, "production").ShouldBe(expected, ignoreOrder: true);
         PipelineSecretReferences.InProvider(provider with { Authentication = "basic" }).ShouldBe(expected, ignoreOrder: true);
     }
+
+    [TestMethod]
+    public void InDocument_WhenEnvironmentExpressionComposesSecretIntoProviderText_ThenFindsTheSecret()
+    {
+        var provider = new KafkaProviderRecord("kafka", "broker:9092", "events", "worker", [],
+            Password: "${env.CREDENTIAL}");
+        var expression = new TextConcatRecord("join", new TextLiteralRecord("prefix", "token="),
+            new TextSecretRecord("secret", "KAFKA_PASSWORD"));
+        var definition = new DefinitionRecord(1, [
+            new ReadRecord("read", provider),
+            new WriteRecord("write", new CsvProviderRecord("out", "out.csv", []))
+        ], EnvironmentExpressions: [new("production", "CREDENTIAL", expression)]);
+        var document = new DocumentRecord("Composed", definition, System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(),
+            new() { ["production"] = new() });
+
+        PipelineSecretReferences.InDocument(document, "production")
+            .ShouldContain(new PipelineSecretReference("KAFKA_PASSWORD", "Environment.production.CREDENTIAL"));
+    }
+
+    [TestMethod]
+    public void InExecution_WhenVariableComposesEnvironmentSecret_ThenFindsTheSecret()
+    {
+        var definition = new DefinitionRecord(1, [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", [])),
+            new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
+        ]);
+        var environmentExpressions = new[]
+        {
+            new EnvironmentExpressionRecord("production", "TOKEN",
+                new TextConcatRecord("secret-expression", new TextLiteralRecord("prefix", "prefix-"),
+                    new TextSecretRecord("secret", "API_TOKEN")))
+        };
+        var variableExpressions = new[]
+        {
+            new VariableRecord("Authorization", new TextConcatRecord("variable-expression",
+                new TextLiteralRecord("bearer-prefix", "Bearer "),
+                new TextEnvironmentRecord("environment-reference", "TOKEN")))
+        };
+
+        PipelineSecretReferences.InExecution(definition, null, environmentExpressions, variableExpressions)
+            .ShouldContain(new PipelineSecretReference("API_TOKEN", "Environment.production.TOKEN"));
+    }
 }

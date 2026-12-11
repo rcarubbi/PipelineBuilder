@@ -128,7 +128,7 @@ internal static class MongoDatabaseProvider
     private static async Task<MongoClient> CreateClient(MongoDataProvider provider,
         IReadOnlyDictionary<string, string> secrets, CancellationToken ct)
     {
-        var connectionUri = PipelineSecretResolver.Resolve(provider.ConnectionUri, secrets, provider.Id)
+        var connectionUri = PipelineSecretResolver.ResolveExpression(provider.ConnectionUri, secrets, provider.Id)
             ?? throw new PipelineDataException("MongoDB connection URI is required.", provider.Id);
         MongoUrl url;
         try { url = new MongoUrl(connectionUri); }

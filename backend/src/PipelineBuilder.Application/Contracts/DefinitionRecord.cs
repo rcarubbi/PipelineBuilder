@@ -9,9 +9,11 @@ public sealed record ColumnRecord(string Name, ColumnTypeRecord Type, bool Nulla
     string? TypeVariable = null, string? NullableVariable = null, string? PrecisionVariable = null, string? ScaleVariable = null);
 public enum ColumnTypeRecord { String, Boolean, Int64, Decimal, Double, Date, Timestamp }
 public sealed record MappingRecord(string Source, ColumnRecord Target, string? Format = null);
-public sealed record DefinitionRecord(int FormatVersion, StepRecord[] Steps, VariableRecord[]? Variables = null);
+public sealed record DefinitionRecord(int FormatVersion, StepRecord[] Steps, VariableRecord[]? Variables = null,
+    EnvironmentExpressionRecord[]? EnvironmentExpressions = null);
 
 public sealed record VariableRecord(string Name, TextExpressionRecord Value);
+public sealed record EnvironmentExpressionRecord(string Environment, string Name, TextExpressionRecord Value);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(TextLiteralRecord), "literal")]
@@ -19,12 +21,14 @@ public sealed record VariableRecord(string Name, TextExpressionRecord Value);
 [JsonDerivedType(typeof(TextVariableRecord), "variable")]
 [JsonDerivedType(typeof(TextEnvironmentRecord), "environment")]
 [JsonDerivedType(typeof(TextUtcRecord), "utc")]
+[JsonDerivedType(typeof(TextSecretRecord), "secret")]
 public abstract record TextExpressionRecord(string Id);
 public sealed record TextLiteralRecord(string Id, string Value) : TextExpressionRecord(Id);
 public sealed record TextConcatRecord(string Id, TextExpressionRecord Left, TextExpressionRecord Right) : TextExpressionRecord(Id);
 public sealed record TextVariableRecord(string Id, string Name) : TextExpressionRecord(Id);
 public sealed record TextEnvironmentRecord(string Id, string Name) : TextExpressionRecord(Id);
 public sealed record TextUtcRecord(string Id, string Format, TextExpressionRecord? FormatExpression = null) : TextExpressionRecord(Id);
+public sealed record TextSecretRecord(string Id, string Name) : TextExpressionRecord(Id);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(ReadRecord), StepTypes.Read)]
@@ -144,13 +148,13 @@ public sealed record PluginProviderRecord(string Id, string ModuleId, string Kin
         Config.ValueKind == JsonValueKind.Undefined ? "" : Config.GetRawText(), Schema.Select(column => column.MapTo()).ToArray());
 }
 public sealed record CsvProviderRecord(string Id, string Path, ColumnRecord[] Schema, string Delimiter = ",", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
+    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null, TextExpressionRecord? DelimiterExpression = null) : DataProviderRecord(Id)
 {
     public override string Kind => ProviderTypes.Csv;
     public override DataProvider MapToDomain() => new CsvDataProvider(Id, Path, Schema.Select(column => column.MapTo()).ToArray(), Delimiter, HasHeader, HasHeaderVariable);
 }
 public sealed record ExcelProviderRecord(string Id, string Path, ColumnRecord[]? Schema = null, string Sheet = "Sheet1", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
+    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null, TextExpressionRecord? SheetExpression = null) : DataProviderRecord(Id)
 {
     public override string Kind => ProviderTypes.Excel;
     public override DataProvider MapToDomain() => new ExcelDataProvider(Id, Path, Schema?.Select(column => column.MapTo()).ToArray(), Sheet, HasHeader, HasHeaderVariable);
@@ -293,7 +297,9 @@ public sealed record RunRecord(Guid Id, Guid PipelineId, int Revision, string En
     Guid? ParentRunId = null, string StopState = RunStopStates.None);
 public sealed record RunSnapshotRecord(DefinitionRecord Definition, string Environment, Dictionary<string, string> Variables,
     string EngineVersion, string Trigger = RunTriggers.Manual, string? TriggeredBy = null,
-    ReactiveStopTriggerRecord[]? StopTriggers = null, bool IsContinuous = false);
+    ReactiveStopTriggerRecord[]? StopTriggers = null, bool IsContinuous = false,
+    EnvironmentExpressionRecord[]? EnvironmentExpressions = null,
+    VariableRecord[]? VariableExpressions = null);
 public sealed record FinalizedRunOutput(string Name, long Size);
 public sealed record ExecutionResultRecord(long RowsRead, long RowsWritten, long RowsRejected = 0)
 {

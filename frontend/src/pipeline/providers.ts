@@ -15,6 +15,7 @@ export interface ProviderPluginPropertiesProps {
 export interface ProviderPluginKindFrontend {
   moduleId: string; kindId: string; label: string; blockType: string; configVersion: number;
   capabilities: ProviderPluginCapability[]; blockDefinition: Record<string, unknown>; schema: Column[];
+  textProperties?: string[]; sensitiveProperties?: string[];
   templates?: PipelineTemplate[];
   compile(block: Block, action: 'read' | 'write' | 'reference'): { config: unknown };
   serialize(provider: Extract<DataProvider, { providerType: 'plugin' }>, action: 'read' | 'write'): Record<string, unknown>;
@@ -29,7 +30,10 @@ export function registerProviderKind(kind: ProviderPluginKindFrontend) {
   if (!validId(kind.moduleId) || !validId(kind.kindId) || kinds.has(key) ||
       [...kinds.values()].some(existing => existing.blockType === kind.blockType) ||
       !kind.blockType.startsWith('provider_') || kind.blockDefinition.type !== kind.blockType ||
-      !Number.isInteger(kind.configVersion) || kind.configVersion < 1 || !kind.capabilities.includes('rowSource') || !kind.schema.length)
+       !Number.isInteger(kind.configVersion) || kind.configVersion < 1 || !kind.capabilities.includes('rowSource') || !kind.schema.length ||
+        !Array.isArray(kind.textProperties) || !Array.isArray(kind.sensitiveProperties) ||
+        [...kind.textProperties, ...kind.sensitiveProperties].some(name => !/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(name) || name.split('.').some(part => part === '*' || part === '[*]')) ||
+       kind.sensitiveProperties.some(name => !kind.textProperties?.includes(name)))
     throw new Error(`Invalid or duplicate provider kind '${key}'.`);
   kinds.set(key, kind);
 }

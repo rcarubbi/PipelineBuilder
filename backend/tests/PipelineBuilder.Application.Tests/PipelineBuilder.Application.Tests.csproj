@@ -2,6 +2,8 @@
   <ItemGroup>
     <Using Include="PipelineBuilder.TestSupport" />
     <ProjectReference Include="../../src/PipelineBuilder.Application/PipelineBuilder.Application.csproj" />
+    <ProjectReference Include="../../src/PipelineBuilder.PluginSdk/PipelineBuilder.PluginSdk.csproj" />
     <PackageReference Include="Moq" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" />
   </ItemGroup>
 </Project>

@@ -9,6 +9,14 @@ namespace PipelineBuilder.Infrastructure.Tests.Files;
 public sealed class PipelineSecretResolverTests
 {
     [TestMethod]
+    public void ResolveExpression_WhenSecretPlaceholderIsComposedWithLiteral_ThenSubstitutesAtExecution()
+    {
+        PipelineSecretResolver.ResolveExpression("prefix:\u0001secret:API_KEY\u0001:suffix",
+            new Dictionary<string, string> { ["API_KEY"] = "runtime-value" }, "provider")
+            .ShouldBe("prefix:runtime-value:suffix");
+    }
+
+    [TestMethod]
     public void Resolve_WhenOnlyProcessEnvironmentContainsAValue_ThenDoesNotFallBack()
     {
         var name = $"PIPELINE_TEST_SECRET_{Guid.NewGuid():N}";

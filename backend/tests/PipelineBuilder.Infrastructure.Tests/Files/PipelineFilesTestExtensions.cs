@@ -12,7 +12,13 @@ internal static class PipelineFilesTestExtensions
     public static Task<ExecutionResultRecord> Execute(this PipelineFiles files, Guid runId, DefinitionRecord definition,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct) =>
-        files.Execute(runId, definition, NoSecrets, isCancelled, isStopRequested, recordStepLog, ct);
+        files.Execute(runId, definition, "", new Dictionary<string, string>(), [], [], NoSecrets, isCancelled, isStopRequested, recordStepLog, ct);
+
+    public static Task<ExecutionResultRecord> Execute(this PipelineFiles files, Guid runId, DefinitionRecord definition,
+        IReadOnlyDictionary<string, string> secrets, Func<CancellationToken, Task<bool>> isCancelled,
+        Func<CancellationToken, Task<bool>>? isStopRequested,
+        Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct) =>
+        files.Execute(runId, definition, "", new Dictionary<string, string>(), [], [], secrets, isCancelled, isStopRequested, recordStepLog, ct);
 
     public static Task<ApiSchemaDiscoveryRecord> DiscoverApi(this PipelineFiles files, HttpDataProvider api, CancellationToken ct) =>
         files.DiscoverApi(api, NoSecrets, ct);

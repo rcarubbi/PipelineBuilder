@@ -157,6 +157,7 @@ public enum JoinType { Inner, Left }
 public sealed record JoinKeyPair(string LeftColumn, string RightColumn);
 public sealed record JoinColumnMapping(string Source, Column Target);
 public sealed record PipelineDefinition(int FormatVersion, PipelineStep[] Steps);
+public sealed record PipelineExpressionValidationContext(string BlockId, List<PipelineIssue> Issues);
 public sealed record PipelineIssue(string BlockId, string Message);
 public sealed record StepSchema(string BlockId, Column[] Input, Column[] Output);
 public sealed record PipelineAnalysis(PipelineIssue[] Issues, StepSchema[] Schemas);

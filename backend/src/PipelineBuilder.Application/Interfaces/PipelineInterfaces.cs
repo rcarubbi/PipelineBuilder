@@ -56,7 +56,10 @@ public interface IPipelineFiles
     Task<ColumnRecord[]> DiscoverSqlite(SqliteDataProvider sqlite, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverOracle(OracleDataProvider oracle, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
     Task<ColumnRecord[]> DiscoverMongo(MongoDataProvider mongo, IReadOnlyDictionary<string, string> secrets, CancellationToken ct);
-    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, IReadOnlyDictionary<string, string> secrets,
+    Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition, string environment,
+        IReadOnlyDictionary<string, string> variables, IReadOnlyList<EnvironmentExpressionRecord> environmentExpressions,
+        IReadOnlyList<VariableRecord> variableExpressions,
+        IReadOnlyDictionary<string, string> secrets,
         Func<CancellationToken, Task<bool>> isCancelled,
         Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct);

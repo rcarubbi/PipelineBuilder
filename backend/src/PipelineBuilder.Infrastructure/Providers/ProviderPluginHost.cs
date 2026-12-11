@@ -60,7 +60,7 @@ public sealed class ProviderPluginRegistry(IReadOnlyDictionary<string, LoadedPro
                 var kind = runtimeKinds.SingleOrDefault(candidate => candidate.Id == kindManifest.Id);
                 if (kind is null || kind.ConfigVersion != kindManifest.ConfigVersion ||
                     !kind.Schema.SequenceEqual(kindManifest.Schema) ||
-                    kind is not IProviderRowSourcePlugin ||
+                    kindManifest.Capabilities.Contains(ProviderPluginCapabilities.RowSource) != (kind is IProviderRowSourcePlugin) ||
                     kindManifest.Capabilities.Contains(ProviderPluginCapabilities.StartTrigger) != (kind is IProviderStartTriggerPlugin) ||
                     kindManifest.Capabilities.Contains(ProviderPluginCapabilities.StopTrigger) != (kind is IProviderStopTriggerPlugin))
                     throw new InvalidOperationException($"Provider plugin kind '{manifest.Id}/{kindManifest.Id}' does not match its manifest.");
@@ -190,20 +190,40 @@ public static class ProviderPluginGraph
             manifest.Dependencies is null || manifest.Dependencies.Any(dependency => dependency is null ||
                 !IsPluginId(dependency.Id) || !VersionRange.IsRange(dependency.VersionRange)) ||
             manifest.Dependencies.Select(dependency => dependency.Id).Distinct(StringComparer.Ordinal).Count() != manifest.Dependencies.Length ||
-            manifest.Kinds is null || manifest.Kinds.Any(kind => !ValidKind(kind)) ||
-            manifest.Kinds.Select(kind => kind.Id).Distinct(StringComparer.Ordinal).Count() != manifest.Kinds.Length)
+         manifest.Kinds is null || manifest.Kinds.Any(kind => !ValidKind(kind)) ||
+         manifest.Kinds.Select(kind => kind.Id).Distinct(StringComparer.Ordinal).Count() != manifest.Kinds.Length)
             throw new InvalidOperationException("Provider plugin module manifest is invalid or uses an unsupported plugin API.");
     }
 
     private static bool ValidKind(ProviderPluginKindManifest? kind) => kind is not null && IsPluginId(kind.Id) &&
         !string.IsNullOrWhiteSpace(kind.Label) && kind.Label.Length <= 128 && kind.ConfigVersion > 0 &&
-        kind.Capabilities is { Length: > 0 } && kind.Capabilities.Contains(ProviderPluginCapabilities.RowSource) &&
-        !kind.Capabilities.Except([ProviderPluginCapabilities.RowSource, ProviderPluginCapabilities.StartTrigger,
-            ProviderPluginCapabilities.StopTrigger], StringComparer.Ordinal).Any() &&
+        kind.Capabilities is not null &&
+        (kind.Capabilities.Length == 0 || kind.Capabilities.Contains(ProviderPluginCapabilities.RowSource) ||
+         kind.Capabilities.Contains(ProviderPluginCapabilities.StartTrigger) ||
+         kind.Capabilities.Contains(ProviderPluginCapabilities.StopTrigger)) &&
+        (kind.Capabilities.Length == 0 || !kind.Capabilities.Except([ProviderPluginCapabilities.RowSource, ProviderPluginCapabilities.StartTrigger,
+             ProviderPluginCapabilities.StopTrigger], StringComparer.Ordinal).Any()) &&
         kind.Capabilities.Distinct(StringComparer.Ordinal).Count() == kind.Capabilities.Length &&
-        kind.Schema is { Length: >= 1 and <= 200 } && kind.Schema.All(column => column is not null &&
-            !string.IsNullOrWhiteSpace(column.Name) && column.Name.Length <= 256 && Enum.IsDefined(column.Type)) &&
-        kind.Schema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() == kind.Schema.Length;
+        (kind.Capabilities.Length == 0 ? kind.Schema is { Length: 0 } : ValidSchema(kind)) &&
+        ValidProperties(kind.TextProperties ?? []) && ValidProperties(kind.SensitiveProperties ?? []) &&
+        (kind.TextProperties is null || kind.TextProperties.All(property => property.Split('.').All(part => part != "*" && part != "[*]"))) &&
+        (kind.SensitiveProperties is null or { Length: 0 } ||
+         kind.SensitiveProperties.All(property => kind.TextProperties?.Contains(property, StringComparer.Ordinal) == true));
+
+    private static bool ValidSchema(ProviderPluginKindManifest kind)
+    {
+        if (kind.Capabilities.Length == 0) return kind.Schema is { Length: 0 };
+        if (!kind.Capabilities.Contains(ProviderPluginCapabilities.RowSource)) return kind.Schema is { Length: 0 };
+        return kind.Schema is { Length: >= 1 and <= 200 } &&
+            kind.Schema.All(column => column is not null && !string.IsNullOrWhiteSpace(column.Name) &&
+                column.Name.Length <= 256 && Enum.IsDefined(column.Type)) &&
+            kind.Schema.Select(column => column.Name).Distinct(StringComparer.Ordinal).Count() == kind.Schema.Length;
+    }
+
+    private static bool ValidProperties(string[]? properties) => properties is not null &&
+        properties.All(property => System.Text.RegularExpressions.Regex.IsMatch(property,
+            "^[A-Za-z][A-Za-z0-9_.-]{0,127}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))) &&
+        properties.Distinct(StringComparer.Ordinal).Count() == properties.Length;
 
     private static bool IsPluginId(string? id) => System.Text.RegularExpressions.Regex.IsMatch(id ?? "",
         "^[a-z0-9][a-z0-9.-]{0,127}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));

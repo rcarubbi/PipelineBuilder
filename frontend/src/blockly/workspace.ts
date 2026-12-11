@@ -59,7 +59,7 @@ export const toolbox = {
     { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Data providers', colour: '165', contents: providerBlockTypes().map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null', 'criteria_end_of_input', 'criteria_manual_stop'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'value_secret', 'define_environment'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
   ],
 };
@@ -157,9 +157,10 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
         return [{ id: block.id, type: 'schedule', schedule, environments: targetEnvironment(block) }];
       }
       if (block.type === 'trigger_file') {
-        const path = (block.getFieldValue('PATH') as string).trim();
-        if (!path) throw new Error('Enter a file path for every file trigger.');
-        return [{ id: block.id, type: 'file', path, change: block.getFieldValue('CHANGE') as 'added' | 'updated', environments: targetEnvironment(block) }];
+      const path = block.getInputTargetBlock('PATH') ? compileText(block.getInputTargetBlock('PATH')) : null;
+      if (!path) throw new Error('Connect a file path expression.');
+      const pathValue = path.kind === 'literal' ? path.value : '${var.expression}';
+        return [{ id: block.id, type: 'file', path: pathValue, change: block.getFieldValue('CHANGE') as 'added' | 'updated', environments: targetEnvironment(block) }];
       }
       if (block.type === 'trigger_pipeline') {
         const sourcePipelineId = (block.getFieldValue('SOURCE_PIPELINE') as string).trim();
@@ -231,11 +232,11 @@ export function resolveWorkspaceText(value: string, workspace: Blockly.Workspace
         };
         return format.replace(/yyyy|fff|MM|dd|HH|mm|ss/g, token => parts[token]);
       }
+      case 'secret': return `\${secret.${expression.name}}`;
     }
   };
   const throwMissing = (name: string): never => { throw new Error(`Missing environment variable '${name}'.`); };
-  return value.replace(/\$\{(?:(var|env|secret)\.)?([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, scope: string | undefined, name: string) => {
-    if (scope === 'secret') return match;
+  return value.replace(/\$\{(?:(var|env)\.)?([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, scope: string | undefined, name: string) => {
     if (scope === 'var') {
       const definition = variables.get(name);
       if (!definition || active.has(name)) throw new Error(`Missing or circular pipeline variable '${name}'.`);
@@ -253,10 +254,22 @@ export function compileText(block: Blockly.Block | null, depth = 0): TextExpress
   switch (block.type) {
     case 'value_literal': return { kind: 'literal', id, value: block.getFieldValue('VALUE') };
     case 'value_concat': return { kind: 'concat', id, left: compileText(block.getInputTargetBlock('LEFT'), depth + 1), right: compileText(block.getInputTargetBlock('RIGHT'), depth + 1) };
-    case 'value_utc': return { kind: 'utc', id, format: block.getFieldValue('FORMAT'), ...(block.getInputTargetBlock('FORMAT_EXPRESSION') ? { formatExpression: compileText(block.getInputTargetBlock('FORMAT_EXPRESSION'), depth + 1) } : {}) };
+    case 'value_utc': {
+      const expression = compileText(block.getInputTargetBlock('FORMAT'), depth + 1);
+      return { kind: 'utc', id, format: expression.kind === 'literal' ? expression.value : 'O', formatExpression: expression };
+    }
     case 'value_current_environment': return { kind: 'environment', id, name: 'CURRENT_ENVIRONMENT' };
     case 'variables_get': return { kind: 'variable', id, name: variableName(block) };
-    case 'value_environment': return { kind: 'environment', id, name: block.getFieldValue('NAME') };
+    case 'value_environment': {
+      const name = String(block.getFieldValue('NAME') ?? '').trim();
+      if (!name) throw new Error('Environment variable name is required.');
+      return { kind: 'environment', id, name };
+    }
+    case 'value_secret': {
+      const name = String(block.getFieldValue('NAME') ?? '').trim();
+      if (!/^[A-Za-z0-9_]{1,128}$/.test(name)) throw new Error('Secret names must use letters, numbers, and underscores.');
+      return { kind: 'secret', id, name };
+    }
     default: throw new Error('Unsupported text value.');
   }
 }
@@ -275,7 +288,8 @@ export function compileEnvironments(workspace: Blockly.Workspace): Record<string
     if (!environment || !name) throw new Error('Environment and variable names are required.');
     const values = result[environment] ??= Object.create(null);
     if (Object.hasOwn(values, name)) throw new Error(`Duplicate environment variable '${name}' in '${environment}'.`);
-    values[name] = block.getFieldValue('VALUE');
+     const value = compileText(block.getInputTargetBlock('VALUE'));
+     values[name] = value.kind === 'literal' ? value.value : '${var.expression}';
   }
   return result;
 }
@@ -303,8 +317,8 @@ export function restoreEnvironmentBlocks(
     do { id = `restored-environment-${++index}`; } while (usedIds.has(id));
     usedIds.add(id);
     declared.add(key);
-    blocks.push({ type: 'define_environment', id, x: 40 + index * 20, y: 40 + index * 20,
-      fields: { ENVIRONMENT: environment, NAME: name, VALUE: value } });
+     blocks.push({ type: 'define_environment', id, x: 40 + index * 20, y: 40 + index * 20,
+       fields: { ENVIRONMENT: environment, NAME: name }, inputs: { VALUE: { block: { type: 'value_literal', fields: { VALUE: value } } } } });
   }
   return restored;
 }
@@ -325,14 +339,16 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
     if (existing.has(trigger.id)) continue;
     const environment = trigger.environments[0] ?? '';
     const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: environment }
-      : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: environment }
+      : trigger.type === 'file' ? { CHANGE: trigger.change, ENVIRONMENT: environment }
         : trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop' ? { ENVIRONMENT: environment }
           : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: environment };
     const existingBlock = blocks.find(block => block.id === trigger.id);
     const type = trigger.type === 'schedule' ? 'trigger_schedule' : trigger.type === 'file' ? 'trigger_file'
       : trigger.type === 'reactiveStart' ? 'trigger_reactiveStart' : trigger.type === 'reactiveStop' ? 'trigger_reactiveStop'
         : 'trigger_pipeline';
-    const provider = trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop'
+    const provider = trigger.type === 'file'
+      ? { PATH: { block: { type: 'value_literal', fields: { VALUE: trigger.path } } } }
+      : trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop'
       ? { block: serializeProvider(trigger.provider, () => ({ block: { type: 'value_literal', fields: { VALUE: '' } } }),
         trigger.type === 'reactiveStop' ? 'write' : 'read') }
       : null;
@@ -370,8 +386,19 @@ function compilePredicate(block: Blockly.Block | null, depth: number): Predicate
   if (!block) throw new Error('Connect a boolean criterion to every filter and expression socket.');
   if (depth >= 12) throw new Error('Filter expressions cannot exceed 12 levels.');
   switch (block.type) {
-    case 'predicate_compare': return { kind: 'compare', column: block.getFieldValue('COLUMN'), operator: block.getFieldValue('OP') as ComparisonOperator, value: block.getFieldValue('VALUE'), ...(block.getInputTargetBlock('COLUMN_EXPRESSION') ? { columnExpression: compileText(block.getInputTargetBlock('COLUMN_EXPRESSION')) } : {}), ...(block.getInputTargetBlock('VALUE_EXPRESSION') ? { valueExpression: compileText(block.getInputTargetBlock('VALUE_EXPRESSION')) } : {}), ...(getBlockData(block).predicate?.operatorVariable ? { operatorVariable: String(getBlockData(block).predicate!.operatorVariable) } : {}) };
-    case 'predicate_null': return { kind: 'null', column: block.getFieldValue('COLUMN'), isNull: block.getFieldValue('IS_NULL') === 'TRUE', ...(getBlockData(block).predicate?.isNullVariable ? { isNullVariable: String(getBlockData(block).predicate!.isNullVariable) } : {}) };
+    case 'predicate_compare': {
+      const columnExpression = compileText(block.getInputTargetBlock('COLUMN'));
+      const valueExpression = compileText(block.getInputTargetBlock('VALUE'));
+      return { kind: 'compare', column: columnExpression.kind === 'literal' ? columnExpression.value : '', operator: block.getFieldValue('OP') as ComparisonOperator,
+        value: valueExpression.kind === 'literal' ? valueExpression.value : '', columnExpression, valueExpression,
+        ...(getBlockData(block).predicate?.operatorVariable ? { operatorVariable: String(getBlockData(block).predicate!.operatorVariable) } : {}) };
+    }
+    case 'predicate_null': {
+      const columnExpression = compileText(block.getInputTargetBlock('COLUMN'));
+      if (columnExpression.kind !== 'literal') throw new Error('Predicate column must be a literal column name.');
+      return { kind: 'null', column: columnExpression.value, isNull: block.getFieldValue('IS_NULL') === 'TRUE',
+        ...(getBlockData(block).predicate?.isNullVariable ? { isNullVariable: String(getBlockData(block).predicate!.isNullVariable) } : {}) };
+    }
     case 'predicate_logic': return { kind: 'logical', operator: block.getFieldValue('OP') as 'and' | 'or', children: [compilePredicate(block.getInputTargetBlock('LEFT'), depth + 1), compilePredicate(block.getInputTargetBlock('RIGHT'), depth + 1)] };
     case 'predicate_not': return { kind: 'logical', operator: 'not', children: [compilePredicate(block.getInputTargetBlock('VALUE'), depth + 1)] };
     default: throw new Error('Unsupported boolean expression.');

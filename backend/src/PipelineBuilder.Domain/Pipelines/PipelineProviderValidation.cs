@@ -54,9 +54,11 @@ internal static class PipelineProviderValidation
         ? rules : throw new InvalidOperationException($"No validation rules are registered for {provider.GetType().Name}.");
     public static bool HasVariable(string? value) => value?.Contains("${", StringComparison.Ordinal) == true;
 
-    public static bool IsSecretReference(string? value) =>
-        value is not null && value.StartsWith(PipelineValues.SecretReferencePrefix, StringComparison.Ordinal) && value.EndsWith('}') &&
-        value.Length is > 10 and <= 138 && value[9..^1].All(character => char.IsAsciiLetterOrDigit(character) || character == '_');
+    public static bool IsSecretReference(string? value) => ContainsSecretReference(value);
+
+    public static bool ContainsSecretReference(string? value) =>
+        value is not null && System.Text.RegularExpressions.Regex.IsMatch(value,
+            @"\$\{secret\.[A-Za-z0-9_]{1,128}\}", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     public static bool IsValidDelimiter(string delimiter) => delimiter.Length == 1 && delimiter is not ("\r" or "\n" or "\"");
     public static bool IsValidPort(string port) => int.TryParse(port, out var parsed) && parsed is >= 1 and <= 65535;

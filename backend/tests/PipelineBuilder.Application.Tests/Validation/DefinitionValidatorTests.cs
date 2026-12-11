@@ -219,8 +219,33 @@ public sealed class DefinitionValidatorTests
         result.IsError.ShouldBeFalse();
         var stopProvider = (PluginProviderRecord)result.Value.StopTriggers!.Single().Provider;
         stopProvider.Config.GetRawText().ShouldContain("${secret.PASSWORD}");
-        PipelineSecretReferences.InExecution(result.Value.Definition, result.Value.StopTriggers)
+        PipelineSecretReferences.InExecution(result.Value.Definition, result.Value.StopTriggers, result.Value.EnvironmentExpressions)
             .ShouldContain(new PipelineSecretReference("PASSWORD", "plugin-stop"));
+    }
+
+    [TestMethod]
+    public void Create_WhenEnvironmentExpressionContainsSecret_ThenSnapshotKeepsExpressionWithoutSecretValue()
+    {
+        using var workspace = JsonDocument.Parse("{}");
+        var expression = new TextConcatRecord("join",
+            new TextLiteralRecord("prefix", "Bearer "),
+            new TextSecretRecord("secret", "API_TOKEN"));
+        var definition = new DefinitionRecord(1, [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", [new("id", ColumnTypeRecord.String)])),
+            new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
+        ], EnvironmentExpressions: [new("production", "AUTHORIZATION", expression)]);
+        var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1,
+            new DocumentRecord("Environment secret", definition, workspace.RootElement,
+                new() { ["production"] = new() }));
+
+        var result = RunSnapshotFactory.Create(pipeline, "production", RunTriggers.Manual);
+
+        result.IsError.ShouldBeFalse();
+        var snapshotExpression = result.Value.EnvironmentExpressions!.Single().Value;
+        snapshotExpression.ShouldBe(expression);
+        JsonSerializer.Serialize(result.Value).ShouldContain("Bearer ");
+        PipelineSecretReferences.InExecution(result.Value.Definition, result.Value.StopTriggers, result.Value.EnvironmentExpressions)
+            .ShouldContain(new PipelineSecretReference("API_TOKEN", "Environment.production.AUTHORIZATION"));
     }
 
     [TestMethod]

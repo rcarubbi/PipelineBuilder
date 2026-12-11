@@ -72,7 +72,8 @@ public sealed class RabbitMqProviderTests
     private Task<ExecutionResultRecord> Execute(Guid runId, DefinitionRecord definition,
         Func<CancellationToken, Task<bool>> isCancelled, Func<CancellationToken, Task<bool>>? isStopRequested,
         Func<StepExecutionLogRecord, CancellationToken, Task>? recordStepLog, CancellationToken ct) =>
-        _files.Execute(runId, definition, _secrets, isCancelled, isStopRequested, recordStepLog, ct);
+        _files.Execute(runId, definition, "", new Dictionary<string, string>(), [], [], _secrets,
+            isCancelled, isStopRequested, recordStepLog, ct);
 
     [TestMethod]
     public async Task Read_WhenValidMessagesArrive_ThenWritesRowsAndAcknowledgesAfterBatchCommit()

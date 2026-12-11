@@ -55,7 +55,7 @@ internal static class KafkaConnection
                 _ => throw new PipelineDataException("Unsupported Kafka SASL mechanism.", provider.Id)
             };
             config.SaslUsername = provider.Username;
-            config.SaslPassword = PipelineSecretResolver.Resolve(provider.Password, secrets, provider.Id);
+            config.SaslPassword = PipelineSecretResolver.ResolveExpression(provider.Password, secrets, provider.Id);
         }
         config.Set("allow.auto.create.topics", "false");
         return config;

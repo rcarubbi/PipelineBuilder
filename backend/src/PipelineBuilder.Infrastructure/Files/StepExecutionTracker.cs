@@ -18,7 +18,7 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
             try { moved = await enumerator.MoveNextAsync(); }
             catch (Exception ex)
             {
-                FailedStep ??= step;
+                FailedStep ??= FindFailedStep(ex) ?? step;
                 await Fail(step, ex, ct);
                 throw;
             }
@@ -37,6 +37,14 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
     private readonly Dictionary<string, string> _providerActions = records.Select(record => (record.Id, ProviderId(record)))
         .Where(item => item.Item2 is not null).ToDictionary(item => item.Item2!, item => item.Id, StringComparer.Ordinal);
 
+    private PipelineStep? FindFailedStep(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException!)
+            if (current is PipelineDataException { BlockId: { } blockId })
+                return _steps.GetValueOrDefault(_providerActions.GetValueOrDefault(blockId) ?? blockId);
+        return null;
+    }
+
     public async Task Start(PipelineStep step, CancellationToken ct)
     {
         if (record is null || _started.ContainsKey(step.Id)) return;
@@ -44,6 +52,8 @@ internal sealed class StepExecutionTracker(PipelineStep[] steps, StepRecord[] re
         _started.Add(step.Id, startedAt);
         await record(new StepExecutionLogRecord(step.Id, _stepTypes.GetValueOrDefault(step.Id) ?? step.GetType().Name, RunStatuses.Running, startedAt), ct);
     }
+
+    public void MarkFailed(PipelineStep step) => FailedStep = step;
 
     public async Task Finish(PipelineStep step, CancellationToken ct)
     {

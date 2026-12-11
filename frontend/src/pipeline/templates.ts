@@ -20,7 +20,7 @@ const amount = { name: 'order_total', type: 'decimal' as const, nullable: false,
 const demoOrdersRead = {
   type: 'read' as const, id: 'demo-postgres', criteria: { kind: 'endOfInput' as const }, provider: {
     providerType: 'postgres' as const, id: 'demo-postgres-provider', host: '${env.POSTGRES_HOST}', port: '5432', database: 'sales_demo',
-    username: 'pipeline_reader', password: '${secret.DEMO_POSTGRES_PASSWORD}', sslMode: 'Disable',
+    username: 'pipeline_reader', password: 'demo-password', sslMode: 'Disable',
     query: 'SELECT order_id, region, order_total FROM demo_orders ORDER BY order_id',
     schema: [
       { name: 'order_id', type: 'int64' as const, nullable: false },
@@ -317,7 +317,7 @@ const additionalTemplates: PipelineTemplate[] = [
     definition: { formatVersion: 1, steps: [
       { type: 'read', id: 'sqlserver-orders', criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'sqlserver', id: 'sqlserver-provider', host: '${env.SQLSERVER_HOST}', port: '${env.SQLSERVER_PORT}',
-        database: '${env.SQLSERVER_DATABASE}', username: 'pipeline_reader', password: '${secret.SQLSERVER_PASSWORD}',
+        database: '${env.SQLSERVER_DATABASE}', username: 'pipeline_reader', password: 'demo-password',
         query: 'SELECT order_id, region, order_total FROM dbo.demo_orders ORDER BY order_id', trustServerCertificate: true,
         schema: [
           { name: 'order_id', type: 'int64', nullable: false },
@@ -357,7 +357,7 @@ const additionalTemplates: PipelineTemplate[] = [
     definition: { formatVersion: 1, steps: [
       { type: 'read', id: 'oracle-orders', criteria: { kind: 'endOfInput' }, provider: {
         providerType: 'oracle', id: 'oracle-provider', host: '${env.ORACLE_HOST}', port: '${env.ORACLE_PORT}',
-        serviceName: '${env.ORACLE_SERVICE}', username: 'pipeline_demo', password: '${secret.ORACLE_PASSWORD}',
+        serviceName: '${env.ORACLE_SERVICE}', username: 'pipeline_demo', password: 'demo-password',
         query: 'SELECT order_id, region, order_total FROM demo_orders ORDER BY order_id', disableTls: true,
         schema: [
           { name: 'ORDER_ID', type: 'int64', nullable: false },
@@ -377,7 +377,7 @@ const additionalTemplates: PipelineTemplate[] = [
     demoSecrets: development({ MONGODB_URI: 'mongodb://mongodb:27017/?replicaSet=rs0' }),
     definition: { formatVersion: 1, steps: [
       { type: 'read', id: 'mongodb-orders', criteria: { kind: 'endOfInput' }, provider: {
-        providerType: 'mongodb', id: 'mongodb-provider', connectionUri: '${secret.MONGODB_URI}',
+        providerType: 'mongodb', id: 'mongodb-provider', connectionUri: 'mongodb://localhost:27017',
         database: '${env.MONGODB_DATABASE}', collection: '${env.MONGODB_COLLECTION}',
         query: '[{"$project":{"_id":0,"order_id":1,"region":1,"order_total":1}},{"$sort":{"order_id":1}}]', disableTls: true,
         schema: [
@@ -425,7 +425,7 @@ const postgresOutputTemplate: PipelineTemplate = {
       } },
       { type: 'write', id: 'postgres-write', provider: {
         providerType: 'postgres', id: 'customers-destination', host: '${env.POSTGRES_HOST}', port: '5432',
-        database: 'sales_demo', username: 'pipeline_writer', password: '${secret.DEMO_POSTGRES_WRITER_PASSWORD}', sslMode: 'Disable',
+        database: 'sales_demo', username: 'pipeline_writer', password: 'demo-password', sslMode: 'Disable',
         query: '', schema: [], writeMode: 'Upsert', destination: 'Direct', targetSchema: 'public', targetTable: 'imported_customers', conflictColumns: ['id'],
       } },
     ],
@@ -463,7 +463,7 @@ const rabbitSchema = [
 ];
 
 const rabbitConnection = {
-  host: '${env.RABBITMQ_HOST}', port: '5672', username: 'pipelines', password: '${secret.RABBITMQ_PASSWORD}', virtualHost: '/',
+  host: '${env.RABBITMQ_HOST}', port: '5672', username: 'pipelines', password: 'demo-password', virtualHost: '/',
 };
 
 const rabbitToCsvTemplate: PipelineTemplate = {

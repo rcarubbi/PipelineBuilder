@@ -4,7 +4,9 @@
     <Compile Include="../PipelineBuilder.Application.Tests/Support/TestSteps.cs" Link="Support/TestSteps.cs" />
     <ProjectReference Include="../../src/PipelineBuilder.Presentation/PipelineBuilder.Presentation.csproj" />
     <ProjectReference Include="../../src/PipelineBuilder.Cli/PipelineBuilder.Cli.csproj" />
+    <ProjectReference Include="../../src/PipelineBuilder.PluginSdk/PipelineBuilder.PluginSdk.csproj" />
     <PackageReference Include="NetArchTest.Rules" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" />
     <PackageReference Include="System.Security.Cryptography.Xml" />
   </ItemGroup>
 </Project>

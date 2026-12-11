@@ -2,6 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="../PipelineBuilder.Domain/PipelineBuilder.Domain.csproj" />
     <ProjectReference Include="../PipelineBuilder.PluginSdk/PipelineBuilder.PluginSdk.csproj" />
+    <ProjectReference Include="../PipelineBuilder.PluginSdk/PipelineBuilder.PluginSdk.csproj" />
     <PackageReference Include="ErrorOr" />
     <PackageReference Include="FluentValidation.DependencyInjectionExtensions" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />

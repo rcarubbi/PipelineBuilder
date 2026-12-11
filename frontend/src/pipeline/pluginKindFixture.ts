@@ -21,6 +21,7 @@ const template = {
 registerProviderKind({
   moduleId: 'fixture.module', kindId: 'source', label: 'Fixture source', blockType, configVersion: 2,
   capabilities: ['rowSource'],
+  textProperties: ['endpoint'], sensitiveProperties: [],
   templates: [template],
   blockDefinition: { type: blockType, message0: 'Fixture source', output: 'DataProvider', colour: 165 },
   schema: [{ name: 'id', type: 'string', nullable: false, precision: 18, scale: 2 }],

@@ -255,7 +255,7 @@ internal static class StoredJson
         var hasValidDefinition = root.TryGetProperty("definition", out var definition) &&
                                  definition.ValueKind == JsonValueKind.Object &&
                                  definition.TryGetProperty("formatVersion", out var formatVersion) &&
-                                 formatVersion.TryGetInt32(out var versionNumber) && versionNumber == 1 &&
+                                  formatVersion.TryGetInt32(out var versionNumber) && versionNumber == 1 &&
                                  definition.TryGetProperty("steps", out var steps) &&
                                  steps.ValueKind == JsonValueKind.Array &&
                                  steps.EnumerateArray().All(IsSupportedStep);

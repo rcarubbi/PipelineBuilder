@@ -56,7 +56,7 @@ public sealed class KafkaTriggerWorker(IServiceScopeFactory scopes, ILogger<Kafk
                     var values = await secrets.GetValues(pipeline.Id, environment,
                         references.Select(x => x.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
                     if (references.Any(x => !values.ContainsKey(x.Name))) throw new InvalidOperationException("Missing Kafka secret.");
-                    var password = PipelineSecretResolver.Resolve(provider.Password, values, trigger.Id) ?? "";
+                    var password = PipelineSecretResolver.ResolveExpression(provider.Password, values, trigger.Id);
                     desired[$"{pipeline.Id:D}|{trigger.Id}|{environment}"] = new(pipeline.Id, trigger.Id, environment, provider, password);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

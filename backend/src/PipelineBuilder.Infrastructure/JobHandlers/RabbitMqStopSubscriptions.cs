@@ -48,7 +48,7 @@ public sealed partial class RabbitMqStopSubscriptions(IServiceScopeFactory scope
             throw new PipelineDataException("Connect a RabbitMQ provider to the Stop trigger.", trigger.Id);
         var (host, port, username, virtualHost, exchange, routingKey) =
             (provider.Host, provider.Port, provider.Username, provider.VirtualHost, provider.Exchange, provider.RoutingKey);
-        var password = PipelineSecretResolver.Resolve(provider.Password, secrets, trigger.Id) ?? "";
+        var password = PipelineSecretResolver.ResolveExpression(provider.Password, secrets, trigger.Id);
         await RabbitMqConnection.ValidateHost(host, trigger.Id, ct);
         var connection = await RabbitMqConnection.Create(trigger.Id, host, port, username, password,
             virtualHost, provider.SslEnabled).CreateConnectionAsync(ct);

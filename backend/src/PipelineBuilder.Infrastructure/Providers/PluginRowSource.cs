@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Providers;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Domain.Pipelines;
@@ -10,7 +11,7 @@ using PipelineBuilder.PluginSdk;
 namespace PipelineBuilder.Infrastructure.Providers;
 
 internal sealed class PluginRowSource(LoadedProviderKind kind, PluginDataProvider provider,
-    IReadOnlyDictionary<string, string> secrets, IProviderPluginHttpClientFactory httpClientFactory,
+    IReadOnlyDictionary<string, string> secrets, TextResolver pluginTextResolver, IProviderPluginHttpClientFactory httpClientFactory,
     IProviderPluginEndpointPolicy endpointPolicy, IReadOnlyDictionary<string, IProviderPluginModule> dependencies) : IRowSource
 {
     private ProviderPluginConfiguration? _configuration;
@@ -22,7 +23,7 @@ internal sealed class PluginRowSource(LoadedProviderKind kind, PluginDataProvide
         if (!metadataSchema.SequenceEqual(provider.Schema))
             throw new PipelineDataException($"Provider plugin kind '{kind.ModuleManifest.Id}/{kind.Manifest.Id}' schema metadata does not match the saved provider.", provider.Id);
         _configuration = ProviderPluginConfigurationResolver.Prepare(kind, provider.ConfigVersion, provider.ConfigJson,
-            secrets, provider.Id, new TextResolver("", new Dictionary<string, string>()));
+            secrets, provider.Id, pluginTextResolver);
         return Task.CompletedTask;
     }
 

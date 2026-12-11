@@ -56,7 +56,7 @@ public sealed class PipelineFilesEndpointsTests
         [
             new ReadRecord("read", new CsvProviderRecord("source", "in.csv", Schema)),
             new FilterRecord("filter", new ComparisonRecord("id", PredicateOperators.Greater, "1")),
-            new WriteRecord("write", new CsvProviderRecord("destination", "out.csv", []))
+            new WriteRecord("write", new CsvProviderRecord("destination", "${env.OUTPUT}", []))
         ]);
 
         var error = await Should.ThrowAsync<PipelineDataException>(() =>
@@ -64,6 +64,27 @@ public sealed class PipelineFilesEndpointsTests
 
         error.BlockId.ShouldBe("source");
         _endpoints.Disposed.ShouldBe(["source", "sink"], ignoreOrder: true);
+    }
+
+    [TestMethod]
+    public async Task Execute_WhenEnvironmentExpressionContainsSecret_ThenResolvesOnlyForProvider()
+    {
+        var definition = new DefinitionRecord(1, [
+            new ReadRecord("read", new CsvProviderRecord("source", "in.csv", Schema)),
+            new WriteRecord("write", new CsvProviderRecord("destination", "${env.OUTPUT}", []))
+        ]);
+        var expressions = new EnvironmentExpressionRecord[]
+        {
+            new("test", "OUTPUT", new TextConcatRecord("join", new TextLiteralRecord("prefix", "out-"),
+                new TextSecretRecord("secret", "OUTPUT_SUFFIX")))
+        };
+        var secrets = new Dictionary<string, string> { ["OUTPUT_SUFFIX"] = "private.csv" };
+
+        await _sut.Execute(Guid.Empty, definition, "test", new Dictionary<string, string>(), expressions, [], secrets,
+            _ => Task.FromResult(false), null, null, _ct);
+
+        _endpoints.SinkProvider!.ShouldBeOfType<CsvDataProvider>().Path.ShouldBe("out-private.csv");
+        _endpoints.SinkSecrets!["OUTPUT_SUFFIX"].ShouldBe("private.csv");
     }
 
     [TestMethod]
@@ -89,6 +110,7 @@ public sealed class PipelineFilesEndpointsTests
         public List<string> Disposed { get; } = [];
         public DataProvider? SourceProvider { get; private set; }
         public DataProvider? SinkProvider { get; private set; }
+        public IReadOnlyDictionary<string, string>? SinkSecrets { get; private set; }
         public Exception? SourceFailure { get; set; }
         public Exception? SinkFailure { get; set; }
 
@@ -101,6 +123,7 @@ public sealed class PipelineFilesEndpointsTests
         public IRowSink CreateSink(SinkRequest request)
         {
             SinkProvider = request.Provider;
+            SinkSecrets = request.Secrets;
             return new MemorySink(Written, () => Disposed.Add("sink"), SinkFailure);
         }
     }
@@ -112,7 +135,7 @@ public sealed class PipelineFilesEndpointsTests
         public async IAsyncEnumerable<InputRow> Read([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
         {
             foreach (var id in ids) yield return new(new Dictionary<string, object?> { ["id"] = id });
-            if (failure is not null) throw failure;
+            if (failure is not null) throw new PipelineDataException("Source enumeration failed.", "source", failure);
             await Task.CompletedTask;
         }
 

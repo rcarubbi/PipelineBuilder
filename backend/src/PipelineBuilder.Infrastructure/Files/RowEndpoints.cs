@@ -17,7 +17,8 @@ internal interface IRowSource : IAsyncDisposable
 }
 
 internal sealed record SinkRequest(DataProvider Provider, string StepId, Column[] Schema, Guid RunId, int ReadBatchSize,
-    IReadOnlyDictionary<string, string> Secrets, bool ReplacesSnapshot, Func<CancellationToken, Task<bool>> IsCancelled);
+    IReadOnlyDictionary<string, string> Secrets, bool ReplacesSnapshot, Func<CancellationToken, Task<bool>> IsCancelled,
+    TextResolver? PluginTextResolver = null);
 
 internal sealed record SinkResult(long Written, FinalizedRunOutput? Finalized = null, IReadOnlyList<FinalizedRunOutput>? Parts = null);
 
@@ -108,14 +109,23 @@ internal sealed class RowEndpoints : IRowEndpoints
         {
             if (_plugins?.TryGetKind(pluginProvider.ModuleId, pluginProvider.KindId, out var kind) != true)
                 throw new PipelineDataException($"Provider kind '{pluginProvider.ModuleId}/{pluginProvider.KindId}' is unavailable.", pluginProvider.Id);
-            return new PluginRowSource(kind, pluginProvider, secrets,
+            return new PluginRowSource(kind, pluginProvider, secrets, new TextResolver("", new Dictionary<string, string>()),
                 _pluginHttpClientFactory ?? ProviderPluginHttpClientFactory.Unavailable,
                 _pluginEndpointPolicy ?? ProviderPluginEndpointPolicy.Unavailable, _plugins.Dependencies(pluginProvider.ModuleId));
         }
         return EndpointOf(provider, "read").Source(provider, read, secrets);
     }
 
-    public IRowSink CreateSink(SinkRequest request) => EndpointOf(request.Provider, "write").Sink(request);
+
+
+    public IRowSink CreateSink(SinkRequest request)
+    {
+        if (request.Provider is PluginDataProvider plugin)
+        {
+            throw new PipelineDataException($"Provider plugin kind '{plugin.ModuleId}/{plugin.KindId}' does not support writing.", plugin.Id);
+        }
+        return EndpointOf(request.Provider, "write").Sink(request);
+    }
 
     private Endpoint EndpointOf(DataProvider provider, string direction) => _endpoints.TryGetValue(provider.GetType(), out var endpoint)
         ? endpoint : throw new PipelineDataException($"Unsupported {direction} provider.", provider.Id);

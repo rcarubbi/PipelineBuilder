@@ -68,7 +68,7 @@ public sealed partial class RabbitMqTriggerWorker(IServiceScopeFactory scopeFact
                             continue;
                         }
                         var provider = (RabbitMqProviderRecord)DataProviderModules.Resolve(trigger.Provider, new TextResolver(environment, variables));
-                        var password = PipelineSecretResolver.Resolve(provider.Password, values, trigger.Id) ?? "";
+                        var password = PipelineSecretResolver.ResolveExpression(provider.Password, values, trigger.Id);
                         desired[$"{pipeline.Id:D}|{trigger.Id}|{environment}"] = new(pipeline.Id, trigger.Id, environment,
                             provider.Host, provider.Port, provider.Username, password, provider.VirtualHost, provider.Queue,
                             provider.SslEnabled);

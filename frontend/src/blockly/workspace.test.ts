@@ -780,15 +780,15 @@ describe('pipeline workspace', () => {
     expect(definition.steps.map(step => step.type)).toEqual(['read', 'filter', 'write']);
   });
 
-  it('connects text expressions to comparison fields and UTC format', () => {
+  it('connects text expressions to comparison inputs and UTC format', () => {
     const predicate = workspace.getBlockById('adults')!.getInputTargetBlock('CRITERIA')!;
     const environment = workspace.newBlock('value_current_environment');
-    predicate.getInput('COLUMN_EXPRESSION')!.connection!.connect(environment.outputConnection!);
+    predicate.getInput('COLUMN')!.connection!.connect(environment.outputConnection!);
     const utc = workspace.newBlock('value_utc');
     const format = workspace.newBlock('value_literal');
     format.setFieldValue('yyyy', 'VALUE');
-    utc.getInput('FORMAT_EXPRESSION')!.connection!.connect(format.outputConnection!);
-    predicate.getInput('VALUE_EXPRESSION')!.connection!.connect(utc.outputConnection!);
+    utc.getInput('FORMAT')!.connection!.connect(format.outputConnection!);
+    predicate.getInput('VALUE')!.connection!.connect(utc.outputConnection!);
 
     const definition = compileWorkspace(workspace);
     expect(definition.steps[1]).toMatchObject({ criteria: {

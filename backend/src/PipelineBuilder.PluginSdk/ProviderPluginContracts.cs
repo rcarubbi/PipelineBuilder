@@ -9,7 +9,7 @@ public enum ProviderPluginColumnType { String, Boolean, Int64, Decimal, Double, 
 public sealed record ProviderPluginColumn(string Name, ProviderPluginColumnType Type, bool Nullable = false,
     int Precision = 18, int Scale = 2);
 public sealed record ProviderPluginKindManifest(string Id, string Label, int ConfigVersion, string[] Capabilities,
-    ProviderPluginColumn[] Schema);
+    ProviderPluginColumn[] Schema, string[]? TextProperties = null, string[]? SensitiveProperties = null);
 /// <summary>Package metadata declared in the root <c>plugin.json</c> file.</summary>
 public sealed record ProviderPluginManifest(string Id, string Version, string HostVersionRange, int ApiVersion,
     ProviderPluginDependency[] Dependencies, ProviderPluginKindManifest[] Kinds);

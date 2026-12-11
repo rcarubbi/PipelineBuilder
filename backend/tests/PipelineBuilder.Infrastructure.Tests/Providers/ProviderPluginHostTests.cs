@@ -49,7 +49,7 @@ public sealed class ProviderPluginHostTests
     {
         var schema = new ProviderPluginColumn("key", ProviderPluginColumnType.Int64);
         var kindManifest = new ProviderPluginKindManifest("batch", "Batch", 2,
-            [ProviderPluginCapabilities.RowSource], [schema]);
+            [ProviderPluginCapabilities.RowSource], [schema], ["clientSecret"], ["clientSecret"]);
         var moduleManifest = new ProviderPluginManifest("example.module", "1.0.0", "[1.0.0,2.0.0)", 1, [], [kindManifest]);
         var kind = new LoadedProviderKind(moduleManifest, new FixtureFoundationModule(), kindManifest,
             new FixtureBatchKind());
@@ -68,7 +68,7 @@ public sealed class ProviderPluginHostTests
     }
 
     [TestMethod]
-    [DataRow("{\"credential\":\"${secret.PASSWORD}\",\"other\":\"${secret.PASSWORD}\"}", "{\"credential\":\"${secret.PASSWORD}\"}")]
+    [DataRow("{\"clientSecret\":\"${secret.PASSWORD}\",\"other\":\"${secret.PASSWORD}\"}", "{\"clientSecret\":\"${secret.PASSWORD}\"}")]
     public void PreparePluginConfiguration_WhenMigrationPreservesSecretReferenceSet_ThenResolvesConfiguration(string original, string migrated)
     {
         var (kind, _) = CreateKind(new MigratingBatchKind(migrated));
@@ -82,8 +82,8 @@ public sealed class ProviderPluginHostTests
     }
 
     [TestMethod]
-    [DataRow("{\"credential\":\"${secret.OLD}\"}", "{\"credential\":\"${secret.NEW}\"}")]
-    [DataRow("{\"credential\":\"${secret.PASSWORD}\"}", "{\"credential\":\"plain\"}")]
+    [DataRow("{\"clientSecret\":\"${secret.OLD}\"}", "{\"clientSecret\":\"${secret.NEW}\"}")]
+    [DataRow("{\"clientSecret\":\"${secret.PASSWORD}\"}", "{\"clientSecret\":\"plain\"}")]
     public void PreparePluginConfiguration_WhenMigrationChangesSecretReferenceSet_ThenRejectsWithoutSecretValues(string original, string migrated)
     {
         var (kind, _) = CreateKind(new MigratingBatchKind(migrated));
@@ -101,10 +101,10 @@ public sealed class ProviderPluginHostTests
     [TestMethod]
     public void PreparePluginConfiguration_WhenMigrationAddsEnvironmentExpandedReference_ThenRejectsIt()
     {
-        var (kind, _) = CreateKind(new MigratingBatchKind("{\"credential\":\"${secret.NEW}\"}"));
+        var (kind, _) = CreateKind(new MigratingBatchKind("{\"clientSecret\":\"${secret.NEW}\"}"));
 
         var error = Should.Throw<PipelineDataException>(() => ProviderPluginConfigurationResolver.Prepare(kind, 1,
-            "{\"credential\":\"${env.CREDENTIAL}\"}", new Dictionary<string, string> { ["NEW"] = "secret" }, "provider",
+            "{\"clientSecret\":\"${env.CREDENTIAL}\"}", new Dictionary<string, string> { ["NEW"] = "secret" }, "provider",
             new TextResolver("test", new Dictionary<string, string> { ["CREDENTIAL"] = "plain" })));
 
         error.Message.ShouldContain("changed its secret references");
@@ -113,8 +113,8 @@ public sealed class ProviderPluginHostTests
     [TestMethod]
     public void PreparePluginConfiguration_WhenSecretReferenceIsResolvedFromEnvironmentAfterMigration_ThenAllowsSameReferenceSet()
     {
-        const string original = "{\"credential\":\"${env.CREDENTIAL}\"}";
-        const string migrated = "{\"credential\":\"${secret.PASSWORD}\"}";
+        const string original = "{\"clientSecret\":\"${env.CREDENTIAL}\"}";
+        const string migrated = "{\"clientSecret\":\"${secret.PASSWORD}\"}";
         var (kind, _) = CreateKind(new MigratingBatchKind(migrated));
 
         var result = ProviderPluginConfigurationResolver.Prepare(kind, 1, original,
@@ -129,14 +129,15 @@ public sealed class ProviderPluginHostTests
     {
         var column = new ProviderPluginColumn("id", ProviderPluginColumnType.String);
         var kindManifest = new ProviderPluginKindManifest("source", "Source", 1,
-            [ProviderPluginCapabilities.RowSource], [column]);
+            [ProviderPluginCapabilities.RowSource], [column], [], []);
         var moduleManifest = new ProviderPluginManifest("example.module", "1.0.0", "[1.0.0,2.0.0)", 1, [], [kindManifest]);
         var kind = new LoadedProviderKind(moduleManifest, new FixtureFoundationModule(), kindManifest,
             new HttpFailureProviderKind());
         var provider = new PluginDataProvider("provider", "example.module", "source", 1, "{}",
             [new Column("id", ColumnType.String)]);
         await using var source = new PluginRowSource(kind, provider, new Dictionary<string, string>(),
-            ProviderPluginHttpClientFactory.Unavailable, ProviderPluginEndpointPolicy.Unavailable,
+            new TextResolver("", new Dictionary<string, string>()), ProviderPluginHttpClientFactory.Unavailable,
+            ProviderPluginEndpointPolicy.Unavailable,
             new Dictionary<string, IProviderPluginModule>());
         await source.Open(CancellationToken.None);
 
@@ -270,7 +271,7 @@ public sealed class ProviderPluginHostTests
     {
         var schema = new ProviderPluginColumn("key", ProviderPluginColumnType.Int64);
         var kindManifest = new ProviderPluginKindManifest("batch", "Batch", 2,
-            [ProviderPluginCapabilities.RowSource], [schema]);
+            [ProviderPluginCapabilities.RowSource], [schema], ["clientSecret"], ["clientSecret"]);
         var moduleManifest = new ProviderPluginManifest("example.module", "1.0.0", "[1.0.0,2.0.0)", 1, [], [kindManifest]);
         var module = new LoadedProviderModule(moduleManifest, new FixtureProviderModule(),
             new Dictionary<string, LoadedProviderKind>(), new Dictionary<string, byte[]>());

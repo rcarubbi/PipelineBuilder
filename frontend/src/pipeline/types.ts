@@ -23,11 +23,12 @@ export type TextExpression =
   | { kind: 'literal'; id: string; value: string }
   | { kind: 'concat'; id: string; left: TextExpression; right: TextExpression }
   | { kind: 'variable' | 'environment'; id: string; name: string }
-  | { kind: 'utc'; id: string; format: string; formatExpression?: TextExpression };
+  | { kind: 'utc'; id: string; format: string; formatExpression?: TextExpression }
+  | { kind: 'secret'; id: string; name: string };
 import type { ProviderType } from './providers';
 export type DataProvider =
-  | { providerType: 'csv'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; delimiter: string; hasHeader: boolean; hasHeaderVariable?: string }
-  | { providerType: 'excel'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[]; sheet: string; hasHeader: boolean; hasHeaderVariable?: string }
+  | { providerType: 'csv'; id: string; path: string; pathExpression?: TextExpression; schema: Column[]; delimiter: string; delimiterExpression?: TextExpression; hasHeader: boolean; hasHeaderVariable?: string }
+  | { providerType: 'excel'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[]; sheet: string; sheetExpression?: TextExpression; hasHeader: boolean; hasHeaderVariable?: string }
   | { providerType: 'parquet'; id: string; path: string; pathExpression?: TextExpression; schema?: Column[] }
   | { providerType: 'api'; id: string; url: string; schema: Column[]; dataPath: string; method: string; format: string; authentication: string; username?: string; password?: string; token?: string; apiKeyName?: string; apiKey?: string; oauthTokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; nextPath?: string; useLinkHeader: boolean; useLinkHeaderVariable?: string; body?: string; headers?: Record<string, string>; batchSize?: number }
   | { providerType: 'postgres'; id: string; host: string; port: string; database: string; username: string; password: string; sslMode: string; query: string; schema: Column[]; writeMode?: 'Insert' | 'Upsert'; destination?: 'Direct' | 'Staging'; targetSchema?: string; targetTable?: string; conflictColumns?: string[] }
@@ -50,7 +51,10 @@ export type Step =
   | { type: 'groupAggregate'; id: string; groupBy: string[]; aggregations: Aggregation[]; maxGroups: number; mode?: 'wholeRun' | 'running' }
   | { type: 'lookup'; id: string; provider: DataProvider; key: string; lookupKey: string; columns: Mapping[]; onMissing: 'Fail' | 'Keep' | 'Skip' }
   | { type: 'join'; id: string; provider: DataProvider; keys: JoinKey[]; columns: JoinColumn[]; joinType: 'Inner' | 'Left' };
-export interface Definition { formatVersion: 1; steps: Step[]; variables?: { name: string; value: TextExpression }[] }
+export interface Definition {
+  formatVersion: 1; steps: Step[]; variables?: { name: string; value: TextExpression }[];
+  environmentExpressions?: { environment: string; name: string; value: TextExpression }[];
+}
 export interface PipelineDocument {
   name: string;
   definition: Definition;

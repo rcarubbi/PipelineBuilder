@@ -21,7 +21,8 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         if (run is null) return new ExecuteNextRunOutput(false);
         try
         {
-            var references = PipelineSecretReferences.InExecution(run.Snapshot.Definition, run.Snapshot.StopTriggers).ToArray();
+            var references = PipelineSecretReferences.InExecution(run.Snapshot.Definition, run.Snapshot.StopTriggers,
+                run.Snapshot.EnvironmentExpressions, run.Snapshot.VariableExpressions).ToArray();
             var secretValues = await secrets.GetValues(run.PipelineId, run.Snapshot.Environment,
                 references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
             var missing = references.Where(reference => !secretValues.ContainsKey(reference.Name)).ToArray();
@@ -31,7 +32,8 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
                     missing[0].BlockId);
 
             await stopSubscriptions.Open(run, secretValues, ct);
-            var result = await files.Execute(run.Id, run.Snapshot.Definition, secretValues,
+            var result = await files.Execute(run.Id, run.Snapshot.Definition, run.Snapshot.Environment,
+                run.Snapshot.Variables, run.Snapshot.EnvironmentExpressions ?? [], run.Snapshot.VariableExpressions ?? [], secretValues,
                 token => repository.IsExecutionAbortRequested(run.Id, token),
                 token => repository.IsStopRequested(run.Id, token),
                 (record, token) => repository.RecordStepLog(run.Id, record, token), ct);

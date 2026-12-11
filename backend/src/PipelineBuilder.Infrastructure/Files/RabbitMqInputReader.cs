@@ -45,7 +45,7 @@ internal static class RabbitMqConnection
 
     public static ConnectionFactory Create(MessageDataProvider provider, IReadOnlyDictionary<string, string> secrets) =>
         Create(provider.Id, provider.Host, provider.Port, provider.Username,
-            PipelineSecretResolver.Resolve(provider.Password, secrets, provider.Id) ?? "", provider.VirtualHost, provider.SslEnabled);
+            PipelineSecretResolver.ResolveExpression(provider.Password, secrets, provider.Id), provider.VirtualHost, provider.SslEnabled);
 
     public static ConnectionFactory Create(string blockId, string host, string port, string username, string password,
         string virtualHost, bool sslEnabled) => new()
