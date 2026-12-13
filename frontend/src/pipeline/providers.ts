@@ -1,6 +1,6 @@
 import type { Block } from 'blockly/core';
 import type { ComponentType } from 'react';
-import type { Column, DataProvider } from './types';
+import type { Column, DataProvider, TextExpression } from './types';
 import type { PipelineTemplate } from './templates';
 
 export const providerTypes = ['csv', 'excel', 'parquet', 'api', 'postgres', 'sqlserver', 'sqlite', 'oracle', 'mongodb', 'rabbitmq', 'kafka'] as const;
@@ -16,7 +16,7 @@ export interface ProviderPluginKindFrontend {
   moduleId: string; kindId: string; label: string; blockType: string; configVersion: number;
   capabilities: ProviderPluginCapability[]; blockDefinition: Record<string, unknown>; schema: Column[];
   templates?: PipelineTemplate[];
-  compile(block: Block, action: 'read' | 'write' | 'reference'): { config: unknown };
+  compile(block: Block, action: 'read' | 'write' | 'reference', compileText: (block: Block | null) => TextExpression): { config: unknown };
   serialize(provider: Extract<DataProvider, { providerType: 'plugin' }>, action: 'read' | 'write'): Record<string, unknown>;
   Properties?: ComponentType<ProviderPluginPropertiesProps>;
 }
@@ -24,11 +24,17 @@ export interface ProviderPluginKindFrontend {
 const kinds = new Map<string, ProviderPluginKindFrontend>();
 const keyOf = (moduleId: string, kindId: string) => `${moduleId}/${kindId}`;
 const validId = (id: string) => /^[a-z0-9][a-z0-9.-]{0,127}$/.test(id);
+function hasTextField(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(hasTextField);
+  const record = value as Record<string, unknown>;
+  return record.type === 'field_input' || Object.values(record).some(hasTextField);
+}
 export function registerProviderKind(kind: ProviderPluginKindFrontend) {
   const key = keyOf(kind.moduleId, kind.kindId);
   if (!validId(kind.moduleId) || !validId(kind.kindId) || kinds.has(key) ||
       [...kinds.values()].some(existing => existing.blockType === kind.blockType) ||
-      !kind.blockType.startsWith('provider_') || kind.blockDefinition.type !== kind.blockType ||
+      !kind.blockType.startsWith('provider_') || kind.blockDefinition.type !== kind.blockType || hasTextField(kind.blockDefinition) ||
       !Number.isInteger(kind.configVersion) || kind.configVersion < 1 || !kind.capabilities.includes('rowSource') || !kind.schema.length)
     throw new Error(`Invalid or duplicate provider kind '${key}'.`);
   kinds.set(key, kind);

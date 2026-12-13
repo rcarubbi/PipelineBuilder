@@ -44,6 +44,15 @@ describe('provider registry', () => {
     expect(providerLabel('provider_test-connector-batch')).toBe('Test batch source');
     expect(providerLabel('provider_test-connector-source')).toBe('Test source');
   });
+  it('rejects plugin provider blocks with direct text fields', () => {
+    expect(() => registerProviderKind({
+      moduleId: 'test.direct-field', kindId: 'source', label: 'Invalid source', blockType: 'provider_test-direct-field',
+      configVersion: 1, capabilities: ['rowSource'],
+      blockDefinition: { type: 'provider_test-direct-field', args0: [{ type: 'field_input', name: 'PATH' }] },
+      schema: [{ name: 'id', type: 'string', nullable: false }],
+      compile: () => ({ config: {} }), serialize: () => ({}),
+    })).toThrow("Invalid or duplicate provider kind 'test.direct-field/source'.");
+  });
 });
 
 describe('rabbit trigger rules', () => {

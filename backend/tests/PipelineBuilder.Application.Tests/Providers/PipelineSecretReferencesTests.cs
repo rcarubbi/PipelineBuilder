@@ -47,6 +47,55 @@ public sealed class PipelineSecretReferencesTests
     }
 
     [TestMethod]
+    public void InDocument_WhenFilePathUsesSecretExpression_ThenFindsTheDeclaredSecret()
+    {
+        var csv = new CsvProviderRecord("csv", "expression", [], PathExpression:
+            new TextSecretRecord("secret-value", new TextLiteralRecord("secret-name", "FILE_PATH")));
+        var document = new DocumentRecord("Secret path", new(1, [
+            new ReadRecord("read", csv),
+            new WriteRecord("write", new CsvProviderRecord("out", "output.csv", []))
+        ]), System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), new() { ["test"] = new() });
+
+        PipelineSecretReferences.InDocument(document, "test")
+            .ShouldContain(new PipelineSecretReference("FILE_PATH", "secret-value"));
+    }
+
+    [TestMethod]
+    public void InDocument_WhenFileTriggerPathUsesSecretExpression_ThenFindsTheDeclaredSecret()
+    {
+        var document = new DocumentRecord("Secret trigger path", new(1, []),
+            System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(), new() { ["test"] = new() },
+            [new FileTriggerRecord("file-trigger", "", "added", ["test"],
+                new TextSecretRecord("path-secret", new TextLiteralRecord("secret-name", "WATCH_PATH")))]);
+
+        PipelineSecretReferences.InDocument(document, "test")
+            .ShouldContain(new PipelineSecretReference("WATCH_PATH", "path-secret"));
+    }
+
+    [TestMethod]
+    public void InDocumentAndExecution_WhenSecretNameUsesEnvironmentExpression_ThenResolveTheNamePerEnvironment()
+    {
+        var name = new TextConcatRecord("secret-name",
+            new TextEnvironmentRecord("prefix", new TextLiteralRecord("prefix-name", "SECRET_PREFIX")),
+            new TextLiteralRecord("suffix", "_TOKEN"));
+        var secret = new TextSecretRecord("dynamic-secret", name);
+        var definition = new DefinitionRecord(1, [
+            new FilterRecord("filter", new ComparisonRecord("id", "equal", "", ValueExpression: secret))
+        ]);
+        var document = new DocumentRecord("Dynamic secret", definition,
+            System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone(),
+            new() { ["test"] = new() { ["SECRET_PREFIX"] = "API" }, ["production"] = new() { ["SECRET_PREFIX"] = "LIVE" } });
+
+        PipelineSecretReferences.InDocument(document, "test")
+            .ShouldContain(new PipelineSecretReference("API_TOKEN", "dynamic-secret"));
+        PipelineSecretReferences.InDocument(document)
+            .ShouldContain(new PipelineSecretReference("LIVE_TOKEN", "dynamic-secret"));
+        PipelineSecretReferences.InExecution(definition, null, "test",
+            new Dictionary<string, string> { ["SECRET_PREFIX"] = "API" })
+            .ShouldContain(new PipelineSecretReference("API_TOKEN", "dynamic-secret"));
+    }
+
+    [TestMethod]
     public void InDocument_WhenNewDatabaseCredentialsUseSecrets_ThenFindsEachCredentialReference()
     {
         var document = new DocumentRecord("Database credentials", new(1, [
@@ -75,6 +124,20 @@ public sealed class PipelineSecretReferencesTests
 
         PipelineSecretReferences.InProvider(plugin).ShouldBe([
             new PipelineSecretReference("PASSWORD", "plugin-source"), new PipelineSecretReference("TOKEN", "plugin-source")]);
+    }
+
+    [TestMethod]
+    public void InProvider_WhenPluginConfigContainsSecretValueExpression_ThenFindsDeclaredName()
+    {
+        var plugin = new PluginProviderRecord("plugin-source", "example.module", "source", 1,
+            System.Text.Json.JsonDocument.Parse("{\"endpoint\":{\"kind\":\"secret\",\"id\":\"endpoint-secret\",\"name\":{\"kind\":\"literal\",\"id\":\"endpoint-name\",\"value\":\"API_ENDPOINT\"}}}").RootElement.Clone(),
+            [new("id", ColumnTypeRecord.String)]);
+
+        PipelineSecretReferences.InProvider(plugin)
+            .ShouldContain(new PipelineSecretReference("API_ENDPOINT", "plugin-source"));
+        var resolved = (PluginProviderRecord)DataProviderModules.Resolve(plugin, new TextResolver("test", new Dictionary<string, string>()));
+        using var config = System.Text.Json.JsonDocument.Parse(resolved.Config.GetRawText());
+        config.RootElement.GetProperty("endpoint").GetString().ShouldBe("${secret.API_ENDPOINT}");
     }
 
     [TestMethod]

@@ -44,7 +44,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
   const [loading, setLoading] = useState(!!pipelineId && !initialPipeline);
   const [workspaceReady, setWorkspaceReady] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? initialDraft?.environments ?? {})[0] ?? 'development');
+  const [environment, setEnvironment] = useState(Object.keys(initialPipeline?.document.environments ?? initialDraft?.environments ?? {})[0] ?? '');
   const [workspaceEnvironments, setWorkspaceEnvironments] = useState<Record<string, Record<string, string>>>(initialDraft?.environments ?? {});
   const [savedEnvironmentNames, setSavedEnvironmentNames] = useState(Object.keys(initialPipeline?.document.environments ?? {}));
   const pendingDemoSecrets = useRef(initialDraft?.demoSecrets ?? {});
@@ -87,7 +87,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
           const { workspace } = restoreDesignerWorkspace(saved.document, tools);
           const { name, environments } = saved.document;
           setName(name);
-          setEnvironment(Object.keys(environments)[0] ?? 'development');
+          setEnvironment(Object.keys(environments)[0] ?? '');
           setWorkspaceEnvironments(environments);
           setSavedEnvironmentNames(Object.keys(environments));
           setInitialWorkspace(workspace);
@@ -95,7 +95,7 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
         } else if (initialDraft) {
           const environments = initialDraft.environments ?? {};
           pendingDemoSecrets.current = initialDraft.demoSecrets ?? {};
-          setEnvironment(Object.keys(environments)[0] ?? 'development');
+          setEnvironment(Object.keys(environments)[0] ?? '');
           setWorkspaceEnvironments(environments);
           setInitialWorkspace(tools.restoreEnvironmentBlocks(
             tools.definitionToWorkspace(initialDraft.definition), environments,
@@ -154,17 +154,18 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
       setWorkspaceEnvironments(currentEnvironments);
       setDefinition(tools.compileWorkspace(workspace)); setDesignError('');
       tools.setTriggerBlockOptions(workspace, triggerSchedules, sourcePipelines, id,
-        Object.keys(currentEnvironments).length ? Object.keys(currentEnvironments) : ['development']);
+         Object.keys(currentEnvironments));
     }
     catch (ex) { setDefinition(null); setDesignError((ex as Error).message); }
   }, [triggerSchedules, sourcePipelines, id, name, environment, updateDraft]);
 
   const environmentNames = Object.keys(workspaceEnvironments);
-  const availableEnvironments = environmentNames.length ? environmentNames : ['development'];
+  const availableEnvironments = environmentNames;
   const environmentKey = environmentNames.join('\0');
   useEffect(() => {
     const names = environmentKey ? environmentKey.split('\0') : [];
     if (names.length && !names.includes(environment)) setEnvironment(names[0]);
+    else if (!names.length && environment) setEnvironment('');
   }, [environmentKey, environment]);
   const selected = editor.current?.workspace().getBlockById(selectedId ?? '') ?? null;
   const schemas = definition ? (analysis?.schemas ?? inferSchemas(definition)) : [];
@@ -351,7 +352,9 @@ export function App({ pipelineId, initialPipeline, initialDraft, leaveGuard }: D
             const tools = workspaceTools.current;
             updateDraft(workspace && tools ? readPipelineDraft(e.target.value, workspace, environment, tools) : null);
           }} /></label>
-          <label>Environment<Select value={environment} onChange={e => setEnvironment(e.target.value)}>{availableEnvironments.map(env => <option key={env}>{env}</option>)}</Select></label>
+          <label>Environment<Select value={environment} disabled={!availableEnvironments.length} onChange={e => setEnvironment(e.target.value)}>
+            {availableEnvironments.length ? availableEnvironments.map(env => <option key={env}>{env}</option>) : <option value="">No environments defined</option>}
+          </Select></label>
           <span className="revision-state"><span className={`state-dot${dirty ? ' is-draft' : ''}`} />Revision {revision} · {dirty ? 'unsaved changes' : 'saved'}</span>
         </div>
         <div className="designer-actions" aria-label="Pipeline actions">

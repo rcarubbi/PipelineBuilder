@@ -13,10 +13,10 @@ public sealed record ColumnModel(string Name, ColumnTypeRecord Type, bool Nullab
         column.TypeVariable, column.NullableVariable, column.PrecisionVariable, column.ScaleVariable);
 }
 public sealed record MappingModel(string Source, ColumnModel Target, string? Format = null);
-public sealed record DefinitionModel([property: JsonRequired] int FormatVersion, StepModel[] Steps, VariableRecord[]? Variables = null)
+public sealed record DefinitionModel([property: JsonRequired] int FormatVersion, StepModel[] Steps, VariableRecord[]? Variables = null, string[]? SecretNames = null)
 {
-    public DefinitionRecord MapTo() => new(FormatVersion, Steps?.Select(s => s?.MapTo()!).ToArray()!, Variables);
-    public static DefinitionModel MapFrom(DefinitionRecord definition) => new(definition.FormatVersion, definition.Steps.Select(StepModel.MapFrom).ToArray(), definition.Variables);
+    public DefinitionRecord MapTo() => new(FormatVersion, Steps?.Select(s => s?.MapTo()!).ToArray()!, Variables, SecretNames);
+    public static DefinitionModel MapFrom(DefinitionRecord definition) => new(definition.FormatVersion, definition.Steps.Select(StepModel.MapFrom).ToArray(), definition.Variables, definition.SecretNames);
 }
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
@@ -69,7 +69,7 @@ public abstract record PredicateModel
     public static PredicateModel MapFrom(PredicateRecord predicate) => predicate switch
     {
         ComparisonRecord compare => new ComparisonModel(compare.Column, compare.Operator, compare.Value, compare.ColumnExpression, compare.ValueExpression, compare.OperatorVariable),
-        NullRecord check => new NullModel(check.Column, check.IsNull, check.IsNullVariable),
+        NullRecord check => new NullModel(check.Column, check.IsNull, check.IsNullVariable, check.ColumnExpression),
         LogicalRecord logical => new LogicalModel(logical.Operator, logical.Children.Select(MapFrom).ToArray()),
         _ => throw new ArgumentException("Unsupported expression.")
     };
@@ -79,9 +79,10 @@ public sealed record ComparisonModel(string Column, string Operator, string Valu
 {
     public override PredicateRecord MapTo() => new ComparisonRecord(Column, Operator, Value, ColumnExpression, ValueExpression, OperatorVariable);
 }
-public sealed record NullModel(string Column, [property: JsonRequired] bool IsNull, string? IsNullVariable = null) : PredicateModel
+public sealed record NullModel(string Column, [property: JsonRequired] bool IsNull, string? IsNullVariable = null,
+    TextExpressionRecord? ColumnExpression = null) : PredicateModel
 {
-    public override PredicateRecord MapTo() => new NullRecord(Column, IsNull, IsNullVariable);
+    public override PredicateRecord MapTo() => new NullRecord(Column, IsNull, IsNullVariable, ColumnExpression);
 }
 public sealed record LogicalModel(string Operator, PredicateModel[] Children) : PredicateModel
 {

@@ -72,7 +72,14 @@ it('exports and restores the saved document without installation-specific fields
   expect(exported).not.toHaveProperty('id');
   expect(exported).not.toHaveProperty('revision');
   expect(click).toHaveBeenCalledOnce();
-  expect(await parseImport(await blob.text(), 'Customers.json')).toEqual(saved.document);
+  const imported = await parseImport(await blob.text(), 'Customers.json');
+  expect(imported).toMatchObject({
+    name: saved.document.name,
+    definition: saved.document.definition,
+    environments: saved.document.environments,
+  });
+  expect(findBlock(imported.workspace, 'restored-environment-1')?.type).toBe('define_environment');
+  expect(findBlock(imported.workspace, 'restored-environment-2')?.type).toBe('define_environment_variable');
 });
 
 it('exports Blockly variable assignments and their values', async () => {
@@ -104,10 +111,16 @@ it('exports Blockly variable assignments and their values', async () => {
 it('exports environment definitions created with Blockly environment blocks', async () => {
   const workspace = new Blockly.Workspace();
   seedWorkspace(workspace);
-  const block = workspace.newBlock('define_environment');
-  block.setFieldValue('test', 'ENVIRONMENT');
-  block.setFieldValue('INPUT_FILE', 'NAME');
-  block.setFieldValue('test.csv', 'VALUE');
+  const environment = workspace.newBlock('define_environment');
+  const environmentName = workspace.newBlock('value_literal');
+  environmentName.setFieldValue('test', 'VALUE');
+  environment.getInput('NAME')!.connection!.connect(environmentName.outputConnection!);
+  const block = workspace.newBlock('define_environment_variable');
+  for (const [input, value] of [['ENVIRONMENT', 'test'], ['NAME', 'INPUT_FILE'], ['VALUE', 'test.csv']]) {
+    const literal = workspace.newBlock('value_literal');
+    literal.setFieldValue(value, 'VALUE');
+    block.getInput(input)!.connection!.connect(literal.outputConnection!);
+  }
   const pipeline: SavedPipeline = { ...saved, document: { ...saved.document,
     definition: compileWorkspace(workspace), workspace: Blockly.serialization.workspaces.save(workspace),
     environments: compileEnvironments(workspace) } };
@@ -234,7 +247,7 @@ it('rebuilds a supplied export workspace with an unavailable module block from t
   expect(providerBlock).toMatchObject({ type: 'provider_plugin', x: 731, y: 222 });
   expect(JSON.parse(providerBlock.data as string)).toMatchObject({ moduleId: 'missing.module', kindId: 'missing.kind',
     configVersion: 7, config, schema: [{ name: 'id', type: 'string' }] });
-  expect(findBlock(imported.workspace, 'plugin-read')).toMatchObject({ x: 321, y: 123 });
+  expect(findBlock(imported.workspace, 'plugin-read')).toMatchObject({ x: 321, y: 300 });
   expect(findBlock(imported.workspace, 'schedule')?.type).toBe('trigger_schedule');
   expect(findBlock(imported.workspace, 'restored-environment-1')?.type).toBe('define_environment');
   expect(imported.environments).toEqual(environments);

@@ -261,6 +261,11 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("Environment")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<string>("Fingerprint")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -273,7 +278,7 @@ namespace PipelineBuilder.Infrastructure.Persistence.Migrations
                     b.Property<long>("Sequence")
                         .HasColumnType("bigint");
 
-                    b.HasKey("PipelineId", "TriggerId");
+                    b.HasKey("PipelineId", "TriggerId", "Environment");
 
                     b.ToTable("FileTriggerObservations", (string)null);
                 });

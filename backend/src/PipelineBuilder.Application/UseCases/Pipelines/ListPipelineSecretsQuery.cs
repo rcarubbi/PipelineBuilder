@@ -23,7 +23,8 @@ public sealed class ListPipelineSecretsQuery(IDesignerQueries queries, IPipeline
         var referenced = PipelineSecretReferences.InDocument(pipeline.Document, input.Environment)
             .GroupBy(reference => reference.Name, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Select(reference => reference.BlockId).Distinct(StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
-        var names = configured.Concat(referenced.Keys).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        var names = configured.Concat(pipeline.Document.Definition.SecretNames ?? []).Concat(referenced.Keys)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
         return new ListPipelineSecretsOutput(names.Select(name => new PipelineSecretRecord(name, configured.Contains(name),
             referenced.GetValueOrDefault(name, []))).ToArray());
     }

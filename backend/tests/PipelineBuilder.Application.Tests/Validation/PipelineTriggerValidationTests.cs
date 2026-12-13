@@ -154,6 +154,19 @@ public sealed class PipelineTriggerValidationTests
     }
 
     [TestMethod]
+    public void Normalize_When_FilePathIsAValueExpression_Then_AcceptsItForEachConfiguredEnvironment()
+    {
+        var result = PipelineTriggerValidation.Normalize(Document(
+            new FileTriggerRecord("expression-path", "", "added", ["dev", "test"],
+                new TextEnvironmentRecord("path-expression", new TextLiteralRecord("path-name", "INPUT_PATH")))));
+
+        result.IsError.ShouldBeFalse();
+        var trigger = result.Value.OfType<FileTriggerRecord>().Single();
+        trigger.PathExpression.ShouldBe(new TextEnvironmentRecord("path-expression", new TextLiteralRecord("path-name", "INPUT_PATH")));
+        trigger.Environments.ShouldBe(["dev", "test"]);
+    }
+
+    [TestMethod]
     public void Normalize_When_EnvironmentIsUnknownOrRepeated_Then_Rejects()
     {
         PipelineTriggerValidation.Normalize(Document(

@@ -3,6 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using PipelineBuilder.Application.Contracts;
 using PipelineBuilder.Application.Interfaces;
 using PipelineBuilder.Application.UseCases.Runs;
+using PipelineBuilder.Application.Providers;
+using PipelineBuilder.Infrastructure.Files;
 using PipelineBuilder.Infrastructure.Persistence;
 
 namespace PipelineBuilder.Infrastructure.JobHandlers;
@@ -25,21 +27,26 @@ public sealed partial class FileTriggerWorker
         await using var scope = scopeFactory.CreateAsyncScope();
         var queries = scope.ServiceProvider.GetRequiredService<IDesignerQueries>();
         var admission = scope.ServiceProvider.GetRequiredService<RunAdmission>();
+        var secrets = scope.ServiceProvider.GetRequiredService<IPipelineSecretRepository>();
         var db = scope.ServiceProvider.GetRequiredService<PipelineDbContext>();
-        var active = new HashSet<(Guid PipelineId, string TriggerId)>();
+        var active = new HashSet<(Guid PipelineId, string TriggerId, string Environment)>();
         foreach (var pipeline in await queries.GetAllPipelines(ct))
         {
             foreach (var trigger in (pipeline.Document.Triggers ?? []).OfType<FileTriggerRecord>())
             {
-                active.Add((pipeline.Id, trigger.Id));
-                if (ResolveWatchPath(pipeline, trigger) is not { } fullPath) continue;
-                var watch = new Watch(pipeline, trigger, fullPath);
-                watches.Add(watch);
-                await RefreshObservation(watch, admission, db, ct);
+                foreach (var environment in trigger.Environments)
+                {
+                    active.Add((pipeline.Id, trigger.Id, environment));
+                    var resolved = await ResolveWatch(pipeline, trigger, environment, secrets, ct);
+                    if (resolved is null) continue;
+                    var watch = new Watch(pipeline, resolved.Value.Trigger, environment, resolved.Value.FullPath);
+                    watches.Add(watch);
+                    await RefreshObservation(watch, admission, db, ct);
+                }
             }
         }
         var stale = (await db.FileTriggerObservations.ToArrayAsync(ct))
-            .Where(row => !active.Contains((row.PipelineId, row.TriggerId))).ToArray();
+            .Where(row => !active.Contains((row.PipelineId, row.TriggerId, row.Environment))).ToArray();
         db.FileTriggerObservations.RemoveRange(stale);
         if (stale.Length > 0) await db.SaveChangesAsync(ct);
         return watches.ToArray();
@@ -57,7 +64,6 @@ public sealed partial class FileTriggerWorker
             var db = scope.ServiceProvider.GetRequiredService<PipelineDbContext>();
             foreach (var watch in affected)
             {
-                if (!PathComparer.Equals(ResolveWatchPath(watch.Pipeline, watch.Trigger), watch.FullPath)) continue;
                 var observation = await FindObservation(watch, db, ct);
                 if (observation is not null && MatchesRegistration(observation, watch))
                     await Observe(watch, observation, Fingerprint(watch.FullPath), admission, db, ct);
@@ -73,9 +79,26 @@ public sealed partial class FileTriggerWorker
         changedPaths.Contains(fullPath) || changedPaths.Any(path =>
             fullPath.StartsWith(Path.TrimEndingDirectorySeparator(path) + Path.DirectorySeparatorChar, PathComparison));
 
-    private string? ResolveWatchPath(SavedPipelineRecord pipeline, FileTriggerRecord trigger)
+    private async Task<(FileTriggerRecord Trigger, string FullPath)?> ResolveWatch(
+        SavedPipelineRecord pipeline, FileTriggerRecord trigger, string environment,
+        IPipelineSecretRepository secrets, CancellationToken ct)
     {
-        try { return paths.WatchInput(trigger.Path); }
+        try
+        {
+            if (!pipeline.Document.Environments.TryGetValue(environment, out var variables))
+                throw new PipelineDataException($"Environment '{environment}' is not configured.", trigger.Id);
+            var declarations = (pipeline.Document.Definition.Variables ?? [])
+                .Where(variable => !string.IsNullOrWhiteSpace(variable.Name))
+                .GroupBy(variable => variable.Name, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().Value, StringComparer.Ordinal);
+            var resolver = new TextResolver(environment, variables, declarations);
+            var path = resolver.Path(trigger.Path, trigger.PathExpression);
+            var references = PipelineSecretReferences.InText(path, trigger.Id).ToArray();
+            var secretValues = await secrets.GetValues(pipeline.Id, environment,
+                references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
+            path = PipelineSecretResolver.Resolve(path, secretValues, trigger.Id) ?? "";
+            return (trigger with { Path = path, PathExpression = null }, paths.WatchInput(path));
+        }
         catch (PipelineDataException exception)
         {
             Log.InvalidPath(logger, pipeline.Id, trigger.Id, exception.Message);
@@ -85,14 +108,14 @@ public sealed partial class FileTriggerWorker
 
     private async Task RefreshObservation(Watch watch, RunAdmission admission, PipelineDbContext db, CancellationToken ct)
     {
-        var (pipeline, trigger, fullPath) = watch;
+        var (pipeline, trigger, environment, fullPath) = watch;
         var fingerprint = Fingerprint(fullPath);
         var observation = await FindObservation(watch, db, ct);
         if (observation is null)
         {
             db.FileTriggerObservations.Add(new FileTriggerObservationEntity
             {
-                PipelineId = pipeline.Id, TriggerId = trigger.Id, Path = fullPath,
+                PipelineId = pipeline.Id, TriggerId = trigger.Id, Environment = environment, Path = fullPath,
                 Change = trigger.Change, Fingerprint = fingerprint
             });
         }
@@ -112,7 +135,7 @@ public sealed partial class FileTriggerWorker
     }
 
     private static ValueTask<FileTriggerObservationEntity?> FindObservation(Watch watch, PipelineDbContext db, CancellationToken ct) =>
-        db.FileTriggerObservations.FindAsync([watch.Pipeline.Id, watch.Trigger.Id], ct);
+        db.FileTriggerObservations.FindAsync([watch.Pipeline.Id, watch.Trigger.Id, watch.Environment], ct);
 
     private async Task Observe(Watch watch, FileTriggerObservationEntity observation, string? fingerprint,
         RunAdmission admission, PipelineDbContext db, CancellationToken ct)
@@ -137,9 +160,9 @@ public sealed partial class FileTriggerWorker
     private async Task QueueChange(Watch watch, FileTriggerObservationEntity observation, string fingerprint, RunAdmission admission,
         PipelineDbContext db, CancellationToken ct)
     {
-        var (pipeline, trigger, _) = watch;
+        var (pipeline, trigger, environment, _) = watch;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var lockKey = $"file-trigger|{pipeline.Id:D}|{trigger.Id}";
+        var lockKey = $"file-trigger|{pipeline.Id:D}|{trigger.Id}|{environment}";
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({lockKey}))", ct);
         var entry = db.Entry(observation);
         await entry.ReloadAsync(ct);
@@ -148,15 +171,12 @@ public sealed partial class FileTriggerWorker
 
         var version = observation.Sequence + 1;
         var eventIdentity = $"{version}:{fingerprint}";
-        foreach (var environment in trigger.Environments)
+        var enqueued = await admission.QueueFileChange(pipeline, environment, trigger, eventIdentity, ct);
+        if (enqueued.IsError)
         {
-            var enqueued = await admission.QueueFileChange(pipeline, environment, trigger, eventIdentity, ct);
-            if (enqueued.IsError)
-            {
-                Log.EnqueueFailed(logger, pipeline.Id, trigger.Id, environment,
-                    string.Join(" ", enqueued.Errors.Select(error => error.Description)));
-                return;
-            }
+            Log.EnqueueFailed(logger, pipeline.Id, trigger.Id, environment,
+                string.Join(" ", enqueued.Errors.Select(error => error.Description)));
+            return;
         }
 
         observation.Fingerprint = fingerprint;

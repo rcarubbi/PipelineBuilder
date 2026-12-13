@@ -6,6 +6,7 @@ import * as En from 'blockly/msg/en';
 import { type Column, type DataProvider, type Definition, type Mapping, type Predicate, type ReadCriterion, type Step, type ComparisonOperator, type TextExpression, type Aggregation, type PipelineTrigger } from '../pipeline/types';
 import { stepCompilers } from './stepCompilers';
 import { blockDefinitions, createRestoreContext, restoreStepBlock, triggerBlockTypes } from './blocks';
+import { textToBlock } from './blocks/values';
 import { getBlockData } from './blockData';
 import { compileDataProvider, serializeProvider } from './providerAuthoring';
 export { getBlockData } from './blockData';
@@ -32,6 +33,12 @@ const applyOptions = (field: Blockly.FieldDropdown, options: [string, string][])
 const scheduleMenu = (): [string, string][] => [['Select schedule', ''], ...scheduleOptions];
 const pipelineMenu = (): [string, string][] => [['Select pipeline', ''], ...pipelineOptions.map(item => [item.name, item.id] as [string, string])];
 let environmentNames: string[] = [];
+Blockly.Extensions.register('utc_format_shadow', function () {
+  this.getInput('FORMAT')?.connection?.setShadowState({
+    type: 'value_literal',
+    fields: { VALUE: 'yyyyMMdd_HHmmss' },
+  });
+});
 const targetEnvironmentMenu = (): [string, string][] => [['Select environment', ''], ...environmentNames.map(name => [name, name] as [string, string])];
 const environmentMenu = (pipelineId: string) => {
   const source = pipelineOptions.find(item => item.id === pipelineId);
@@ -59,7 +66,7 @@ export const toolbox = {
     { kind: 'category', name: 'Actions', colour: '230', contents: ['pipeline_read', 'pipeline_map', 'pipeline_filter', 'pipeline_validateRows', 'pipeline_groupAggregate', 'pipeline_lookup', 'pipeline_join', 'pipeline_write'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Data providers', colour: '165', contents: providerBlockTypes().map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Criteria', colour: '285', contents: ['predicate_compare', 'predicate_logic', 'predicate_not', 'predicate_null', 'criteria_end_of_input', 'criteria_manual_stop'].map(type => ({ kind: 'block', type })) },
-    { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'define_environment'].map(type => ({ kind: 'block', type })) },
+    { kind: 'category', name: 'Values', colour: '160', contents: ['value_literal', 'value_concat', 'value_utc', 'value_current_environment', 'value_environment', 'value_secret', 'define_environment', 'define_environment_variable', 'define_secret'].map(type => ({ kind: 'block', type })) },
     { kind: 'category', name: 'Variables', colour: '330', custom: 'VARIABLE' },
   ],
 };
@@ -122,9 +129,10 @@ export function schemaBefore(block: Blockly.Block): Column[] {
 
 export function compileWorkspace(workspace: Blockly.Workspace): Definition {
   const roots = workspace.getTopBlocks(false);
+  const secrets = roots.filter(block => block.type === 'define_secret').map(block => staticText(block.getInputTargetBlock('NAME'), 'Secret name').trim());
   const inputTypes = ['pipeline_read'];
   const pipelines = roots.filter(block => inputTypes.includes(block.type));
-  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerBlockTypes, 'define_environment', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
+  if (pipelines.length !== 1 || roots.some(block => ![...inputTypes, ...triggerBlockTypes, 'define_environment', 'define_environment_variable', 'define_secret', 'variables_set'].includes(block.type))) throw new Error('Connect all blocks into one pipeline chain starting with an input, and keep triggers separate.');
   for (const root of roots.filter(block => block.type === 'variables_set'))
     for (let block: Blockly.Block | null = root; block; block = block.getNextBlock())
       if (block.type !== 'variables_set') throw new Error('Only variable assignments can be connected together.');
@@ -140,7 +148,9 @@ export function compileWorkspace(workspace: Blockly.Workspace): Definition {
   const variables = compileVariables(workspace);
   if (steps.length > 100 || steps.at(-1)?.type !== 'write') throw new Error('Finish the chain with an output (maximum 100 steps).');
   validateRunningAggregation(steps);
-  return { formatVersion: 1, steps, variables };
+  if (secrets.some(name => !/^[A-Za-z0-9_]{1,128}$/.test(name)) || new Set(secrets).size !== secrets.length)
+    throw new Error('Secret names must be unique and contain only letters, numbers, and underscores.');
+  return { formatVersion: 1, steps, variables, ...(secrets.length ? { secretNames: secrets } : {}) };
 }
 
 export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[] {
@@ -157,9 +167,11 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
         return [{ id: block.id, type: 'schedule', schedule, environments: targetEnvironment(block) }];
       }
       if (block.type === 'trigger_file') {
-        const path = (block.getFieldValue('PATH') as string).trim();
-        if (!path) throw new Error('Enter a file path for every file trigger.');
-        return [{ id: block.id, type: 'file', path, change: block.getFieldValue('CHANGE') as 'added' | 'updated', environments: targetEnvironment(block) }];
+        const pathExpression = compileText(block.getInputTargetBlock('PATH'));
+        const path = pathExpression.kind === 'literal' ? pathExpression.value : '';
+        if (!path.trim() && pathExpression.kind === 'literal') throw new Error('Enter a file path for every file trigger.');
+        return [{ id: block.id, type: 'file', path, ...(pathExpression.kind !== 'literal' ? { pathExpression } : {}),
+          change: block.getFieldValue('CHANGE') as 'added' | 'updated', environments: targetEnvironment(block) }];
       }
       if (block.type === 'trigger_pipeline') {
         const sourcePipelineId = (block.getFieldValue('SOURCE_PIPELINE') as string).trim();
@@ -183,7 +195,10 @@ export function compileTriggers(workspace: Blockly.Workspace): PipelineTrigger[]
   const fileWatches = new Set<string>();
   for (const trigger of triggers) {
     if (trigger.type !== 'file') continue;
-    const key = `${trigger.change}:${trigger.path.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').toLowerCase()}`;
+    const normalizedPath = trigger.pathExpression
+      ? JSON.stringify(trigger.pathExpression, (property, value) => property === 'id' ? undefined : value)
+      : trigger.path.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    const key = `${trigger.change}:${normalizedPath}`;
     if (fileWatches.has(key)) throw new Error(`File trigger '${trigger.path}' (${trigger.change}) is duplicated.`);
     fileWatches.add(key);
   }
@@ -209,17 +224,20 @@ export function resolveWorkspaceText(value: string, workspace: Blockly.Workspace
     switch (expression.kind) {
       case 'literal': return expression.value;
       case 'concat': return evaluate(expression.left, depth + 1) + evaluate(expression.right, depth + 1);
-      case 'environment':
-        if (expression.name === 'CURRENT_ENVIRONMENT') return environment;
-        return environments[environment]?.[expression.name] ?? throwMissing(expression.name);
+      case 'environment': {
+        const name = evaluate(expression.name, depth + 1);
+        if (name === 'CURRENT_ENVIRONMENT') return environment;
+        return environments[environment]?.[name] ?? throwMissing(name);
+      }
       case 'variable': {
         const definition = variables.get(expression.name);
         if (!definition || active.has(expression.name)) throw new Error(`Missing or circular pipeline variable '${expression.name}'.`);
         active.add(expression.name);
         try { return evaluate(definition, depth + 1); } finally { active.delete(expression.name); }
       }
+      case 'secret': return `\${secret.${evaluate(expression.name, depth + 1)}}`;
       case 'utc': {
-        const format = expression.formatExpression ? evaluate(expression.formatExpression, depth + 1) : expression.format;
+        const format = evaluate(expression.format, depth + 1);
         if (format === 'O') return new Date().toISOString();
         const now = new Date();
         // shortcut: discovery supports common UTC format tokens; expand when connection/query templates need other .NET formats.
@@ -251,12 +269,20 @@ export function compileText(block: Blockly.Block | null, depth = 0): TextExpress
   if (!block || depth >= 32) throw new Error('Connect a text value (maximum depth 32).');
   const id = block.id;
   switch (block.type) {
-    case 'value_literal': return { kind: 'literal', id, value: block.getFieldValue('VALUE') };
+    case 'value_literal': {
+      const value = String(block.getFieldValue('VALUE'));
+      if (/\$\{(?:secret|env|var)\.[^{}]*\}/.test(value))
+        throw new Error('Use Environment Variable, Secret, or variable value blocks instead of textual references.');
+      return { kind: 'literal', id, value };
+    }
     case 'value_concat': return { kind: 'concat', id, left: compileText(block.getInputTargetBlock('LEFT'), depth + 1), right: compileText(block.getInputTargetBlock('RIGHT'), depth + 1) };
-    case 'value_utc': return { kind: 'utc', id, format: block.getFieldValue('FORMAT'), ...(block.getInputTargetBlock('FORMAT_EXPRESSION') ? { formatExpression: compileText(block.getInputTargetBlock('FORMAT_EXPRESSION'), depth + 1) } : {}) };
-    case 'value_current_environment': return { kind: 'environment', id, name: 'CURRENT_ENVIRONMENT' };
+    case 'value_utc': return { kind: 'utc', id, format: compileText(block.getInputTargetBlock('FORMAT'), depth + 1) };
+    case 'value_current_environment': return { kind: 'environment', id, name: { kind: 'literal', id: `${id}-name`, value: 'CURRENT_ENVIRONMENT' } };
     case 'variables_get': return { kind: 'variable', id, name: variableName(block) };
-    case 'value_environment': return { kind: 'environment', id, name: block.getFieldValue('NAME') };
+    case 'value_environment': return { kind: 'environment', id, name: compileText(block.getInputTargetBlock('NAME'), depth + 1) };
+    case 'value_secret': {
+      return { kind: 'secret', id, name: compileText(block.getInputTargetBlock('NAME'), depth + 1) };
+    }
     default: throw new Error('Unsupported text value.');
   }
 }
@@ -269,44 +295,120 @@ function variableName(block: Blockly.Block): string {
 
 export function compileEnvironments(workspace: Blockly.Workspace): Record<string, Record<string, string>> {
   const result: Record<string, Record<string, string>> = Object.create(null);
-  for (const block of workspace.getTopBlocks(false).filter(b => b.type === 'define_environment')) {
-    const environment = (block.getFieldValue('ENVIRONMENT') as string).trim();
-    const name = (block.getFieldValue('NAME') as string).trim();
+  const blocks = workspace.getTopBlocks(false);
+  for (const block of blocks.filter(b => b.type === 'define_environment')) {
+    const environment = staticText(block.getInputTargetBlock('NAME'), 'Environment name').trim();
+    if (!environment) throw new Error('Environment names are required.');
+    if (Object.hasOwn(result, environment)) throw new Error(`Duplicate environment '${environment}'.`);
+    result[environment] = Object.create(null);
+  }
+  for (const block of blocks.filter(b => b.type === 'define_environment_variable')) {
+    const environment = staticText(block.getInputTargetBlock('ENVIRONMENT'), 'Environment name').trim();
+    const name = staticText(block.getInputTargetBlock('NAME'), 'Environment variable name').trim();
+    const value = staticText(block.getInputTargetBlock('VALUE'), 'Environment variable value');
     if (!environment || !name) throw new Error('Environment and variable names are required.');
-    const values = result[environment] ??= Object.create(null);
+    const values = result[environment];
+    if (!values) throw new Error(`Define environment '${environment}' before its variables.`);
     if (Object.hasOwn(values, name)) throw new Error(`Duplicate environment variable '${name}' in '${environment}'.`);
-    values[name] = block.getFieldValue('VALUE');
+    values[name] = value;
   }
   return result;
+}
+
+function staticText(block: Blockly.Block | null, label: string): string {
+  const expression = compileText(block);
+  const evaluate = (value: TextExpression): string => {
+    if (value.kind === 'literal') return value.value;
+    if (value.kind === 'concat') return evaluate(value.left) + evaluate(value.right);
+    throw new Error(`${label} must use only Text and Join blocks.`);
+  };
+  return evaluate(expression);
 }
 
 /** Restores environment values into editable Blockly declaration blocks. */
 export function restoreEnvironmentBlocks(
   workspaceState: Record<string, unknown>,
   environments: Record<string, Record<string, string>>,
+  secretNames: string[] = [],
 ): Record<string, unknown> {
   const restored = structuredClone(workspaceState);
   const serializedBlocks = (restored.blocks ??= { languageVersion: 0, blocks: [] }) as { languageVersion?: number; blocks?: Record<string, unknown>[] };
   serializedBlocks.languageVersion ??= 0;
   serializedBlocks.blocks ??= [];
   const blocks = serializedBlocks.blocks;
-  const declared = new Set(blocks.filter(block => block.type === 'define_environment').map(block => {
-    const fields = block.fields as Record<string, string> | undefined;
-    return `${fields?.ENVIRONMENT}\0${fields?.NAME}`;
-  }));
+  const serializedText = (raw: unknown): string | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const block = raw as Record<string, unknown>;
+    if (block.type === 'value_literal') {
+      const fields = block.fields as Record<string, unknown> | undefined;
+      return typeof fields?.VALUE === 'string' ? fields.VALUE : null;
+    }
+    if (block.type === 'value_concat') {
+      const inputs = block.inputs as Record<string, { block?: unknown }> | undefined;
+      const left = serializedText(inputs?.LEFT?.block);
+      const right = serializedText(inputs?.RIGHT?.block);
+      return left === null || right === null ? null : left + right;
+    }
+    return null;
+  };
+  const inputText = (block: Record<string, unknown>, input: string) => {
+    const inputs = block.inputs as Record<string, { block?: unknown }> | undefined;
+    return serializedText(inputs?.[input]?.block);
+  };
+  const declaredEnvironments = new Set(blocks.filter(block => block.type === 'define_environment')
+    .map(block => inputText(block, 'NAME')).filter((name): name is string => name !== null));
+  const declaredVariables = new Set(blocks.filter(block => block.type === 'define_environment_variable')
+    .map(block => `${inputText(block, 'ENVIRONMENT')}\0${inputText(block, 'NAME')}`));
+  const declaredSecrets = new Set(blocks.filter(block => block.type === 'define_secret')
+    .map(block => inputText(block, 'NAME')).filter((name): name is string => name !== null));
   const usedIds = new Set(blocks.map(block => block.id).filter((id): id is string => typeof id === 'string'));
   let index = 0;
-  for (const [environment, values] of Object.entries(environments)) for (const [name, value] of Object.entries(values)) {
+  for (const [environment, values] of Object.entries(environments)) {
+    if (!declaredEnvironments.has(environment)) {
+      let id: string;
+      do { id = `restored-environment-${++index}`; } while (usedIds.has(id));
+      usedIds.add(id);
+      blocks.push({ type: 'define_environment', id, x: 30 + (index % 3) * 300, y: 30 + Math.floor(index / 3) * 80,
+        inputs: { NAME: { block: { type: 'value_literal', fields: { VALUE: environment } } } } });
+      declaredEnvironments.add(environment);
+    }
+    for (const [name, value] of Object.entries(values)) {
     const key = `${environment}\0${name}`;
-    if (declared.has(key)) continue;
+    if (declaredVariables.has(key)) continue;
     let id: string;
     do { id = `restored-environment-${++index}`; } while (usedIds.has(id));
     usedIds.add(id);
-    declared.add(key);
-    blocks.push({ type: 'define_environment', id, x: 40 + index * 20, y: 40 + index * 20,
-      fields: { ENVIRONMENT: environment, NAME: name, VALUE: value } });
+    declaredVariables.add(key);
+    blocks.push({ type: 'define_environment_variable', id, x: 30 + (index % 3) * 300, y: 30 + Math.floor(index / 3) * 80,
+      inputs: {
+        ENVIRONMENT: { block: { type: 'value_literal', fields: { VALUE: environment } } },
+        NAME: { block: { type: 'value_literal', fields: { VALUE: name } } },
+        VALUE: { block: { type: 'value_literal', fields: { VALUE: value } } },
+      } });
+    }
   }
+  for (const name of secretNames) {
+    if (declaredSecrets.has(name)) continue;
+    let id: string;
+    do { id = `restored-secret-${++index}`; } while (usedIds.has(id));
+    usedIds.add(id);
+    declaredSecrets.add(name);
+    blocks.push({ type: 'define_secret', id,
+      inputs: { NAME: { block: { type: 'value_literal', fields: { VALUE: name } } } } });
+  }
+  arrangeDeclarationsAbovePipeline(blocks);
   return restored;
+}
+
+function arrangeDeclarationsAbovePipeline(blocks: Record<string, unknown>[]): void {
+  const declarations = blocks.filter(block => ['define_environment', 'define_environment_variable', 'define_secret'].includes(String(block.type)));
+  declarations.forEach((block, index) => {
+    block.x = 30 + (index % 3) * 300;
+    block.y = 30 + Math.floor(index / 3) * 80;
+  });
+  const pipelineY = Math.max(300, 110 + Math.ceil(declarations.length / 3) * 80);
+  const firstStep = blocks.find(block => typeof block.type === 'string' && String(block.type).startsWith('pipeline_'));
+  if (firstStep) firstStep.y = pipelineY;
 }
 
 export function compileProvider(block: Blockly.Block, action: 'read' | 'write' | 'reference' = 'read'): DataProvider {
@@ -325,7 +427,7 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
     if (existing.has(trigger.id)) continue;
     const environment = trigger.environments[0] ?? '';
     const fields = trigger.type === 'schedule' ? { SCHEDULE: trigger.schedule, ENVIRONMENT: environment }
-      : trigger.type === 'file' ? { PATH: trigger.path, CHANGE: trigger.change, ENVIRONMENT: environment }
+      : trigger.type === 'file' ? { CHANGE: trigger.change, ENVIRONMENT: environment }
         : trigger.type === 'reactiveStart' || trigger.type === 'reactiveStop' ? { ENVIRONMENT: environment }
           : { SOURCE_PIPELINE: trigger.sourcePipelineId, SOURCE_ENVIRONMENT: trigger.sourceEnvironment, RESULT: trigger.result, ENVIRONMENT: environment };
     const existingBlock = blocks.find(block => block.id === trigger.id);
@@ -336,15 +438,29 @@ export function restoreTriggerBlocks(workspaceState: Record<string, unknown>, tr
       ? { block: serializeProvider(trigger.provider, () => ({ block: { type: 'value_literal', fields: { VALUE: '' } } }),
         trigger.type === 'reactiveStop' ? 'write' : 'read') }
       : null;
-    const inputs = provider ? { PROVIDER: provider } : {};
+    const variableId = (name: string) => {
+      const variables = restored.variables as { name?: string; id?: string }[] | undefined;
+      return variables?.find(variable => variable.name === name)?.id ?? `missing-variable-${name}`;
+    };
+    const filePathExpression = trigger.type === 'file' && !trigger.pathExpression
+      ? /^\$\{(secret|env|var)\.([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(trigger.path)
+      : null;
+    const pathExpression: TextExpression = trigger.type !== 'file' ? { kind: 'literal', id: '', value: '' }
+      : trigger.pathExpression ?? (filePathExpression
+          ? filePathExpression[1] === 'secret' ? { kind: 'secret', id: `${trigger.id}-path`, name: { kind: 'literal', id: `${trigger.id}-path-name`, value: filePathExpression[2] } }
+            : filePathExpression[1] === 'var' ? { kind: 'variable', id: `${trigger.id}-path`, name: filePathExpression[2] }
+              : { kind: 'environment', id: `${trigger.id}-path`, name: { kind: 'literal', id: `${trigger.id}-path-name`, value: filePathExpression[2] } }
+        : { kind: 'literal', id: `${trigger.id}-path`, value: trigger.path });
+    const inputs = provider ? { PROVIDER: provider } : trigger.type === 'file'
+      ? { PATH: { block: textToBlock(pathExpression, variableId) } } : {};
     if (existingBlock) {
       existingBlock.type = type;
       existingBlock.fields = fields;
-      if (provider) existingBlock.inputs = inputs;
+      if (provider || trigger.type === 'file') existingBlock.inputs = inputs;
       continue;
     }
     blocks.push({ type,
-      id: trigger.id, x: 30 + blocks.length * 30, y: 360 + blocks.length * 30, fields, ...(provider ? { inputs } : {}) });
+      id: trigger.id, x: 30 + blocks.length * 30, y: 360 + blocks.length * 30, fields, ...(provider || trigger.type === 'file' ? { inputs } : {}) });
     existing.add(trigger.id);
   }
   return restored;
@@ -370,8 +486,23 @@ function compilePredicate(block: Blockly.Block | null, depth: number): Predicate
   if (!block) throw new Error('Connect a boolean criterion to every filter and expression socket.');
   if (depth >= 12) throw new Error('Filter expressions cannot exceed 12 levels.');
   switch (block.type) {
-    case 'predicate_compare': return { kind: 'compare', column: block.getFieldValue('COLUMN'), operator: block.getFieldValue('OP') as ComparisonOperator, value: block.getFieldValue('VALUE'), ...(block.getInputTargetBlock('COLUMN_EXPRESSION') ? { columnExpression: compileText(block.getInputTargetBlock('COLUMN_EXPRESSION')) } : {}), ...(block.getInputTargetBlock('VALUE_EXPRESSION') ? { valueExpression: compileText(block.getInputTargetBlock('VALUE_EXPRESSION')) } : {}), ...(getBlockData(block).predicate?.operatorVariable ? { operatorVariable: String(getBlockData(block).predicate!.operatorVariable) } : {}) };
-    case 'predicate_null': return { kind: 'null', column: block.getFieldValue('COLUMN'), isNull: block.getFieldValue('IS_NULL') === 'TRUE', ...(getBlockData(block).predicate?.isNullVariable ? { isNullVariable: String(getBlockData(block).predicate!.isNullVariable) } : {}) };
+    case 'predicate_compare': {
+      const columnExpression = compileText(block.getInputTargetBlock('COLUMN'));
+      const valueExpression = compileText(block.getInputTargetBlock('VALUE'));
+      return { kind: 'compare', column: columnExpression.kind === 'literal' ? columnExpression.value : '',
+        operator: block.getFieldValue('OP') as ComparisonOperator,
+        value: valueExpression.kind === 'literal' ? valueExpression.value : '',
+        ...(columnExpression.kind !== 'literal' ? { columnExpression } : {}),
+        ...(valueExpression.kind !== 'literal' ? { valueExpression } : {}),
+        ...(getBlockData(block).predicate?.operatorVariable ? { operatorVariable: String(getBlockData(block).predicate!.operatorVariable) } : {}) };
+    }
+    case 'predicate_null': {
+      const columnExpression = compileText(block.getInputTargetBlock('COLUMN'));
+      return { kind: 'null', column: columnExpression.kind === 'literal' ? columnExpression.value : '',
+        ...(columnExpression.kind !== 'literal' ? { columnExpression } : {}),
+        isNull: block.getFieldValue('IS_NULL') === 'TRUE',
+        ...(getBlockData(block).predicate?.isNullVariable ? { isNullVariable: String(getBlockData(block).predicate!.isNullVariable) } : {}) };
+    }
     case 'predicate_logic': return { kind: 'logical', operator: block.getFieldValue('OP') as 'and' | 'or', children: [compilePredicate(block.getInputTargetBlock('LEFT'), depth + 1), compilePredicate(block.getInputTargetBlock('RIGHT'), depth + 1)] };
     case 'predicate_not': return { kind: 'logical', operator: 'not', children: [compilePredicate(block.getInputTargetBlock('VALUE'), depth + 1)] };
     default: throw new Error('Unsupported boolean expression.');
@@ -381,14 +512,18 @@ function compilePredicate(block: Blockly.Block | null, depth: number): Predicate
 export function seedWorkspace(workspace: Blockly.Workspace): void {
   Blockly.serialization.workspaces.load({ blocks: { languageVersion: 0, blocks: [{
     type: 'pipeline_read', id: 'csv', x: 30, y: 30,
-    inputs: { PROVIDER: { block: { type: 'provider_csv', id: 'csv-provider', fields: { DELIMITER: ',', HEADER: 'TRUE' },
-      inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.csv' } } } },
+    inputs: { PROVIDER: { block: { type: 'provider_csv', id: 'csv-provider', fields: { HEADER: 'TRUE' },
+      inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.csv' } } },
+        DELIMITER: { block: { type: 'value_literal', fields: { VALUE: ',' } } } },
       data: JSON.stringify({ schema: [
         { name: 'id', type: 'int64', nullable: false }, { name: 'name', type: 'string', nullable: false },
         { name: 'age', type: 'int64', nullable: false }, { name: 'country', type: 'string', nullable: false },
       ] }) } } },
     next: { block: { type: 'pipeline_filter', id: 'adults', inputs: { CRITERIA: { block: {
-      type: 'predicate_compare', fields: { COLUMN: 'age', OP: 'greaterOrEqual', VALUE: '18' },
+      type: 'predicate_compare', fields: { OP: 'greaterOrEqual' }, inputs: {
+        COLUMN: { block: { type: 'value_literal', fields: { VALUE: 'age' } } },
+        VALUE: { block: { type: 'value_literal', fields: { VALUE: '18' } } },
+      },
     } } }, next: { block: { type: 'pipeline_write', id: 'parquet', inputs: { PROVIDER: { block: { type: 'provider_parquet', id: 'parquet-provider', inputs: { PATH: { block: { type: 'value_literal', fields: { VALUE: 'customers.parquet' } } } } } } } } } } },
   }] } }, workspace);
 }
@@ -397,7 +532,7 @@ export function definitionToWorkspace(definition: Definition, previousWorkspace?
   const { ctx, variableIds, variableId } = createRestoreContext(definition);
   const blocks = definition.steps.map((step, index): Record<string, unknown> => {
     const block: Record<string, unknown> = { type: `pipeline_${step.type}`, id: step.id };
-    if (index === 0) { block.x = 30; block.y = 30; }
+    if (index === 0) { block.x = 30; block.y = 300; }
     restoreStepBlock(step, block, ctx);
     return block;
   });
@@ -434,11 +569,19 @@ export function definitionToWorkspace(definition: Definition, previousWorkspace?
   };
   blocks.forEach(applyPositions);
   const surroundingBlocks = previousBlocks.filter(block => typeof block.type === 'string' &&
-    (block.type.startsWith('trigger_') || block.type === 'define_environment'));
+    (block.type.startsWith('trigger_') || block.type === 'define_environment' || block.type === 'define_environment_variable'));
   const variables = (definition.variables ?? []).map((variable, index) => ({
     type: 'variables_set', x: 400, y: 30 + index * 80, fields: { VAR: { id: variableId(variable.name) } }, inputs: { VALUE: { block: ctx.textBlock(variable.value) } },
   }));
-  return { variables: [...variableIds].map(([name, id]) => ({ name, id })), blocks: { languageVersion: 0, blocks: [
-    ...blocks.slice(0, 1), ...variables, ...surroundingBlocks,
-  ] } };
+  const secrets = (definition.secretNames ?? []).map((name, index) => ({
+    type: 'define_secret', id: `secret-${index + 1}`, x: 30, y: 30 + (variables.length + index) * 80,
+    inputs: { NAME: { block: { type: 'value_literal', fields: { VALUE: name } } } },
+  }));
+  const existingSecretBlocks = surroundingBlocks.filter(block => block.type === 'define_secret');
+  const declarations = existingSecretBlocks.length ? existingSecretBlocks : secrets;
+  const restoredBlocks = [
+    ...blocks.slice(0, 1), ...variables, ...surroundingBlocks.filter(block => block.type !== 'define_secret'), ...declarations,
+  ];
+  arrangeDeclarationsAbovePipeline(restoredBlocks);
+  return { variables: [...variableIds].map(([name, id]) => ({ name, id })), blocks: { languageVersion: 0, blocks: restoredBlocks } };
 }

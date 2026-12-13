@@ -18,7 +18,7 @@ vi.mock('./pipeline/api', () => ({ api: {
 vi.mock('./blockly/BlockEditor', async () => {
   const { forwardRef, useEffect, useImperativeHandle, useState } = await import('react');
   const Blockly = await import('blockly/core');
-  const { seedWorkspace, setTriggerEnvironmentOptions } = await import('./blockly/workspace');
+  const { compileEnvironments, seedWorkspace, setTriggerEnvironmentOptions } = await import('./blockly/workspace');
   return { BlockEditor: forwardRef(function TestEditor({ initialWorkspace, onReady, onSelect, onChange, environments }: {
     initialWorkspace?: Record<string, unknown>; onReady: () => void; onSelect: (id: string) => void;
     onChange: () => void; environments: string[];
@@ -34,15 +34,22 @@ vi.mock('./blockly/BlockEditor', async () => {
       return () => workspace.dispose();
     // oxlint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+    const compiledEnvironments = (() => { try { return compileEnvironments(workspace); } catch { return {}; } })();
+    const literalInput = (block: Blockly.Block, name: string) => {
+      const value = block.getInputTargetBlock(name);
+      return value?.type === 'value_literal' ? value.getFieldValue('VALUE') : null;
+    };
+    const testEnvironment = (block: Blockly.Block) => block.type === 'define_environment'
+      ? literalInput(block, 'NAME') === 'test'
+      : block.type === 'define_environment_variable' && literalInput(block, 'ENVIRONMENT') === 'test';
     return <div aria-label="Test block editor" data-environments={JSON.stringify(Object.fromEntries(
-     workspace.getTopBlocks(false).filter(block => block.type === 'define_environment').map(block => [
-       `${block.getFieldValue('ENVIRONMENT')}.${block.getFieldValue('NAME')}`, block.getFieldValue('VALUE'),
-       ])))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}
-       data-initial-workspace={JSON.stringify(initialWorkspace)}>
-         {workspace.getBlockById('discover-source') && <button onClick={() => onSelect('discover-source')}>Select HTTP provider</button>}
-         {workspace.getTopBlocks(false).some(block => block.type === 'define_environment' && block.getFieldValue('ENVIRONMENT') === 'test') && <button onClick={() => {
-           workspace.getTopBlocks(false).filter(block => block.type === 'define_environment' && block.getFieldValue('ENVIRONMENT') === 'test')
-             .forEach(block => block.dispose(true));
+     Object.entries(compiledEnvironments).flatMap(([environment, values]) =>
+       Object.entries(values).map(([name, value]) => [`${environment}.${name}`, value]))))} data-block-types={workspace.getTopBlocks(false).map(block => block.type).join(',')}
+        data-initial-workspace={JSON.stringify(initialWorkspace)}>
+          {workspace.getBlockById('discover-source') && <button onClick={() => onSelect('discover-source')}>Select HTTP provider</button>}
+          {workspace.getTopBlocks(false).some(testEnvironment) && <button onClick={() => {
+            workspace.getTopBlocks(false).filter(testEnvironment)
+              .forEach(block => block.dispose(true));
            onChange();
          }}>Remove test environment</button>}
        </div>;
@@ -388,7 +395,7 @@ it('restores and resaves an imported pipeline document with its environments and
 
   const canvas = await screen.findByLabelText('Test block editor');
   const restored = JSON.parse(canvas.dataset.initialWorkspace!);
-  expect(restored.blocks.blocks).toContainEqual(expect.objectContaining({ id: 'csv', x: 193, y: 267 }));
+  expect(restored.blocks.blocks).toContainEqual(expect.objectContaining({ id: 'csv', x: 193, y: 300 }));
   await screen.findByText('Revision 4 · saved');
   await user.clear(screen.getByLabelText('Pipeline name'));
   await user.type(screen.getByLabelText('Pipeline name'), 'Resaved document');
@@ -518,6 +525,8 @@ it('creates a new draft without loading a saved pipeline or showing old header c
   render(<App />);
   expect(await screen.findByLabelText('Pipeline name')).toHaveValue('New pipeline');
   await waitFor(() => expect(screen.getByLabelText('Test block editor')).toHaveAttribute('data-block-types', ''));
+  expect(screen.getByLabelText('Environment')).toBeDisabled();
+  expect(screen.getByLabelText('Environment')).toHaveTextContent('No environments defined');
   expect(api.load).not.toHaveBeenCalled();
   const header = within(screen.getByRole('banner'));
   expect(header.getByRole('heading', { name: 'Pipeline Builder', level: 1 })).toBeInTheDocument();
@@ -591,7 +600,7 @@ it('retries failed demo secret provisioning and never runs before it succeeds', 
   expect(api.setPipelineSecret).toHaveBeenCalledTimes(2);
 });
 
-it('persists the fallback environment before running a saved pipeline without environments', async () => {
+it('keeps saved pipelines without environments free of a fabricated environment', async () => {
   const template = pipelineTemplates.find(item => item.id === 'api-orders-territory-join')!;
   const existing: SavedPipeline = {
     id: 'pipeline-1', revision: 4,
@@ -601,14 +610,9 @@ it('persists the fallback environment before running a saved pipeline without en
     },
   };
   vi.mocked(api.save).mockResolvedValue({ ...existing, revision: 5 });
-  vi.mocked(api.run).mockResolvedValue({ id: 'run-join', environment: 'development' } as Run);
   render(<App pipelineId={existing.id} initialPipeline={existing} />);
-
-  await userEvent.setup().click(await screen.findByRole('button', { name: 'Save & run' }));
-
-  await waitFor(() => expect(api.save).toHaveBeenCalledWith(existing.id, 4,
-    expect.objectContaining({ environments: { development: {} } })));
-  expect(api.run).toHaveBeenCalledWith(existing.id, 5, 'development');
+  expect(await screen.findByLabelText('Environment')).toBeDisabled();
+  expect(screen.getByLabelText('Environment')).toHaveTextContent('No environments defined');
 });
 
 it('keeps variable management in Blockly without a separate environment panel', async () => {

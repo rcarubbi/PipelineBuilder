@@ -5,7 +5,6 @@ import type { Column, Mapping } from '../pipeline/types';
 import { blockSections } from './block-properties';
 import { providerLabel, providerTypes, providers, providerKindForBlock } from '../pipeline/providers';
 import { VariableModeField } from './VariableModeField';
-import { Input } from './ui/input';
 import { Select } from './ui/select';
 import { SwitchField } from './ui/switch-field';
 import { useEffect, useState } from 'react';
@@ -34,7 +33,6 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
   const providerInput = role === 'read' || role === 'reference';
   const providerOutput = role === 'write';
   const fileFormat = fileProviderFormat(block);
-  const delimiter = () => <label>Delimiter<Input maxLength={1} value={block.getFieldValue('DELIMITER')} onChange={e => field('DELIMITER', e.target.value)} /></label>;
   const headerOption = () => <VariableModeField label="Header row" variable={!!configuration.hasHeaderVariable}
     variableValue={configuration.hasHeaderVariable ?? ''} placeholder="${env.HAS_HEADER}"
     onModeChange={mode => data({ hasHeaderVariable: mode ? configuration.hasHeaderVariable || '${env.HAS_HEADER}' : '' })}
@@ -51,7 +49,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
   }
 
   const sectionProps = { block, configuration, inputSchema, data, field, onChange, onDiscover, inputFiles, selectInput, mappings, mapping,
-    providerInput, providerOutput, fileFormat, delimiter, headerOption, role };
+    providerInput, providerOutput, fileFormat, headerOption, role };
   return <section aria-label="Block properties">
     <h2>{title} properties</h2>
     {['provider_csv', 'provider_parquet', 'provider_excel'].includes(block.type) &&
@@ -69,7 +67,7 @@ export function BlockProperties({ block, inputSchema, onChange, onDiscover }: Pr
       <button type="button" className="text-action" onClick={() => { clearManagedInput(block); onChange(); }}>Clear uploaded file</button>
     </div>}
     {block.type === 'provider_excel' && <>
-      <label>Sheet name<Input value={block.getFieldValue('SHEET')} onChange={e => field('SHEET', e.target.value)} /></label>
+      <p>Connect a text value to set the worksheet name.</p>
       {headerOption()}
     </>}
     {(['provider_parquet', 'provider_excel'].includes(block.type) && providerInput) && <>

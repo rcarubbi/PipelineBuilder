@@ -161,7 +161,8 @@ public sealed class DefinitionValidatorTests
         using var workspace = JsonDocument.Parse("{}");
         var pipeline = new SavedPipelineRecord(Guid.NewGuid(), 1, new DocumentRecord("Input", new DefinitionRecord(1,
         [
-            new ReadRecord("read", new CsvProviderRecord("source", "expression", Schema, PathExpression: new TextEnvironmentRecord("input-path", "INPUT_FILE"))),
+            new ReadRecord("read", new CsvProviderRecord("source", "expression", Schema, PathExpression:
+                new TextEnvironmentRecord("input-path", new TextLiteralRecord("input-name", "INPUT_FILE")))),
             new WriteRecord("write", new ParquetProviderRecord("destination", "result.parquet"))
         ]), workspace.RootElement, new Dictionary<string, Dictionary<string, string>> { ["dev"] = new() { ["INPUT_FILE"] = "customers.csv" } }));
 

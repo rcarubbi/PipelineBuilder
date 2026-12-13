@@ -8,9 +8,9 @@ export const csvSection = {
   Component: CsvSection,
 };
 
-function CsvSection({ configuration, data, onDiscover, providerInput, delimiter, headerOption }: SectionProps) {
+function CsvSection({ configuration, data, onDiscover, providerInput, headerOption }: SectionProps) {
   return <>
-    {delimiter()}
+    <p>Connect a text value to set the delimiter.</p>
     {headerOption()}
     {providerInput && <>
       <IconButton icon="search" label="Discover schema (100 records)" onClick={onDiscover} />

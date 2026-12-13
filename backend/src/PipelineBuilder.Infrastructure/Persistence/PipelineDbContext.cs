@@ -68,8 +68,9 @@ public sealed class PipelineDbContext(DbContextOptions<PipelineDbContext> option
         email.Property(entry => entry.LastError).HasMaxLength(2000);
         var fileTrigger = builder.Entity<FileTriggerObservationEntity>();
         fileTrigger.ToTable("FileTriggerObservations");
-        fileTrigger.HasKey(entry => new { entry.PipelineId, entry.TriggerId });
+        fileTrigger.HasKey(entry => new { entry.PipelineId, entry.TriggerId, entry.Environment });
         fileTrigger.Property(entry => entry.TriggerId).HasMaxLength(128);
+        fileTrigger.Property(entry => entry.Environment).HasMaxLength(128);
         fileTrigger.Property(entry => entry.Path).HasMaxLength(1000);
         fileTrigger.Property(entry => entry.Change).HasMaxLength(16);
         fileTrigger.Property(entry => entry.Fingerprint).HasMaxLength(200);
@@ -199,6 +200,7 @@ internal sealed class FileTriggerObservationEntity
 {
     public Guid PipelineId { get; set; }
     public string TriggerId { get; set; } = "";
+    public string Environment { get; set; } = "";
     public string Path { get; set; } = "";
     public string Change { get; set; } = "";
     public string? Fingerprint { get; set; }

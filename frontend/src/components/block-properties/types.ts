@@ -10,5 +10,5 @@ export interface SectionProps {
   inputFiles: { id: string; name: string; pipelineId: string | null; runId: string | null }[];
   selectInput: (id: string) => void; mappings: Mapping[]; mapping: (index: number, changes: Partial<Mapping>) => void;
   providerInput: boolean; providerOutput: boolean; fileFormat: string | undefined;
-  delimiter: () => ReactNode; headerOption: () => ReactNode; role: string | undefined; pipelineId?: string;
+  headerOption: () => ReactNode; role: string | undefined; pipelineId?: string;
 }

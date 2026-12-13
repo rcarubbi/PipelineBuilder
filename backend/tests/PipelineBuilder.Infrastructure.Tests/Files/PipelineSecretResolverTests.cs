@@ -9,6 +9,16 @@ namespace PipelineBuilder.Infrastructure.Tests.Files;
 public sealed class PipelineSecretResolverTests
 {
     [TestMethod]
+    public void Resolve_ReplacesSecretsEmbeddedInJoinedText()
+    {
+        var resolved = PipelineSecretResolver.Resolve(
+            "prefix-${secret.API_KEY}-suffix",
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["API_KEY"] = "secret-value" });
+
+        resolved.ShouldBe("prefix-secret-value-suffix");
+    }
+
+    [TestMethod]
     public void Resolve_WhenOnlyProcessEnvironmentContainsAValue_ThenDoesNotFallBack()
     {
         var name = $"PIPELINE_TEST_SECRET_{Guid.NewGuid():N}";

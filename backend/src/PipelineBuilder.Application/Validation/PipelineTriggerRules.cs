@@ -25,9 +25,12 @@ internal static class PipelineTriggerRules
 
     public static Error? ValidateFile(PipelineTriggerRecord trigger, DocumentRecord document, HashSet<string> watches)
     {
-        if (trigger is not FileTriggerRecord file || string.IsNullOrWhiteSpace(file.Path) ||
+        if (trigger is not FileTriggerRecord file ||
+            file.PathExpression is null && string.IsNullOrWhiteSpace(file.Path) ||
             file.Change is not (FileChangeTypes.Added or FileChangeTypes.Updated))
             return Error.Validation(trigger.Id, "Configure a file path and choose Added or Updated.");
+        if (file.PathExpression is not null) return ValidEnvironments(file.Environments, document)
+            ? null : Error.Validation(file.Id, "Choose one or more environments defined by this pipeline.");
         var normalizedPath = file.Path.Replace('\\', '/').Trim('/').ToLowerInvariant();
         if (!watches.Add($"{file.Change}:{normalizedPath}"))
             return Error.Validation(file.Id, $"File trigger '{file.Path}' for '{file.Change}' is duplicated.");

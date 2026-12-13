@@ -589,4 +589,11 @@ export const pipelineTemplates: PipelineTemplate[] = [
   kafkaToKafkaTemplate,
   rabbitToKafkaTemplate,
   kafkaToCsvTemplate,
-];
+].map(template => {
+  const secretNames = [...new Set([...JSON.stringify(template.definition).matchAll(/\$\{secret\.([A-Za-z_][A-Za-z0-9_]*)\}/g)]
+    .map(([, name]) => name))];
+  return {
+    ...template,
+    definition: { ...template.definition, ...(secretNames.length ? { secretNames } : {}) },
+  };
+});

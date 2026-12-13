@@ -54,9 +54,7 @@ function fileProviderSettings(block: Block) {
   const format = fileProviderFormat(block);
   return {
     format,
-    delimiter: format === 'csv' ? block.getFieldValue('DELIMITER') : ',',
     hasHeader: format !== 'parquet' && block.getFieldValue('HEADER') === 'TRUE',
-    sheet: format === 'excel' ? block.getFieldValue('SHEET') : undefined,
   };
 }
 
@@ -86,37 +84,53 @@ type ProviderOf<T extends ProviderType> = Extract<DataProvider, { providerType: 
 
 interface CompileContext {
   block: Block; action: ProviderRole; data: BlockData; schema: Column[]; headerOverride: { hasHeaderVariable?: string };
-  hasSchema(): boolean; path(): { path: 'expression'; pathExpression: TextExpression }; schemaBefore(block: Block): Column[];
+  hasSchema(): boolean; path(): { path: 'expression'; pathExpression: TextExpression }; text(name: string): TextExpression;
+  schemaBefore(block: Block): Column[];
 }
-interface SerializeContext { pathInput: Record<string, unknown>; action: 'read' | 'write' }
+interface SerializeContext { pathInput: Record<string, unknown>; textInput(name: string, expression: TextExpression): Record<string, unknown>; action: 'read' | 'write' }
 interface ProviderCodec<T extends ProviderType> {
   compile(c: CompileContext): ProviderOf<T>;
   serialize(provider: ProviderOf<T>, c: SerializeContext): Record<string, unknown>;
 }
 
 const variableProperty = (value: string) => isVariableReference(value) ? { value: '', variable: value } : { value, variable: '' };
+const textReference = (value: string, id: string): TextExpression => {
+  const reference = /^\$\{(secret|env|var)\.([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
+  return reference
+    ? reference[1] === 'secret' ? { kind: 'secret', id, name: { kind: 'literal', id: `${id}-name`, value: reference[2] } }
+      : reference[1] === 'var' ? { kind: 'variable', id, name: reference[2] }
+        : { kind: 'environment', id, name: { kind: 'literal', id: `${id}-name`, value: reference[2] } }
+    : { kind: 'literal', id, value };
+};
 
 const providerCodecs: { [T in ProviderType]: ProviderCodec<T> } = {
   csv: {
-    compile: ({ block, action, schema, hasSchema, path, headerOverride }) => {
-      const { delimiter, hasHeader } = fileProviderSettings(block);
+    compile: ({ block, action, schema, hasSchema, path, headerOverride, text }) => {
+      const { hasHeader } = fileProviderSettings(block);
+      const delimiterExpression = text('DELIMITER');
       if (action !== 'write' && !hasSchema()) throw new Error('Define or discover the CSV schema first.');
-      return { providerType: 'csv', id: block.id, ...path(), schema, delimiter: String(delimiter), hasHeader, ...headerOverride };
+      return { providerType: 'csv', id: block.id, ...path(), schema,
+        delimiter: delimiterExpression.kind === 'literal' ? delimiterExpression.value : '',
+        ...(delimiterExpression.kind !== 'literal' ? { delimiterExpression } : {}), hasHeader, ...headerOverride };
     },
-    serialize: (provider, { pathInput }) => ({
-      type: 'provider_csv', id: provider.id, fields: { DELIMITER: provider.delimiter, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' },
-      inputs: pathInput, data: JSON.stringify({ schema: provider.schema, hasHeaderVariable: provider.hasHeaderVariable ?? '' }),
+    serialize: (provider, { pathInput, textInput }) => ({
+      type: 'provider_csv', id: provider.id, fields: { HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' },
+      inputs: { ...pathInput, ...textInput('DELIMITER', provider.delimiterExpression ?? textReference(provider.delimiter, `${provider.id}-delimiter`)) },
+      data: JSON.stringify({ schema: provider.schema, hasHeaderVariable: provider.hasHeaderVariable ?? '' }),
     }),
   },
   excel: {
-    compile: ({ block, action, schema, path, headerOverride }) => {
-      const { sheet, hasHeader } = fileProviderSettings(block);
+    compile: ({ block, action, schema, path, headerOverride, text }) => {
+      const { hasHeader } = fileProviderSettings(block);
+      const sheetExpression = text('SHEET');
       return { providerType: 'excel', id: block.id, ...path(), ...(action !== 'write' && schema.length ? { schema } : {}),
-        sheet: String(sheet), hasHeader, ...headerOverride };
+        sheet: sheetExpression.kind === 'literal' ? sheetExpression.value : '',
+        ...(sheetExpression.kind !== 'literal' ? { sheetExpression } : {}), hasHeader, ...headerOverride };
     },
-    serialize: (provider, { pathInput }) => ({
-      type: 'provider_excel', id: provider.id, fields: { SHEET: provider.sheet, HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' },
-      inputs: pathInput, data: JSON.stringify({ schema: provider.schema ?? [], hasHeaderVariable: provider.hasHeaderVariable ?? '' }),
+    serialize: (provider, { pathInput, textInput }) => ({
+      type: 'provider_excel', id: provider.id, fields: { HEADER: provider.hasHeader ? 'TRUE' : 'FALSE' },
+      inputs: { ...pathInput, ...textInput('SHEET', provider.sheetExpression ?? textReference(provider.sheet, `${provider.id}-sheet`)) },
+      data: JSON.stringify({ schema: provider.schema ?? [], hasHeaderVariable: provider.hasHeaderVariable ?? '' }),
     }),
   },
   parquet: {
@@ -481,7 +495,7 @@ export function compileDataProvider(block: Block, action: ProviderRole, workspac
     const trigger = block.getParent()?.type;
     if (action === 'reference' || action === 'write' && !['trigger_reactiveStart', 'trigger_reactiveStop'].includes(trigger ?? ''))
       throw new Error('Provider kinds support row sources only.');
-    const compiled = kind.compile(block, action);
+    const compiled = kind.compile(block, action, workspace.compileText);
     if (compiled.config === undefined) throw new Error(`Provider kind '${kind.moduleId}/${kind.kindId}' returned no configuration.`);
     return { providerType: 'plugin', id: block.id, moduleId: kind.moduleId, kindId: kind.kindId,
       configVersion: kind.configVersion, config: compiled.config, schema: kind.schema };
@@ -493,6 +507,7 @@ export function compileDataProvider(block: Block, action: ProviderRole, workspac
     block, action, data, schema, schemaBefore: workspace.schemaBefore,
     hasSchema: () => schema.length > 0 && schema.every(validColumn),
     headerOverride: data.hasHeaderVariable ? { hasHeaderVariable: data.hasHeaderVariable } : {},
+    text: name => workspace.compileText(block.getInputTargetBlock(name)),
     path: () => ({
       path: 'expression',
       pathExpression: data.managedInputPath
@@ -520,9 +535,10 @@ export function serializeProvider(
     };
   }
   const pathInput = provider.providerType === 'csv' || provider.providerType === 'excel' || provider.providerType === 'parquet'
-    ? { PATH: { block: textBlock(provider.pathExpression ?? { kind: 'literal', id: `${provider.id}-path`, value: provider.path }) } }
+    ? { PATH: { block: textBlock(provider.pathExpression ?? textReference(provider.path, `${provider.id}-path`)) } }
     : {};
-  return (providerCodecs[provider.providerType] as ProviderCodec<ProviderType>).serialize(provider, { pathInput, action });
+  const textInput = (name: string, expression: TextExpression) => ({ [name]: { block: textBlock(expression) } });
+  return (providerCodecs[provider.providerType] as ProviderCodec<ProviderType>).serialize(provider, { pathInput, textInput, action });
 }
 
 export async function discoverProvider(block: Block, resolveText: (value: string) => string,
@@ -605,12 +621,14 @@ export async function discoverProvider(block: Block, resolveText: (value: string
     updateBlockData(block, { schema: result.schema, api: { ...current, dataPaths, dataPath: current.dataPath || dataPaths[0] || '' } });
     return 'Sampled API response. Review and save the proposed schema.';
   }
-  const { format, delimiter, hasHeader, sheet } = fileProviderSettings(block);
+  const { format, hasHeader } = fileProviderSettings(block);
   if (!block.type.startsWith('provider_') || !format) return undefined;
   const path = block.getInputTargetBlock('PATH');
   const selectedPath = getBlockData(block).managedInputPath ?? (path?.type === 'value_literal' ? path.getFieldValue('VALUE') : '');
   if (!selectedPath) throw new Error('Choose an uploaded input file first.');
-  const { schema, sampleLimit } = await api.discover(selectedPath, delimiter, hasHeader, format, sheet);
+  const setting = block.getInputTargetBlock(format === 'csv' ? 'DELIMITER' : 'SHEET');
+  const value = setting?.type === 'value_literal' ? String(setting.getFieldValue('VALUE')) : format === 'csv' ? ',' : 'Sheet1';
+  const { schema, sampleLimit } = await api.discover(selectedPath, format === 'csv' ? value : ',', hasHeader, format, format === 'excel' ? value : undefined);
   updateBlockData(block, { schema });
   return format === 'parquet' ? 'Loaded Parquet metadata. Review the reference columns.' : `Sampled up to ${sampleLimit} records. Review the reference columns.`;
 }

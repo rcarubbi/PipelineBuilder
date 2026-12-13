@@ -1,7 +1,7 @@
 import { columnTypes } from './types';
 import { isProviderType, providerKind } from './providers';
 import type { Workspace } from 'blockly/core';
-import type { Column, DataProvider, Definition, PipelineDocument, PipelineTrigger, Step } from './types';
+import type { Column, DataProvider, Definition, PipelineDocument, PipelineTrigger, Step, TextExpression } from './types';
 
 type WorkspaceTools = Pick<typeof import('../blockly/workspace'),
   'definitionToWorkspace' | 'restoreEnvironmentBlocks' | 'restoreTriggerBlocks' |
@@ -21,12 +21,12 @@ function hasUnavailablePluginKind(definition: Definition, triggers?: PipelineTri
 export function restoreDesignerWorkspace(document: PipelineDocument, tools: WorkspaceTools) {
   const sourceWorkspace = hasUnavailablePluginKind(document.definition, document.triggers)
     ? tools.definitionToWorkspace(document.definition, document.workspace) : document.workspace;
-  return { workspace: tools.restoreTriggerBlocks(tools.restoreEnvironmentBlocks(sourceWorkspace, document.environments), document.triggers) };
+  return { workspace: tools.restoreTriggerBlocks(
+    tools.restoreEnvironmentBlocks(sourceWorkspace, document.environments, document.definition.secretNames), document.triggers) };
 }
 
-export function readPipelineDraft(name: string, workspace: Workspace, environment: string, tools: WorkspaceTools): PipelineDraftSnapshot {
+export function readPipelineDraft(name: string, workspace: Workspace, _environment: string, tools: WorkspaceTools): PipelineDraftSnapshot {
   const environments = tools.compileEnvironments(workspace);
-  if (Object.keys(environments).length === 0) environments[environment] = {};
   return { name, workspace: tools.saveWorkspace(workspace), environments };
 }
 
@@ -138,7 +138,8 @@ function normalizeDefinition(value: unknown): Definition {
     if (raw.type === 'filter' && isRecord(raw.criteria)) return raw as unknown as Step;
     throw new Error(`Definition contains an invalid '${String(raw.type)}' step.`);
   });
-  return { formatVersion: 1, steps, variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [] };
+  return { formatVersion: 1, steps, variables: Array.isArray(value.variables) ? value.variables as Definition['variables'] : [],
+    ...(Array.isArray(value.secretNames) && value.secretNames.length ? { secretNames: value.secretNames as string[] } : {}) };
 }
 
 function normalizeEnvironments(value: unknown): PipelineDocument['environments'] {
@@ -161,7 +162,9 @@ function normalizeTriggers(value: unknown): PipelineTrigger[] | undefined {
     if (trigger.type === 'schedule' && typeof trigger.schedule === 'string')
       return { id: trigger.id, type: 'schedule', schedule: trigger.schedule, environments: trigger.environments as string[] };
     if (trigger.type === 'file' && typeof trigger.path === 'string' && (trigger.change === 'added' || trigger.change === 'updated'))
-      return { id: trigger.id, type: 'file', path: trigger.path, change: trigger.change, environments: trigger.environments as string[] };
+      return { id: trigger.id, type: 'file', path: trigger.path,
+        ...(isRecord(trigger.pathExpression) ? { pathExpression: trigger.pathExpression as unknown as TextExpression } : {}),
+        change: trigger.change, environments: trigger.environments as string[] };
     if (trigger.type === 'pipeline' && typeof trigger.sourcePipelineId === 'string' && typeof trigger.sourceEnvironment === 'string' &&
         (trigger.result === 'Success' || trigger.result === 'Error'))
       return { id: trigger.id, type: 'pipeline', sourcePipelineId: trigger.sourcePipelineId, sourceEnvironment: trigger.sourceEnvironment,
@@ -191,7 +194,7 @@ async function reconcileImportedWorkspace(definition: Definition, source: Import
     await import('../blockly/workspace');
   const unavailable = hasUnavailablePluginKind(definition, triggers);
   let state = source.kind === 'supplied' && !unavailable ? source.workspace : definitionToWorkspace(definition, source.workspace);
-  if (unavailable) state = restoreTriggerBlocks(restoreEnvironmentBlocks(state, environments), triggers);
+  state = restoreTriggerBlocks(restoreEnvironmentBlocks(state, environments, definition.secretNames), triggers);
   const workspace = new Blockly.Workspace();
   try {
     let compiled: Definition;

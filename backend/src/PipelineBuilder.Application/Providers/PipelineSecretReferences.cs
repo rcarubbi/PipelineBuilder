@@ -14,6 +14,9 @@ public static class PipelineSecretReferences
     {
         IEnumerable<string?> values = provider switch
         {
+            CsvProviderRecord csv => [csv.Path, csv.Delimiter],
+            ExcelProviderRecord excel => [excel.Path, excel.Sheet],
+            ParquetProviderRecord parquet => [parquet.Path],
             PostgresProviderRecord postgres => [postgres.Username, postgres.Password],
             SqlServerProviderRecord sqlServer => [sqlServer.Username, sqlServer.Password],
             OracleProviderRecord oracle => [oracle.Username, oracle.Password],
@@ -46,7 +49,9 @@ public static class PipelineSecretReferences
         FromValues(mongo.Id, [mongo.ConnectionUri]);
 
     private static IEnumerable<PipelineSecretReference> FromValues(string blockId, IEnumerable<string?> values) =>
-        values.Select(value => TryParse(value, out var name) ? new PipelineSecretReference(name, blockId) : null)
+        values.Where(value => value is not null)
+            .SelectMany(value => Regex.Matches(value!, @"\$\{secret\.[^{}]*\}", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))
+                .Select(match => TryParse(match.Value, out var name) ? new PipelineSecretReference(name, blockId) : null))
             .OfType<PipelineSecretReference>();
 
     private static IEnumerable<string?> PluginSecrets(JsonElement config, TextResolver? resolver = null)
@@ -61,6 +66,15 @@ public static class PipelineSecretReferences
         {
             if (element.ValueKind == JsonValueKind.Object)
             {
+                if (element.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String &&
+                    kind.GetString() == "secret" && element.TryGetProperty("name", out _) &&
+                    element.TryGetProperty("id", out _) &&
+                    TryReadPluginTextExpression(element) is TextSecretRecord secret)
+                {
+                    values.AddRange(ExpressionReferences(secret, resolver)
+                        .Select(reference => $"${{secret.{reference.Name}}}"));
+                    return;
+                }
                 foreach (var property in element.EnumerateObject())
                 {
                     CollectText(property.Name);
@@ -92,11 +106,17 @@ public static class PipelineSecretReferences
 
     public static IEnumerable<PipelineSecretReference> InDocument(DocumentRecord document, string? environment = null)
     {
+        if (environment is null && document.Environments.Count > 0)
+            return document.Environments.Keys.SelectMany(name => InDocument(document, name)).Distinct();
         var steps = document.Definition.Steps.Select(step => step.ConnectedProvider).OfType<DataProviderRecord>();
         var triggers = (document.Triggers ?? []).OfType<ReactiveStartTriggerRecord>().Select(trigger => trigger.Provider)
             .Concat((document.Triggers ?? []).OfType<ReactiveStopTriggerRecord>().Select(trigger => trigger.Provider));
         if (environment is null)
-            return steps.Concat(triggers).SelectMany(InProviderDocument).Distinct();
+            return steps.Concat(triggers).SelectMany(InProviderDocument)
+                .Concat(steps.Concat(triggers).SelectMany(provider => ProviderExpressions(provider).SelectMany(expression => ExpressionReferences(expression))))
+                .Concat(DefinitionExpressions(document.Definition).SelectMany(expression => ExpressionReferences(expression)))
+                .Concat((document.Triggers ?? []).OfType<FileTriggerRecord>().SelectMany(trigger => ExpressionReferences(trigger.PathExpression)))
+                .Distinct();
         if (!document.Environments.TryGetValue(environment, out var variables)) return [];
 
         var resolver = new TextResolver(environment, variables, VariableDeclarations(document.Definition));
@@ -104,15 +124,25 @@ public static class PipelineSecretReferences
             .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal)).Select(trigger => trigger.Provider)
             .Concat((document.Triggers ?? []).OfType<ReactiveStopTriggerRecord>()
                 .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal)).Select(trigger => trigger.Provider));
-        return steps.Concat(selectedTriggers).SelectMany(provider => InProvider(provider, resolver)).Distinct();
+        return steps.Concat(selectedTriggers).SelectMany(provider => InProvider(provider, resolver))
+            .Concat(steps.Concat(selectedTriggers).SelectMany(provider => ProviderExpressions(provider).SelectMany(expression => ExpressionReferences(expression, resolver))))
+            .Concat(DefinitionExpressions(document.Definition).SelectMany(expression => ExpressionReferences(expression, resolver)))
+            .Concat((document.Triggers ?? []).OfType<FileTriggerRecord>()
+                .Where(trigger => trigger.Environments.Contains(environment, StringComparer.Ordinal))
+                .SelectMany(trigger => ExpressionReferences(trigger.PathExpression, resolver)))
+            .Distinct();
     }
 
     public static IEnumerable<PipelineSecretReference> InExecution(DefinitionRecord definition,
-        IEnumerable<ReactiveStopTriggerRecord>? stopTriggers)
+        IEnumerable<ReactiveStopTriggerRecord>? stopTriggers, string environment = "",
+        IReadOnlyDictionary<string, string>? variables = null)
     {
+        var resolver = new TextResolver(environment, variables ?? new Dictionary<string, string>(), VariableDeclarations(definition));
         var providers = definition.Steps.Select(step => step.ConnectedProvider).OfType<DataProviderRecord>()
             .Concat((stopTriggers ?? []).Select(trigger => trigger.Provider));
-        return providers.SelectMany(InProvider).Distinct();
+        return providers.SelectMany(InProvider)
+            .Concat(DefinitionExpressions(definition).SelectMany(expression => ExpressionReferences(expression, resolver)))
+            .Distinct();
     }
 
     public static bool TryParse(string? value, out string name)
@@ -128,6 +158,98 @@ public static class PipelineSecretReferences
 
     private static IEnumerable<PipelineSecretReference> InProviderDocument(DataProviderRecord provider) =>
         provider is ApiProviderRecord api ? FromValues(api.Id, AllApiValues(api)) : InProvider(provider);
+
+    private static IEnumerable<TextExpressionRecord?> ProviderExpressions(DataProviderRecord provider) => provider switch
+    {
+        CsvProviderRecord csv => [csv.PathExpression, csv.DelimiterExpression],
+        ExcelProviderRecord excel => [excel.PathExpression, excel.SheetExpression],
+        ParquetProviderRecord parquet => [parquet.PathExpression],
+        _ => []
+    };
+
+    private static IEnumerable<PipelineSecretReference> ExpressionReferences(TextExpressionRecord? expression, TextResolver? resolver = null) => expression switch
+    {
+        TextSecretRecord secret => ExpressionReferences(secret.Name, resolver).Concat(SecretReference(secret, resolver)),
+        TextEnvironmentRecord environment => ExpressionReferences(environment.Name, resolver),
+        TextConcatRecord concat => ExpressionReferences(concat.Left, resolver).Concat(ExpressionReferences(concat.Right, resolver)),
+        TextUtcRecord utc => ExpressionReferences(utc.Format, resolver),
+        _ => []
+    };
+
+    private static IEnumerable<PipelineSecretReference> SecretReference(TextSecretRecord secret, TextResolver? resolver)
+    {
+        string? name = null;
+        if (resolver is not null)
+        {
+            try { name = resolver.Expression(secret.Name, 0); }
+            catch (PipelineDataException) { yield break; }
+        }
+        else name = StaticText(secret.Name);
+        if (name is not null && Regex.IsMatch(name, @"^[A-Za-z0-9_]{1,128}$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
+            yield return new PipelineSecretReference(name, secret.Id);
+    }
+
+    private static string? StaticText(TextExpressionRecord expression) => expression switch
+    {
+        TextLiteralRecord literal => literal.Value,
+        TextConcatRecord concat when StaticText(concat.Left) is { } left && StaticText(concat.Right) is { } right => left + right,
+        _ => null
+    };
+
+    private static IEnumerable<TextExpressionRecord?> DefinitionExpressions(DefinitionRecord definition)
+    {
+        foreach (var variable in definition.Variables ?? []) yield return variable.Value;
+        foreach (var step in definition.Steps)
+        {
+            switch (step)
+            {
+                case ReadRecord { Criteria: not null } read:
+                    foreach (var expression in CriteriaExpressions(read.Criteria)) yield return expression;
+                    break;
+                case FilterRecord filter:
+                    foreach (var expression in PredicateExpressions(filter.Criteria)) yield return expression;
+                    break;
+                case ValidateRowsRecord validation:
+                    foreach (var rule in validation.Rules)
+                        foreach (var expression in PredicateExpressions(rule.Criteria)) yield return expression;
+                    break;
+            }
+        }
+    }
+
+    private static TextExpressionRecord? TryReadPluginTextExpression(JsonElement element)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<TextExpressionRecord>(element.GetRawText(),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static IEnumerable<PipelineSecretReference> InExpression(TextExpressionRecord? expression) =>
+        ExpressionReferences(expression);
+
+    public static IEnumerable<PipelineSecretReference> InText(string? text, string blockId) =>
+        FromValues(blockId, [text]);
+
+    private static IEnumerable<TextExpressionRecord?> CriteriaExpressions(ReadCriteriaRecord criteria) => criteria switch
+    {
+        RowReadCriteriaRecord row => PredicateExpressions(row.Predicate),
+        LogicalReadCriteriaRecord logical => logical.Children.SelectMany(CriteriaExpressions),
+        _ => []
+    };
+
+    private static IEnumerable<TextExpressionRecord?> PredicateExpressions(PredicateRecord predicate) => predicate switch
+    {
+        ComparisonRecord comparison => [comparison.ColumnExpression, comparison.ValueExpression],
+        NullRecord check => [check.ColumnExpression],
+        LogicalRecord logical => logical.Children.SelectMany(PredicateExpressions),
+        _ => []
+    };
 
     private static IEnumerable<PipelineSecretReference> InProvider(DataProviderRecord provider, TextResolver resolver)
     {

@@ -53,9 +53,10 @@ public static class RunSnapshotFactory
                     case NullRecord check:
                         return check with
                         {
-                            Column = Resolve(check.Column),
+                            Column = check.ColumnExpression is null ? Resolve(check.Column) : Evaluate(check.ColumnExpression, 0),
                             IsNull = ResolveBoolean(check.IsNull, check.IsNullVariable),
-                            IsNullVariable = null
+                            IsNullVariable = null,
+                            ColumnExpression = null
                         };
                     case LogicalRecord logical:
                         return logical with { Children = logical.Children.Select(ResolvePredicate).ToArray() };

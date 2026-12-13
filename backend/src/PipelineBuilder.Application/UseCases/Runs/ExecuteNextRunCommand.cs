@@ -21,7 +21,8 @@ public sealed partial class ExecuteNextRunCommand(IPipelineRepository repository
         if (run is null) return new ExecuteNextRunOutput(false);
         try
         {
-            var references = PipelineSecretReferences.InExecution(run.Snapshot.Definition, run.Snapshot.StopTriggers).ToArray();
+            var references = PipelineSecretReferences.InExecution(run.Snapshot.Definition, run.Snapshot.StopTriggers,
+                run.Snapshot.Environment, run.Snapshot.Variables).ToArray();
             var secretValues = await secrets.GetValues(run.PipelineId, run.Snapshot.Environment,
                 references.Select(reference => reference.Name).Distinct(StringComparer.Ordinal).ToArray(), ct);
             var missing = references.Where(reference => !secretValues.ContainsKey(reference.Name)).ToArray();

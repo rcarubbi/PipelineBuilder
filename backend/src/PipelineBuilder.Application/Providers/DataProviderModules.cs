@@ -24,24 +24,32 @@ public static class DataProviderModules
     public static IReadOnlyList<DataProviderModule> All { get; } =
     [
         DataProviderModule.For<CsvProviderRecord>(ProviderTypes.Csv, true,
-            csv => !string.IsNullOrWhiteSpace(csv.Path) && DataProviderRecordRules.ValidColumns(csv.Schema) && DataProviderRecordRules.ValidDelimiter(csv.Delimiter),
-            csv => DataProviderRecordRules.ValidOutputPath(csv.Path) && DataProviderRecordRules.ValidDelimiter(csv.Delimiter),
+            csv => (csv.PathExpression is not null || !string.IsNullOrWhiteSpace(csv.Path)) && DataProviderRecordRules.ValidColumns(csv.Schema) &&
+                (csv.DelimiterExpression is not null || DataProviderRecordRules.ValidDelimiter(csv.Delimiter)),
+            csv => (csv.PathExpression is not null || DataProviderRecordRules.ValidOutputPath(csv.Path)) &&
+                (csv.DelimiterExpression is not null || DataProviderRecordRules.ValidDelimiter(csv.Delimiter)),
             (csv, r) => csv with
             {
-                Path = r.Path(csv.Path, csv.PathExpression), PathExpression = null, Delimiter = r.Text(csv.Delimiter),
+                Path = r.Path(csv.Path, csv.PathExpression), PathExpression = null,
+                Delimiter = csv.DelimiterExpression is null ? r.Text(csv.Delimiter) : r.Expression(csv.DelimiterExpression, 0),
+                DelimiterExpression = null,
                 HasHeader = r.Boolean(csv.HasHeader, csv.HasHeaderVariable), HasHeaderVariable = null, Schema = r.Columns(csv.Schema)
             }),
         DataProviderModule.For<ExcelProviderRecord>(ProviderTypes.Excel, true,
-            excel => !string.IsNullOrWhiteSpace(excel.Path) && !string.IsNullOrWhiteSpace(excel.Sheet) && DataProviderRecordRules.ValidColumns(excel.Schema),
-            excel => DataProviderRecordRules.ValidOutputPath(excel.Path) && !string.IsNullOrWhiteSpace(excel.Sheet),
+            excel => (excel.PathExpression is not null || !string.IsNullOrWhiteSpace(excel.Path)) &&
+                (excel.SheetExpression is not null || !string.IsNullOrWhiteSpace(excel.Sheet)) && DataProviderRecordRules.ValidColumns(excel.Schema),
+            excel => (excel.PathExpression is not null || DataProviderRecordRules.ValidOutputPath(excel.Path)) &&
+                (excel.SheetExpression is not null || !string.IsNullOrWhiteSpace(excel.Sheet)),
             (excel, r) => excel with
             {
-                Path = r.Path(excel.Path, excel.PathExpression), PathExpression = null, Sheet = r.Text(excel.Sheet),
+                Path = r.Path(excel.Path, excel.PathExpression), PathExpression = null,
+                Sheet = excel.SheetExpression is null ? r.Text(excel.Sheet) : r.Expression(excel.SheetExpression, 0),
+                SheetExpression = null,
                 HasHeader = r.Boolean(excel.HasHeader, excel.HasHeaderVariable), HasHeaderVariable = null, Schema = excel.Schema?.Select(r.Column).ToArray()
             }),
         DataProviderModule.For<ParquetProviderRecord>(ProviderTypes.Parquet, true,
-            parquet => !string.IsNullOrWhiteSpace(parquet.Path) && DataProviderRecordRules.ValidColumns(parquet.Schema),
-            parquet => DataProviderRecordRules.ValidOutputPath(parquet.Path),
+            parquet => (parquet.PathExpression is not null || !string.IsNullOrWhiteSpace(parquet.Path)) && DataProviderRecordRules.ValidColumns(parquet.Schema),
+            parquet => parquet.PathExpression is not null || DataProviderRecordRules.ValidOutputPath(parquet.Path),
             (parquet, r) => parquet with
             {
                 Path = r.Path(parquet.Path, parquet.PathExpression), PathExpression = null, Schema = parquet.Schema?.Select(r.Column).ToArray()
@@ -175,6 +183,14 @@ public static class DataProviderModules
     {
         if (node is JsonObject obj)
         {
+            if (obj.ContainsKey("id") && obj["kind"] is JsonValue kindValue && kindValue.TryGetValue<string>(out var kind) &&
+                kind is "literal" or "concat" or "variable" or "environment" or "utc" or "secret")
+            {
+                var expression = System.Text.Json.JsonSerializer.Deserialize<TextExpressionRecord>(obj.ToJsonString(),
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                    ?? throw new PipelineDataException("Invalid plugin text expression.");
+                return JsonValue.Create(resolver.Expression(expression, 0));
+            }
             JsonObject resolved = new();
             foreach (var pair in obj)
             {

@@ -89,14 +89,22 @@ public sealed partial class TextResolver
                 var right = Expression(concat.Right, depth + 1);
                 if (left.Length + (long)right.Length > MaxTextLength) throw new PipelineDataException("Text expression exceeds 4096 characters.", concat.Id);
                 return left + right;
-            case TextEnvironmentRecord { Name: "CURRENT_ENVIRONMENT" }: return _environment;
-            case TextEnvironmentRecord env when env.Name is not null && _variables.TryGetValue(env.Name, out var value): return value;
+            case TextEnvironmentRecord env:
+                var environmentName = Expression(env.Name, depth + 1);
+                if (environmentName == "CURRENT_ENVIRONMENT") return _environment;
+                return _variables.TryGetValue(environmentName, out var environmentValue) ? environmentValue
+                    : throw new PipelineDataException($"Missing environment variable '{environmentName}'.", env.Id);
+            case TextSecretRecord secret:
+                var secretName = Expression(secret.Name, depth + 1);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(secretName, @"^[A-Za-z0-9_]{1,128}$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
+                    throw new PipelineDataException("Secret name must contain only letters, numbers, and underscores.", secret.Id);
+                return $"${{secret.{secretName}}}";
             case TextVariableRecord variable when variable.Name is not null && _declarations.TryGetValue(variable.Name, out var definition):
                 if (!_active.Add(variable.Name)) throw new PipelineDataException($"Circular variable reference '{variable.Name}'.", variable.Id);
                 try { return Expression(definition, depth + 1); }
                 finally { _active.Remove(variable.Name); }
             case TextUtcRecord utc:
-                var format = utc.FormatExpression is null ? utc.Format : Expression(utc.FormatExpression, depth + 1);
+                var format = Expression(utc.Format, depth + 1);
                 if (string.IsNullOrEmpty(format)) throw new PipelineDataException("UTC date format is required.", utc.Id);
                 try { return _now.ToString(format, CultureInfo.InvariantCulture); }
                 catch (FormatException ex) { throw new PipelineDataException("Invalid UTC date format.", utc.Id, ex); }

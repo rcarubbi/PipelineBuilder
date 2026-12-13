@@ -41,15 +41,13 @@ it('reloads uploaded inputs when the selected block changes', async () => {
   }
 });
 
-it('shows the server input path watched by a file trigger', () => {
+it('explains the file trigger value input and server path', () => {
   const workspace = new Blockly.Workspace();
   try {
     const block = workspace.newBlock('trigger_file');
-    block.setFieldValue('incoming/test.txt', 'PATH');
-
     render(<BlockProperties block={block} inputSchema={[]} onChange={vi.fn()} onDiscover={vi.fn()} />);
 
-    expect(screen.getByLabelText('File to monitor')).toHaveValue('incoming/test.txt');
+    expect(screen.getByText(/Connect a text value for the relative path/)).toBeInTheDocument();
     expect(screen.getByText(/Uploaded files are available under/)).toBeInTheDocument();
     expect(screen.getByText(/polls every 2 seconds/)).toBeInTheDocument();
   } finally {

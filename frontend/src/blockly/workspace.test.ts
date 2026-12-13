@@ -1,6 +1,6 @@
 import * as Blockly from 'blockly/core';
 import { vi } from 'vitest';
-import { compileEnvironments, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions } from './workspace';
+import { compileEnvironments, compileText, compileTriggers, compileWorkspace, definitionToWorkspace, resolveWorkspaceText, restoreEnvironmentBlocks, restoreTriggerBlocks, schemaBefore, seedWorkspace, setTriggerBlockOptions } from './workspace';
 import { inferSchemas, type Definition } from '../pipeline/types';
 import { pipelineTemplates } from '../pipeline/templates';
 
@@ -10,6 +10,11 @@ function fileProvider(workspace: Blockly.Workspace, type: 'provider_csv' | 'prov
   const value = workspace.newBlock('value_literal');
   value.setFieldValue(path, 'VALUE');
   provider.getInput('PATH')!.connection!.connect(value.outputConnection!);
+  if (type === 'provider_csv' || type === 'provider_excel') {
+    const setting = workspace.newBlock('value_literal');
+    setting.setFieldValue(type === 'provider_csv' ? ',' : 'Sheet1', 'VALUE');
+    provider.getInput(type === 'provider_csv' ? 'DELIMITER' : 'SHEET')!.connection!.connect(setting.outputConnection!);
+  }
   return provider;
 }
 
@@ -35,6 +40,63 @@ describe('pipeline workspace', () => {
     expect(definition.steps[0]).toMatchObject({ provider: { providerType: 'csv', schema: [{ name: 'id', type: 'int64' }, { name: 'name', type: 'string' }, { name: 'age', type: 'int64' }, { name: 'country', type: 'string' }] } });
   });
 
+  it('compiles declared secret value blocks as secret expressions', () => {
+    const declaration = workspace.newBlock('define_secret');
+    const declarationName = workspace.newBlock('value_literal');
+    declarationName.setFieldValue('DB_PASSWORD', 'VALUE');
+    declaration.getInput('NAME')!.connection!.connect(declarationName.outputConnection!);
+    compileWorkspace(workspace);
+    const provider = workspace.getBlockById('csv-provider')!;
+    provider.getInputTargetBlock('PATH')!.dispose();
+    const secret = workspace.newBlock('value_secret');
+    const secretName = workspace.newBlock('value_literal');
+    secretName.setFieldValue('DB_PASSWORD', 'VALUE');
+    secret.getInput('NAME')!.connection!.connect(secretName.outputConnection!);
+    provider.getInput('PATH')!.connection!.connect(secret.outputConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.secretNames).toEqual(['DB_PASSWORD']);
+    expect(definition.steps[0]).toMatchObject({ provider: { pathExpression: {
+      kind: 'secret', name: { kind: 'literal', value: 'DB_PASSWORD' },
+    } } });
+  });
+
+  it('uses connected expressions for environment and secret names', () => {
+    const environmentValue = workspace.newBlock('value_environment');
+    const environmentName = workspace.newBlock('value_concat');
+    const envPrefix = workspace.newBlock('value_literal');
+    envPrefix.setFieldValue('INPUT_', 'VALUE');
+    const envSuffix = workspace.newBlock('value_literal');
+    envSuffix.setFieldValue('FILE', 'VALUE');
+    environmentName.getInput('LEFT')!.connection!.connect(envPrefix.outputConnection!);
+    environmentName.getInput('RIGHT')!.connection!.connect(envSuffix.outputConnection!);
+    environmentValue.getInput('NAME')!.connection!.connect(environmentName.outputConnection!);
+    expect(compileText(environmentValue)).toMatchObject({
+      kind: 'environment', name: { kind: 'concat' },
+    });
+    environmentValue.dispose(true);
+
+    const provider = workspace.getBlockById('csv-provider')!;
+    provider.getInputTargetBlock('PATH')!.dispose();
+    const secret = workspace.newBlock('value_secret');
+    const secretName = workspace.newBlock('value_concat');
+    const secretPrefix = workspace.newBlock('value_literal');
+    secretPrefix.setFieldValue('DB_', 'VALUE');
+    const secretSuffix = workspace.newBlock('value_literal');
+    secretSuffix.setFieldValue('PASSWORD', 'VALUE');
+    secretName.getInput('LEFT')!.connection!.connect(secretPrefix.outputConnection!);
+    secretName.getInput('RIGHT')!.connection!.connect(secretSuffix.outputConnection!);
+    secret.getInput('NAME')!.connection!.connect(secretName.outputConnection!);
+    provider.getInput('PATH')!.connection!.connect(secret.outputConnection!);
+
+    const definition = compileWorkspace(workspace);
+    expect(definition.steps[0]).toMatchObject({ provider: { pathExpression: {
+      kind: 'secret', name: { kind: 'concat', left: { kind: 'literal', value: 'DB_' },
+        right: { kind: 'literal', value: 'PASSWORD' } },
+    } } });
+  });
+
+
   it('compiles and restores Read condition and count limit', () => {
     workspace.clear();
     const read = workspace.newBlock('pipeline_read');
@@ -44,9 +106,13 @@ describe('pipeline workspace', () => {
     ] });
     connectProvider(read, provider);
     const condition = workspace.newBlock('predicate_compare');
-    condition.setFieldValue('age', 'COLUMN');
     condition.setFieldValue('less', 'OP');
-    condition.setFieldValue('18', 'VALUE');
+    const column = workspace.newBlock('value_literal');
+    column.setFieldValue('age', 'VALUE');
+    condition.getInput('COLUMN')!.connection!.connect(column.outputConnection!);
+    const value = workspace.newBlock('value_literal');
+    value.setFieldValue('18', 'VALUE');
+    condition.getInput('VALUE')!.connection!.connect(value.outputConnection!);
     read.getInput('CRITERIA')!.connection!.connect(condition.outputConnection!);
     const output = writeAction(workspace, 'provider_csv', 'output', 'output.csv');
     read.nextConnection!.connect(output.previousConnection!);
@@ -83,7 +149,9 @@ describe('pipeline workspace', () => {
     schedule.setFieldValue('weekday-morning', 'SCHEDULE');
     schedule.setFieldValue('test', 'ENVIRONMENT');
     const file = workspace.newBlock('trigger_file');
-    file.setFieldValue('incoming/orders.csv', 'PATH');
+    const filePath = workspace.newBlock('value_literal');
+    filePath.setFieldValue('incoming/orders.csv', 'VALUE');
+    file.getInput('PATH')!.connection!.connect(filePath.outputConnection!);
     file.setFieldValue('updated', 'CHANGE');
     file.setFieldValue('development', 'ENVIRONMENT');
     const pipeline = workspace.newBlock('trigger_pipeline');
@@ -243,7 +311,9 @@ describe('pipeline workspace', () => {
 
   it('rejects incomplete trigger configuration', () => {
     const file = workspace.newBlock('trigger_file');
-    file.setFieldValue('orders.csv', 'PATH');
+    const path = workspace.newBlock('value_literal');
+    path.setFieldValue('orders.csv', 'VALUE');
+    file.getInput('PATH')!.connection!.connect(path.outputConnection!);
     expect(() => compileTriggers(workspace)).toThrow('Select an environment');
   });
 
@@ -252,11 +322,30 @@ describe('pipeline workspace', () => {
     setTriggerBlockOptions(workspace, [], [], 'target', ['development', 'test']);
     for (const path of ['incoming/orders.csv', 'incoming/orders.csv']) {
       const file = workspace.newBlock('trigger_file');
-      vi.spyOn(file, 'getFieldValue').mockImplementation(field =>
-        field === 'PATH' ? path : field === 'CHANGE' ? 'added' : field === 'ENVIRONMENT' ? 'test' : null);
+      const value = workspace.newBlock('value_literal');
+      value.setFieldValue(path, 'VALUE');
+      file.getInput('PATH')!.connection!.connect(value.outputConnection!);
+      file.setFieldValue('added', 'CHANGE');
+      file.setFieldValue('test', 'ENVIRONMENT');
     }
 
     expect(() => compileTriggers(workspace)).toThrow("File trigger 'incoming/orders.csv' (added) is duplicated.");
+  });
+
+  it('compares file-trigger value expressions semantically', () => {
+    workspace.clear();
+    setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
+    for (const name of ['FIRST_PATH', 'SECOND_PATH']) {
+      const trigger = workspace.newBlock('trigger_file');
+      const expression = workspace.newBlock('value_environment');
+      const variableName = workspace.newBlock('value_literal');
+      variableName.setFieldValue(name, 'VALUE');
+      expression.getInput('NAME')!.connection!.connect(variableName.outputConnection!);
+      trigger.getInput('PATH')!.connection!.connect(expression.outputConnection!);
+      trigger.setFieldValue('added', 'CHANGE');
+      trigger.setFieldValue('test', 'ENVIRONMENT');
+    }
+    expect(compileTriggers(workspace)).toHaveLength(2);
   });
 
   it('restores trigger metadata with selected environments', () => {
@@ -268,8 +357,53 @@ describe('pipeline workspace', () => {
 
     expect(blocks).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'trigger_schedule', id: 'schedule-trigger', fields: { SCHEDULE: 'nightly', ENVIRONMENT: 'test' } }),
-      expect.objectContaining({ type: 'trigger_file', id: 'file-trigger', fields: { PATH: 'incoming.csv', CHANGE: 'added', ENVIRONMENT: 'test' } }),
+      expect.objectContaining({ type: 'trigger_file', id: 'file-trigger', fields: { CHANGE: 'added', ENVIRONMENT: 'test' },
+        inputs: { PATH: { block: expect.objectContaining({ type: 'value_literal', fields: { VALUE: 'incoming.csv' } }) } } }),
     ]));
+  });
+
+  it('restores and compiles value expressions on file triggers', () => {
+    const expression = { kind: 'concat', id: 'path-join', left: { kind: 'literal', id: 'path-prefix', value: 'incoming/' },
+      right: { kind: 'environment', id: 'path-name', name: { kind: 'literal', id: 'path-name-expression', value: 'FILE_NAME' } } } as const;
+    const restored = restoreTriggerBlocks({ blocks: { languageVersion: 0, blocks: [] } }, [
+      { id: 'file-expression', type: 'file', path: '', pathExpression: expression, change: 'added', environments: ['test'] },
+    ]);
+    const state = (restored.blocks as { blocks: Record<string, unknown>[] }).blocks[0];
+    expect(state.inputs).toMatchObject({
+      PATH: {
+        block: {
+          type: 'value_concat',
+          inputs: {
+            LEFT: { block: { type: 'value_literal', fields: { VALUE: 'incoming/' } } },
+            RIGHT: {
+              block: {
+                type: 'value_environment',
+                inputs: { NAME: { block: { type: 'value_literal', fields: { VALUE: 'FILE_NAME' } } } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    workspace.clear();
+    setTriggerBlockOptions(workspace, [], [], 'target', ['test']);
+    const trigger = workspace.newBlock('trigger_file');
+    trigger.setFieldValue('added', 'CHANGE');
+    trigger.setFieldValue('test', 'ENVIRONMENT');
+    const joined = workspace.newBlock('value_concat');
+    const prefix = workspace.newBlock('value_literal');
+    prefix.setFieldValue('incoming/', 'VALUE');
+    const fileName = workspace.newBlock('value_environment');
+    const fileNameValue = workspace.newBlock('value_literal');
+    fileNameValue.setFieldValue('FILE_NAME', 'VALUE');
+    fileName.getInput('NAME')!.connection!.connect(fileNameValue.outputConnection!);
+    joined.getInput('LEFT')!.connection!.connect(prefix.outputConnection!);
+    joined.getInput('RIGHT')!.connection!.connect(fileName.outputConnection!);
+    trigger.getInput('PATH')!.connection!.connect(joined.outputConnection!);
+    expect(compileTriggers(workspace)[0]).toMatchObject({ type: 'file', path: '',
+      pathExpression: { kind: 'concat', left: { kind: 'literal', value: 'incoming/' },
+        right: { kind: 'environment', name: { kind: 'literal', value: 'FILE_NAME' } } } });
   });
 
   it('compiles, infers and restores aggregate and lookup blocks in sequence', () => {
@@ -407,7 +541,9 @@ describe('pipeline workspace', () => {
 
   it.each(pipelineTemplates)('round-trips the $name starter template as Blockly blocks', template => {
     workspace.clear();
-    Blockly.serialization.workspaces.load(definitionToWorkspace(template.definition), workspace);
+    Blockly.serialization.workspaces.load(restoreEnvironmentBlocks(
+      definitionToWorkspace(template.definition), template.environments ?? {},
+    ), workspace);
     const compiled = compileWorkspace(workspace);
     const restored = new Blockly.Workspace();
     try {
@@ -419,6 +555,17 @@ describe('pipeline workspace', () => {
     expect(workspace.getTopBlocks(false).map(block => block.type)).toContain(
       template.definition.steps[0].type === 'read' ? 'pipeline_read' : `pipeline_${template.definition.steps[0].type}`,
     );
+    expect(workspace.getBlocksByType('define_secret', false).map(block => {
+      const name = compileText(block.getInputTargetBlock('NAME'));
+      return name.kind === 'literal' ? name.value : '';
+    })).toEqual(template.definition.secretNames ?? []);
+    const declarations = workspace.getTopBlocks(false).filter(block =>
+      ['define_environment', 'define_environment_variable', 'define_secret'].includes(block.type));
+    const pipeline = workspace.getTopBlocks(false).find(block => block.type.startsWith('pipeline_'));
+    if (pipeline && declarations.length) {
+      const pipelineY = pipeline.getRelativeToSurfaceXY().y;
+      expect(declarations.every(block => block.getRelativeToSurfaceXY().y < pipelineY)).toBe(true);
+    }
   });
 
   it('migrates saved environment values into editable Blockly declaration blocks', () => {
@@ -430,6 +577,7 @@ describe('pipeline workspace', () => {
       Blockly.serialization.workspaces.load(restoreEnvironmentBlocks(state, { test: { INPUT_FILE: 'orders.csv' } }), restored);
       expect(compileEnvironments(restored)).toEqual({ test: { INPUT_FILE: 'orders.csv' } });
       expect(restored.getBlocksByType('define_environment', false)).toHaveLength(1);
+      expect(restored.getBlocksByType('define_environment_variable', false)).toHaveLength(1);
     } finally { restored.dispose(); }
   });
 
@@ -452,11 +600,11 @@ describe('pipeline workspace', () => {
     const input = workspace.newBlock('pipeline_read');
     const provider = fileProvider(workspace, inputType === 'excelInput' ? 'provider_excel' : 'provider_parquet', 'source-provider',
       inputType === 'excelInput' ? 'source.xlsx' : 'source.parquet', { schema: [{ name: 'name', type: 'string', nullable: false }], sheet: 'Source' });
-    if (inputType === 'excelInput') provider.setFieldValue('Source', 'SHEET');
+    if (inputType === 'excelInput') provider.getInputTargetBlock('SHEET')!.setFieldValue('Source', 'VALUE');
     connectProvider(input, provider);
     const output = writeAction(workspace, 'provider_excel', 'excel-write', 'output.xls', { schema: [], sheet: 'Results' });
     const outputProvider = output.getInputTargetBlock('PROVIDER')!;
-    outputProvider.setFieldValue('Results', 'SHEET');
+    outputProvider.getInputTargetBlock('SHEET')!.setFieldValue('Results', 'VALUE');
     input.nextConnection!.connect(output.previousConnection!);
 
     const definition = compileWorkspace(workspace);
@@ -750,6 +898,35 @@ describe('pipeline workspace', () => {
     } finally { restored.dispose(); }
   });
 
+  it('compiles split environment declarations and static value expressions', () => {
+    workspace.clear();
+    const environment = workspace.newBlock('define_environment');
+    const environmentName = workspace.newBlock('value_literal');
+    environmentName.setFieldValue('test', 'VALUE');
+    environment.getInput('NAME')!.connection!.connect(environmentName.outputConnection!);
+    const variable = workspace.newBlock('define_environment_variable');
+    const inputs = [
+      ['ENVIRONMENT', 'test'],
+      ['NAME', 'INPUT_FILE'],
+      ['VALUE', 'orders.csv'],
+    ] as const;
+    for (const [input, value] of inputs) {
+      const literal = workspace.newBlock('value_literal');
+      literal.setFieldValue(value, 'VALUE');
+      variable.getInput(input)!.connection!.connect(literal.outputConnection!);
+    }
+    expect(compileEnvironments(workspace)).toEqual({ test: { INPUT_FILE: 'orders.csv' } });
+  });
+
+  it('rejects textual variable, environment, and secret references in Text blocks', () => {
+    for (const text of ['${secret.API_KEY}', '${env.OUTPUT_PATH}', '${var.destination}']) {
+      const value = workspace.newBlock('value_literal');
+      value.setFieldValue(text, 'VALUE');
+      expect(() => compileText(value)).toThrow('Use Environment Variable, Secret, or variable value blocks');
+      value.dispose();
+    }
+  });
+
   it('rejects multiple assignments to the same variable', () => {
     const variable = workspace.getVariableMap().createVariable('name');
     for (const text of ['a', 'b']) {
@@ -780,20 +957,22 @@ describe('pipeline workspace', () => {
     expect(definition.steps.map(step => step.type)).toEqual(['read', 'filter', 'write']);
   });
 
-  it('connects text expressions to comparison fields and UTC format', () => {
+  it('connects text expressions to comparison inputs and UTC format', () => {
     const predicate = workspace.getBlockById('adults')!.getInputTargetBlock('CRITERIA')!;
+    predicate.getInputTargetBlock('COLUMN')!.dispose();
+    predicate.getInputTargetBlock('VALUE')!.dispose();
     const environment = workspace.newBlock('value_current_environment');
-    predicate.getInput('COLUMN_EXPRESSION')!.connection!.connect(environment.outputConnection!);
+    predicate.getInput('COLUMN')!.connection!.connect(environment.outputConnection!);
     const utc = workspace.newBlock('value_utc');
     const format = workspace.newBlock('value_literal');
     format.setFieldValue('yyyy', 'VALUE');
-    utc.getInput('FORMAT_EXPRESSION')!.connection!.connect(format.outputConnection!);
-    predicate.getInput('VALUE_EXPRESSION')!.connection!.connect(utc.outputConnection!);
+    utc.getInput('FORMAT')!.connection!.connect(format.outputConnection!);
+    predicate.getInput('VALUE')!.connection!.connect(utc.outputConnection!);
 
     const definition = compileWorkspace(workspace);
     expect(definition.steps[1]).toMatchObject({ criteria: {
-      columnExpression: { kind: 'environment', name: 'CURRENT_ENVIRONMENT' },
-      valueExpression: { kind: 'utc', formatExpression: { kind: 'literal', value: 'yyyy' } },
+      columnExpression: { kind: 'environment', name: { kind: 'literal', value: 'CURRENT_ENVIRONMENT' } },
+      valueExpression: { kind: 'utc', format: { kind: 'literal', value: 'yyyy' } },
     } });
     const restored = new Blockly.Workspace();
     try {
@@ -801,6 +980,14 @@ describe('pipeline workspace', () => {
       expect(compileWorkspace(restored)).toEqual(definition);
       expect(restored.getBlocksByType('value_current_environment', false)).toHaveLength(1);
     } finally { restored.dispose(); }
+  });
+
+  it('provides a shadow format example for UTC now', () => {
+    const utc = workspace.newBlock('value_utc');
+    const format = utc.getInputTargetBlock('FORMAT');
+    expect(format?.isShadow()).toBe(true);
+    expect(format?.type).toBe('value_literal');
+    expect(format?.getFieldValue('VALUE')).toBe('yyyyMMdd_HHmmss');
   });
 
   it('rebuilds Blockly state from the executable definition with stable step IDs', () => {
@@ -871,7 +1058,7 @@ describe('pipeline workspace', () => {
     const compiled = compileWorkspace(workspace);
     expect(compiled.steps[0]).toEqual(template.definition.steps[0]);
     expect(compiled.steps.at(-1)).toMatchObject({
-      type: 'write', provider: { providerType: 'csv', pathExpression: { kind: 'literal', value: '${env.OUTPUT_FILE}' } },
+      type: 'write', provider: { providerType: 'csv', pathExpression: { kind: 'environment', name: { kind: 'literal', value: 'OUTPUT_FILE' } } },
     });
   });
 

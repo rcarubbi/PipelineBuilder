@@ -96,8 +96,9 @@ public sealed class StartRunCommandTests
     [TestMethod]
     public async Task Handle_When_PathUsesExpressions_Then_ResolvesEnvironmentVariableAndUtcInSnapshot()
     {
-        var input = new TextEnvironmentRecord("env", "INPUT");
-        var output = new TextConcatRecord("concat", new TextVariableRecord("ref", "prefix"), new TextUtcRecord("clock", "yyyyMMdd"));
+        var input = new TextEnvironmentRecord("env", new TextLiteralRecord("env-name", "INPUT"));
+        var output = new TextConcatRecord("concat", new TextVariableRecord("ref", "prefix"),
+            new TextUtcRecord("clock", new TextLiteralRecord("format", "yyyyMMdd")));
         var definition = new DefinitionRecord(1,
             [TestSteps.CsvIn("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: input),
              TestSteps.ParquetOut("out", "expression", output)],
@@ -122,7 +123,7 @@ public sealed class StartRunCommandTests
             TestSteps.CsvIn("csv", "${INPUT}", [new("account", ColumnTypeRecord.Int64)]),
             TestSteps.Join("join", "expression", "csv", [new("account_id", ColumnTypeRecord.Int64), new("region", ColumnTypeRecord.String)],
                 [new("account", "account_id")], [new("region", new("region", ColumnTypeRecord.String, true))],
-                PathExpression: new TextEnvironmentRecord("join-path", "REFERENCE")),
+                 PathExpression: new TextEnvironmentRecord("join-path", new TextLiteralRecord("reference-name", "REFERENCE"))),
             TestSteps.CsvOut("out", "${OUTPUT}")
         ]);
         _pipeline = _pipeline with
@@ -330,7 +331,7 @@ public sealed class StartRunCommandTests
         var definition = new DefinitionRecord(1,
             [TestSteps.CsvIn("csv", "${CURRENT_ENVIRONMENT}.csv", [new("age", ColumnTypeRecord.Int64)]),
              TestSteps.ParquetOut("out", "expression", new TextConcatRecord("concat",
-                 new TextEnvironmentRecord("env", "CURRENT_ENVIRONMENT"), new TextLiteralRecord("suffix", ".parquet")))]);
+                 new TextEnvironmentRecord("env", new TextLiteralRecord("environment-name", "CURRENT_ENVIRONMENT")), new TextLiteralRecord("suffix", ".parquet")))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
 
@@ -349,7 +350,7 @@ public sealed class StartRunCommandTests
             [TestSteps.CsvIn("csv", "input.csv", [new("age", ColumnTypeRecord.Int64)]),
              new FilterRecord("filter", new ComparisonRecord("missing", "greater", "invalid",
                  new TextVariableRecord("column-ref", "column"), new TextVariableRecord("value-ref", "threshold"))),
-             TestSteps.ParquetOut("out", "expression", new TextUtcRecord("utc", "invalid", new TextVariableRecord("format-ref", "format")))],
+             TestSteps.ParquetOut("out", "expression", new TextUtcRecord("utc", new TextVariableRecord("format-ref", "format")))],
             [new VariableRecord("column", new TextLiteralRecord("column-value", "age")),
              new VariableRecord("threshold", new TextLiteralRecord("threshold-value", "18")),
              new VariableRecord("format", new TextLiteralRecord("format-value", "'fixed.parquet'"))]);
@@ -371,12 +372,13 @@ public sealed class StartRunCommandTests
     {
         var output = new TextConcatRecord("outer",
             new TextConcatRecord("prefix", new TextLiteralRecord("name", "customers_"),
-                new TextEnvironmentRecord("env", "CURRENT_ENVIRONMENT")),
+                 new TextEnvironmentRecord("env", new TextLiteralRecord("environment-name", "CURRENT_ENVIRONMENT"))),
             new TextConcatRecord("suffix", new TextLiteralRecord("separator", "_"),
-                new TextConcatRecord("timestamp", new TextUtcRecord("utc", "yyyyMMdd_HHmmss"),
+                new TextConcatRecord("timestamp", new TextUtcRecord("utc", new TextLiteralRecord("format", "yyyyMMdd_HHmmss")),
                     new TextLiteralRecord("extension", ".parquet"))));
         var definition = new DefinitionRecord(1,
-            [TestSteps.CsvIn("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression: new TextEnvironmentRecord("input", "name")),
+             [TestSteps.CsvIn("csv", "expression", [new("age", ColumnTypeRecord.Int64)], PathExpression:
+                 new TextEnvironmentRecord("input", new TextLiteralRecord("environment-name", "name"))),
              TestSteps.ParquetOut("out", "expression", new TextVariableRecord("output-ref", "outputname"))],
             [new VariableRecord("outputname", output)]);
         _pipeline.Document.Environments["test"]["name"] = "customers.csv";
@@ -397,7 +399,8 @@ public sealed class StartRunCommandTests
     {
         var definition = new DefinitionRecord(1,
             [TestSteps.ExcelIn("input", "${INPUT}", [new("age", ColumnTypeRecord.Int64)], "Source"),
-             TestSteps.ExcelOut("out", "expression", "Results", PathExpression: new TextEnvironmentRecord("env", "OUTPUT"))]);
+              TestSteps.ExcelOut("out", "expression", "Results", PathExpression:
+                  new TextEnvironmentRecord("env", new TextLiteralRecord("environment-name", "OUTPUT")))]);
         _pipeline = _pipeline with { Document = _pipeline.Document with { Definition = definition } };
         _queries.Setup(q => q.GetPipeline(_pipeline.Id, _ct)).ReturnsAsync(_pipeline);
 

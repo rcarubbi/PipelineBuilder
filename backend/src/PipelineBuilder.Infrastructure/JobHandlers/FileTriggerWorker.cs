@@ -26,7 +26,7 @@ public sealed partial class FileTriggerWorker : BackgroundService
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    private sealed record Watch(SavedPipelineRecord Pipeline, FileTriggerRecord Trigger, string FullPath);
+    private sealed record Watch(SavedPipelineRecord Pipeline, FileTriggerRecord Trigger, string Environment, string FullPath);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

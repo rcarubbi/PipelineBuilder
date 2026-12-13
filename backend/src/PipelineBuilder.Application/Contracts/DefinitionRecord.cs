@@ -9,7 +9,7 @@ public sealed record ColumnRecord(string Name, ColumnTypeRecord Type, bool Nulla
     string? TypeVariable = null, string? NullableVariable = null, string? PrecisionVariable = null, string? ScaleVariable = null);
 public enum ColumnTypeRecord { String, Boolean, Int64, Decimal, Double, Date, Timestamp }
 public sealed record MappingRecord(string Source, ColumnRecord Target, string? Format = null);
-public sealed record DefinitionRecord(int FormatVersion, StepRecord[] Steps, VariableRecord[]? Variables = null);
+public sealed record DefinitionRecord(int FormatVersion, StepRecord[] Steps, VariableRecord[]? Variables = null, string[]? SecretNames = null);
 
 public sealed record VariableRecord(string Name, TextExpressionRecord Value);
 
@@ -19,12 +19,14 @@ public sealed record VariableRecord(string Name, TextExpressionRecord Value);
 [JsonDerivedType(typeof(TextVariableRecord), "variable")]
 [JsonDerivedType(typeof(TextEnvironmentRecord), "environment")]
 [JsonDerivedType(typeof(TextUtcRecord), "utc")]
+[JsonDerivedType(typeof(TextSecretRecord), "secret")]
 public abstract record TextExpressionRecord(string Id);
 public sealed record TextLiteralRecord(string Id, string Value) : TextExpressionRecord(Id);
 public sealed record TextConcatRecord(string Id, TextExpressionRecord Left, TextExpressionRecord Right) : TextExpressionRecord(Id);
 public sealed record TextVariableRecord(string Id, string Name) : TextExpressionRecord(Id);
-public sealed record TextEnvironmentRecord(string Id, string Name) : TextExpressionRecord(Id);
-public sealed record TextUtcRecord(string Id, string Format, TextExpressionRecord? FormatExpression = null) : TextExpressionRecord(Id);
+public sealed record TextEnvironmentRecord(string Id, TextExpressionRecord Name) : TextExpressionRecord(Id);
+public sealed record TextUtcRecord(string Id, TextExpressionRecord Format) : TextExpressionRecord(Id);
+public sealed record TextSecretRecord(string Id, TextExpressionRecord Name) : TextExpressionRecord(Id);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(ReadRecord), StepTypes.Read)]
@@ -144,13 +146,13 @@ public sealed record PluginProviderRecord(string Id, string ModuleId, string Kin
         Config.ValueKind == JsonValueKind.Undefined ? "" : Config.GetRawText(), Schema.Select(column => column.MapTo()).ToArray());
 }
 public sealed record CsvProviderRecord(string Id, string Path, ColumnRecord[] Schema, string Delimiter = ",", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
+    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null, TextExpressionRecord? DelimiterExpression = null) : DataProviderRecord(Id)
 {
     public override string Kind => ProviderTypes.Csv;
     public override DataProvider MapToDomain() => new CsvDataProvider(Id, Path, Schema.Select(column => column.MapTo()).ToArray(), Delimiter, HasHeader, HasHeaderVariable);
 }
 public sealed record ExcelProviderRecord(string Id, string Path, ColumnRecord[]? Schema = null, string Sheet = "Sheet1", bool HasHeader = true,
-    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null) : DataProviderRecord(Id)
+    TextExpressionRecord? PathExpression = null, string? HasHeaderVariable = null, TextExpressionRecord? SheetExpression = null) : DataProviderRecord(Id)
 {
     public override string Kind => ProviderTypes.Excel;
     public override DataProvider MapToDomain() => new ExcelDataProvider(Id, Path, Schema?.Select(column => column.MapTo()).ToArray(), Sheet, HasHeader, HasHeaderVariable);
@@ -245,7 +247,7 @@ public sealed record KafkaProviderRecord(string Id, string BootstrapServers, str
 public abstract record PredicateRecord;
 public sealed record ComparisonRecord(string Column, string Operator, string Value, TextExpressionRecord? ColumnExpression = null,
     TextExpressionRecord? ValueExpression = null, string? OperatorVariable = null) : PredicateRecord;
-public sealed record NullRecord(string Column, bool IsNull, string? IsNullVariable = null) : PredicateRecord;
+public sealed record NullRecord(string Column, bool IsNull, string? IsNullVariable = null, TextExpressionRecord? ColumnExpression = null) : PredicateRecord;
 public sealed record LogicalRecord(string Operator, PredicateRecord[] Children) : PredicateRecord;
 public sealed record IssueRecord(string BlockId, string Message);
 public sealed record SchemaRecord(string BlockId, ColumnRecord[] Input, ColumnRecord[] Output);
@@ -261,7 +263,8 @@ public sealed record DocumentRecord(string Name, DefinitionRecord Definition, Js
 [JsonDerivedType(typeof(ReactiveStopTriggerRecord), PipelineTriggerTypes.MessageStop)]
 public abstract record PipelineTriggerRecord(string Id);
 public sealed record ScheduleTriggerRecord(string Id, string Schedule, string[] Environments) : PipelineTriggerRecord(Id);
-public sealed record FileTriggerRecord(string Id, string Path, string Change, string[] Environments) : PipelineTriggerRecord(Id);
+public sealed record FileTriggerRecord(string Id, string Path, string Change, string[] Environments,
+    TextExpressionRecord? PathExpression = null) : PipelineTriggerRecord(Id);
 public sealed record PipelineCompletionTriggerRecord(string Id, string SourcePipelineId, string SourceEnvironment,
     string Result, string[] Environments) : PipelineTriggerRecord(Id);
 public sealed record ReactiveStartTriggerRecord(string Id, DataProviderRecord Provider, string[] Environments) : PipelineTriggerRecord(Id);
